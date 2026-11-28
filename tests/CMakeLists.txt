@@ -108,6 +108,7 @@ set(COMPILE_SLANG_EXTRA_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/shaders")
 # The measure test imports the shipped BSDF: a change to one of these modules recompiles the
 # test, so it never measures stale SPIR-V.
 set(COMPILE_SLANG_EXTRA_DEPENDS "${PROJECT_SOURCE_DIR}/shaders/bsdf.slang"
+    "${PROJECT_SOURCE_DIR}/shaders/path_integrator.slang" "${PROJECT_SOURCE_DIR}/shaders/env_sample.slang"
     "${PROJECT_SOURCE_DIR}/shaders/bsdf_shared.slang" "${PROJECT_SOURCE_DIR}/shaders/math.slang"
     "${PROJECT_SOURCE_DIR}/shaders/common.slang" "${PROJECT_SOURCE_DIR}/shaders/gpu_types.slang"
     "${PROJECT_SOURCE_DIR}/shaders/rng.slang" "${PROJECT_SOURCE_DIR}/shaders/aces.slang")

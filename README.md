@@ -606,7 +606,10 @@ phase scattering (`subsurface_scatter_anisotropy` = the phase mean cosine), and 
 through the interface with Fresnel-gated transmission / total internal reflection.
 Extinction is **chromatic (per-channel)** — derived from `subsurface_radius` ×
 `subsurface_radius_scale`, so the default `(1, 0.5, 0.25)` scale gives the characteristic
-red-shifted subsurface glow; the single-scatter albedo is `subsurface_color`. A
+red-shifted subsurface glow. The observed `subsurface_color` is converted to the medium's
+single-scatter albedo with the Hyperion/Arnold inversion (OpenPBR implementation notes,
+equations 48 and 50): `α* = 1 − exp(−11.43 C + 15.38 C² − 13.91 C³)`, followed by
+`α = α* / (1 − g(1 − α*))`. A
 **hero-wavelength spectral-MIS estimator** samples one channel's mean-free-path per step
 and reweights the others, and reduces exactly to the achromatic walk when the extinction
 is grey (clear glass behaves exactly as before). The walk runs on its own bounce budget (it does

@@ -2,6 +2,7 @@ import common;
 import math;
 import bsdf;
 import medium_walk;
+import path_integrator;
 
 struct MeasurePush { float4* outputs; };
 [[vk::push_constant]] MeasurePush pc;
@@ -9,7 +10,71 @@ struct MeasurePush { float4* outputs; };
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=49u) return;
+    if (mode>=56u) return;
+    if (mode>=54u) {
+        GpuMaterial coated={};
+        coated.baseColorWeight=float4(.08,.3,.05,1);
+        coated.specularColorWeight=float4(1,1,1,1);
+        coated.subsurfaceColorWeight=float4(.8,.8,.8,0);
+        coated.transmissionColorWeight=float4(1,1,1,mode==54u ? 1 : .5);
+        coated.coatColorWeight=float4(1,1,1,1);
+        coated.coatRoughAnisoIorDark=float4(.1,0,1.47,1);
+        float3 Ebase=openpbrBaseAlbedoEstimate(coated);
+        pc.outputs[mode]=float4(Ebase,1);
+        return;
+    }
+    if (mode==53u) {
+        float3 n=float3(0,0,1);
+        float3 ordinary=surfaceContinuationOrigin(0.0.xxx,n,float3(0,0,1),false);
+        float3 medium=surfaceContinuationOrigin(0.0.xxx,n,float3(0,0,-1),true);
+        pc.outputs[mode]=float4(ordinary.z,medium.z,0,1);
+        return;
+    }
+    if (mode==52u) {
+        GpuMaterial coated={};
+        coated.baseColorWeight=float4(.8,.8,.8,1);
+        coated.specularColorWeight=float4(1,1,1,.5);
+        coated.specularRoughAnisoIor=float4(0,0,1.001,0);
+        coated.transmissionColorWeight=float4(1,1,1,1);
+        coated.coatColorWeight=float4(1,1,1,1);
+        coated.coatRoughAnisoIorDark=float4(0,0,1.47,1);
+        coated.fuzzColorWeight=float4(1,1,1,0);
+        coated.opacityFlagsPad=float4(1,0,0,0);
+        float angle=radians(45.0);
+        float3 wo=float3(sin(angle),0,cos(angle));
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float2 sum=0.0.xx;
+        uint count=0u;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(7727u,attempt);
+            BSDFSample sampled=sampleBSDF(coated,wo,n,t,b,n,t,b,false,rng);
+            if(sampled.direction.z<0 && sampled.weight.y>0) { sum+=float2(sampled.direction.x,sampled.direction.z); ++count; }
+        }
+        pc.outputs[mode]=float4(count ? sum.x/count : 0,count ? sum.y/count : 0,count,0);
+        return;
+    }
+    if (mode>=49u) {
+        GpuMaterial tape={};
+        tape.baseColorWeight=float4(.8,.8,.8,1);
+        tape.specularColorWeight=float4(1,1,1,1);
+        tape.specularRoughAnisoIor=float4(.29487,0,1.5,0);
+        tape.transmissionColorWeight=float4(1,1,1,.73718);
+        tape.coatColorWeight=float4(1,1,1,0);
+        tape.fuzzColorWeight=float4(1,1,1,0);
+        tape.opacityFlagsPad=float4(1,0,0,0);
+        float angle=radians(45.0);
+        float3 wo=float3(sin(angle),0,cos(angle));
+        float3 wi=mode==49u ? float3(-sin(angle),0,cos(angle)) : float3(0,0,1);
+        if(mode==51u) {
+            float refracted=radians(-28.125518);
+            wi=float3(sin(refracted),0,-cos(refracted));
+        }
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 value=evalBSDF(tape,wo,wi,n,t,b,n,t,b,false);
+        float pdf=pdfBSDF(tape,wo,wi,n,t,b,n,t,b,false);
+        pc.outputs[mode]=float4(value,pdf);
+        return;
+    }
     if (mode==48u) {
         GpuMaterial sss={};
         sss.baseColorWeight=float4(0,0,0,1);

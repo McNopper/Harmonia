@@ -70,18 +70,18 @@ float3 sssExtinction(float radius, float3 radiusScale)
 }
 
 /// Convert observed multiple-scattering subsurface_color C to the medium's
-/// single-scattering albedo alpha using OpenPBR 1.1.2's van de Hulst inversion:
-///   s = 4.09712 + 4.20863 C - sqrt(9.59217 + 41.6808 C + 17.7126 C²)
-///   alpha = (1 - s²) / (1 - g s²).
-/// This is the same mapping as Adobe Eclair. Thin-walled SSS never calls it: that
-/// mode is a surface diffuse/transmission split and applies subsurface_color once.
+/// single-scattering albedo alpha using the Hyperion/Arnold mapping documented in
+/// Portsmouth/Kutz/Hill, "OpenPBR: Novel Features and Implementation Details", §3.1.2:
+///   alphaStar = 1 - exp(-11.43 C + 15.38 C² - 13.91 C³)                  (eq. 48)
+///   alpha = alphaStar / (1 - g (1 - alphaStar))                         (eq. 50)
+/// The paper explicitly identifies this as Arnold's OpenPBR implementation. OpenPBR permits
+/// implementation-specific inversion approximations; Adobe Eclair instead uses van de Hulst.
+/// Matching Arnold is global for every subsurface material. Thin-walled SSS never calls it.
 float3 sssSingleScatterAlbedo(float3 color, float anisotropy)
 {
     float3 C = saturate3(color);
-    float3 s = 4.09712.xxx + 4.20863 * C
-             - sqrt(max(9.59217.xxx + 41.6808 * C + 17.7126 * C * C, 0.0.xxx));
-    float3 s2 = s * s;
-    return saturate3((1.0.xxx - s2) / max(1.0.xxx - anisotropy * s2, 1.0e-4.xxx));
+    float3 alphaStar = 1.0.xxx - exp(-11.43 * C + 15.38 * C * C - 13.91 * C * C * C);
+    return saturate3(alphaStar / max(1.0.xxx - anisotropy * (1.0.xxx - alphaStar), 1.0e-4.xxx));
 }
 
 /// G6: per-channel absorption/scattering coefficients for the transmission volume, per the spec
@@ -203,11 +203,42 @@ float openpbrModulatedEta(float specularIor, float specularWeight, float coatIor
     return (1.0 + eps) / max(1.0 - eps, 1.0e-4);
 }
 
+/// Absolute interior IOR used to bend a transmitted ray, distinct from the relative
+/// base/coat IOR used for dielectric reflection. This follows Adobe Eclair's physical
+/// slab preparation: a partial coat has IOR lerp(1, coat_ior, coat_weight), and
+/// specular_weight modulates the base IOR relative to that surrounding medium while
+/// preserving whether it is an internal or external interface. With no coat this is
+/// identical to openpbrModulatedEta. The MaterialX-reduced graph reuses its reflection
+/// eta for transmission; keeping this separate avoids that approximation for refraction.
+float openpbrRefractionEta(float specularIor, float specularWeight, float coatIor, float coatWeight)
+{
+    float weightedCoatIor = lerp(1.0, coatIor, saturate(coatWeight));
+    float relative = specularIor / max(weightedCoatIor, 1.0e-4);
+    float f0sqrt = (relative - 1.0) / (relative + 1.0);
+    float scaledF0 = clamp(max(specularWeight, 0.0) * f0sqrt * f0sqrt, 0.0, 0.9999);
+    float externalIor = (1.0 + sqrt(scaledF0)) / max(1.0 - sqrt(scaledF0), 1.0e-4);
+    float weightedRelativeIor = relative < 1.0 ? (1.0 / externalIor) : externalIor;
+    return weightedCoatIor * weightedRelativeIor;
+}
+
+/// Estimate the normal-incidence albedo of the entire base beneath the coat. This is kept
+/// identical in eval and sampling; the OpenPBR 1.1.2 coat-darkening section defines E_b as
+/// the mix of the component slabs, not simply base_color regardless of transmission.
+float3 openpbrBaseAlbedoEstimate(GpuMaterial mat)
+{
+    float3 baseColor = saturate3(mat.baseColorWeight.xyz);
+    float3 Emetal = baseColor * saturate(mat.specularColorWeight.w);
+    float3 EopaqueDielectric = lerp(baseColor, saturate3(mat.subsurfaceColorWeight.xyz), saturate(mat.subsurfaceColorWeight.w));
+    // The translucent slab carries no diffuse base_color albedo. Its neutral contribution
+    // keeps clear coated glass energy-preserving and follows Adobe Eclair's E_b estimate.
+    float3 Edielectric = lerp(EopaqueDielectric, 1.0.xxx, saturate(mat.transmissionColorWeight.w));
+    return lerp(Edielectric, Emetal, saturate(mat.baseMetalnessDiffRough.x));
+}
+
 /// G1: physical coat darkening factor applied to the whole base substrate (a per-channel MULTIPLY,
 /// NOT a view-dependent attenuation). Spec: base_darkening = (1-Kcoat)/(1-Ebase·Kcoat), with
 /// Kcoat = 1-(1-coat_F0)/coat_ior², modulated toward white by coat_weight·coat_darkening. `Ebase`
-/// is the base-albedo estimate (metal: base_color·specular_weight; dielectric: mix(base_color,
-/// subsurface_color, subsurface_weight); blended by metalness). Ref: `base_darkening`.
+/// is the whole-base estimate from openpbrBaseAlbedoEstimate. Ref: `base_darkening`.
 float3 openpbrCoatDarkening(float3 Ebase, float coatIor, float coatWeight, float coatDarkening)
 {
     float coatF0sqrt = (coatIor - 1.0) / (coatIor + 1.0);
@@ -814,7 +845,9 @@ float3 evalReflectionMicrofacetThinFilm(float dielectricEta, float3 dielectricCo
 // used the reflection denom 4*|NoV|*|NoL| and a normal-angle Jacobian, which made the throughput
 // weight f*NoL/pdf wrong by ~(VoH+eta*LoH)²/(4*VoH) (~1.56x at normal incidence, eta 1.5).
 // Ref: PBRT-v4 src/pbrt/bxdfs.cpp DielectricBxDF::f/PDF; Walter et al. 2007.
-float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float alphaX, float alphaY, float3 wo, float3 wi)
+// `eta` is the absolute-interior geometric refraction ratio. `fresnelEta` is the
+// relative base/coat reflection ratio; they differ only for a coated dielectric.
+float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float fresnelEta, float alphaX, float alphaY, float3 wo, float3 wi)
 {
     // Transmission only: wo, wi must lie in opposite hemispheres.
     if (wo.z * wi.z >= 0.0) {
@@ -838,7 +871,7 @@ float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float al
         return 0.0.xxx;
     }
 
-    const float F = fresnelDielectric(abs(dot(wo, wm)), eta);
+    const float F = fresnelDielectric(abs(dot(wo, wm)), fresnelEta);
     const float D = GGX_D(wm, alphaX, alphaY);
     const float G = GGX_G2(wi, wo, alphaX, alphaY);
     float denom = dot(wi, wm) + dot(wo, wm) / etap;

@@ -100,10 +100,11 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_BulkSubsurfaceColorMapsToSingleScatter
     const auto values = runShader("bsdf_measure_test.spv", 48U);
     ASSERT_EQ(values.size(), 48U);
     ASSERT_GT(values[47].w, 0.0F) << "bulk-SSS medium entry was not exercised";
-    // OpenPBR 1.1.2 subsurface van de Hulst inversion; identical to Adobe Eclair.
-    EXPECT_NEAR(values[47].x, 0.99292494F, 2.0e-6F); // binary32 evaluation of the spec polynomial
-    EXPECT_NEAR(values[47].y, 0.93228703F, 2.0e-6F);
-    EXPECT_NEAR(values[47].z, 0.67898877F, 2.0e-6F);
+    // OpenPBR implementation notes eq. 48 + 50: the Hyperion/Arnold albedo inversion,
+    // independently evaluated in binary64 for C=(.8,.5,.2), g=.25.
+    EXPECT_NEAR(values[47].x, 0.99878133F, 2.0e-6F);
+    EXPECT_NEAR(values[47].y, 0.97954724F, 2.0e-6F);
+    EXPECT_NEAR(values[47].z, 0.86824083F, 2.0e-6F);
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_RoughTransmissionTirIsNotADeltaEvent) {
@@ -128,13 +129,65 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_MediumExitInvertsEntryRadianceTranspor
     EXPECT_NEAR(values[41].z, -0.5F, 1.0e-6F);
 }
 
+TEST_F(ShaderDispatchFixture, BsdfMeasure_MediumEntryUsesMediumScaleOriginOffset) {
+    const auto values = runShader("bsdf_measure_test.spv", 54U);
+    ASSERT_EQ(values.size(), 54U);
+    // Ordinary surfaces retain the established 1 mm self-intersection guard. A bulk medium
+    // can have a mean free path far below that, so entry must use the shared 10 µm medium
+    // epsilon instead of teleporting the walk several scattering lengths beneath the surface.
+    EXPECT_NEAR(values[53].x, 1.0e-3F, 1.0e-8F);
+    EXPECT_NEAR(values[53].y, -1.0e-5F, 1.0e-9F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutralTransmission) {
+    const auto values = runShader("bsdf_measure_test.spv", 56U);
+    ASSERT_EQ(values.size(), 56U);
+    // OpenPBR 1.1.2 coat darkening: E_b is the normal-incidence albedo of the entire base,
+    // blended from its component slabs. A fully transmitting dielectric must not have its
+    // clear bulk darkened by an unrelated diffuse base_color texture (Adobe Eclair uses the
+    // same neutral transmission contribution). With transmission=1, E_b is white.
+    EXPECT_NEAR(values[54].x, 1.0F, 1.0e-6F);
+    EXPECT_NEAR(values[54].y, 1.0F, 1.0e-6F);
+    EXPECT_NEAR(values[54].z, 1.0F, 1.0e-6F);
+    // Half opaque diffuse (base_color=.08,.3,.05), half neutral transmission.
+    EXPECT_NEAR(values[55].x, 0.54F, 1.0e-6F);
+    EXPECT_NEAR(values[55].y, 0.65F, 1.0e-6F);
+    EXPECT_NEAR(values[55].z, 0.525F, 1.0e-6F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesAbsoluteInteriorIorForRefraction) {
+    const auto values = runShader("bsdf_measure_test.spv", 53U);
+    ASSERT_EQ(values.size(), 53U);
+    ASSERT_GT(values[52].z, 0.0F) << "coated transmission samples were not exercised";
+    // Adobe Eclair openpbr_bsdf.h: weighted absolute interior IOR is 1.122112414 for
+    // specular_ior=1.001, specular_weight=.5, coat_ior=1.47, coat_weight=1.
+    // Snell refraction of the 45-degree entry therefore gives this direction.
+    EXPECT_NEAR(values[52].x, -0.63015681F, 1.0e-5F);
+    EXPECT_NEAR(values[52].y, -0.77646790F, 1.0e-5F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_TapeMatchesAdobeWithinTransportAndLayerApproximations) {
+    const auto values = runShader("bsdf_measure_test.spv", 52U);
+    ASSERT_EQ(values.size(), 52U);
+    constexpr float cos45 = 0.70710678F;
+    constexpr float cosRefracted = 0.88168347F;
+    const float reflection = values[49].y * cos45;
+    const float diffuse = values[50].y;
+    // Harmonia evaluates camera-radiance transport; Adobe's standalone BTDF is symmetric.
+    const float transmission = values[51].y * cosRefracted * 2.25F;
+    EXPECT_NEAR(reflection, 0.7914087772F, 0.7914087772F * 0.02F);
+    EXPECT_NEAR(diffuse, 0.06776697189F, 0.06776697189F * 0.10F)
+        << "The reduced-lobe substrate/layer approximations are not required to be identical";
+    EXPECT_NEAR(transmission, 153.8998871F, 153.8998871F * 0.03F);
+}
+
 TEST_F(ShaderDispatchFixture, BsdfMeasure_AdobeEclairDifferentialProbe) {
-    const auto values = runShader("bsdf_measure_test.spv", 47U);
-    ASSERT_EQ(values.size(), 47U);
+    const auto values = runShader("bsdf_measure_test.spv", 52U);
+    ASSERT_EQ(values.size(), 52U);
     // Adobe openpbr-bsdf c91aad1d1ce1693e803f039d7c92c2965c4eb013, OpenPBR 1.1.1.
     // Full-material values include Adobe's production multiple-scattering lobes and are a
     // differential diagnostic, not an assertion that two different sampling PMFs must match.
-    constexpr std::array<std::array<float, 3>, 14> adobeCos{{
+    constexpr std::array<std::array<float, 3>, 17> adobeCos{{
         {8.850337982F, 8.850337982F, 8.850337982F},
         {0.2080281228F, 0.2080281228F, 0.2080281228F},
         {1718.873169F, 1718.873169F, 1718.873169F},
@@ -149,8 +202,11 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_AdobeEclairDifferentialProbe) {
         {0.02948963828F, 0.02948963828F, 0.02948963828F},
         {15.41597557F, 5.915137768F, 2.072684526F},
         {0.01874166541F, 0.07671923935F, 0.01372060925F},
+        {0.7914087772F, 0.7914087772F, 0.7914087772F},
+        {0.06776697189F, 0.06776697189F, 0.06776697189F},
+        {153.8998871F, 153.8998871F, 153.8998871F},
     }};
-    constexpr std::array<float, 14> lightCos{0.5F,
+    constexpr std::array<float, 17> lightCos{0.5F,
                                              0.5F,
                                              1.0F,
                                              1.0F,
@@ -163,17 +219,20 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_AdobeEclairDifferentialProbe) {
                                              0.5F,
                                              1.0F,
                                              0.5F,
-                                             1.0F};
+                                             1.0F,
+                                             0.70710678F,
+                                             1.0F,
+                                             0.88168347F};
     std::cout << std::setprecision(9) << "mode,adobe_cos,harmonia_cos,ratio,harmonia_pdf\n";
     for (std::size_t i = 0; i < adobeCos.size(); ++i) {
-        const std::size_t mode = i < 10U ? i + 30U : i + 33U;
+        const std::size_t mode = i < 10U ? i + 30U : (i < 14U ? i + 33U : i + 35U);
         const auto& v = values[mode];
         const float actual = v.y * lightCos[i];
         const float expected = adobeCos[i][1];
         std::cout << i << ',' << expected << ',' << actual << ',' << actual / expected << ',' << v.w << '\n';
         EXPECT_TRUE(std::isfinite(actual));
         EXPECT_TRUE(std::isfinite(v.w));
-        if (i < 2U || i == 3U || i == 5U || i == 6U || i >= 10U) {
+        if (i < 2U || i == 3U || i == 5U || i == 6U || (i >= 10U && i <= 13U)) {
             // Comparable dielectric/metal/fuzz/coated-opaque cases allow 5% for documented
             // multiple-scattering and layer-approximation differences. Transmission transport,
             // Adobe's view-dependent coat absorption, and its separate refraction-IOR convention

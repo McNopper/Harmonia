@@ -57,6 +57,10 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     if (exiting && !thinWalledMat) {
         eta = 1.0 / eta; // C7: interior side — exit branch (Fresnel/etap side-correct, TIR-capable)
     }
+    const float coatWeightForIor = saturate(mat.coatColorWeight.w);
+    float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
+        max(mat.specularColorWeight.w, 0.0), coatEta, exiting ? 0.0 : coatWeightForIor);
+    float transmissionEta = (exiting && !thinWalledMat) ? (1.0 / transmissionEtaS) : transmissionEtaS;
     float diffuseRough = saturate(mat.baseMetalnessDiffRough.y);
     float coatDark = saturate(mat.coatRoughAnisoIorDark.w);
 
@@ -85,11 +89,9 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     // OpenPBR coat darkening (G1, spec `base_darkening`) + coat_color absorption (G2,
     // `coat_attenuation`) applied to the whole base substrate — both are per-channel MULTIPLIES
     // (view-independent → inherently reciprocal), replacing the old view-dependent
-    // coatBaseTransmittance. Ebase is the spec base-albedo estimate. Fuzz (topmost) then
-    // attenuates the base by its directional albedo.
-    float3 Emetal = baseColor * saturate(mat.specularColorWeight.w);
-    float3 Edielectric = lerp(baseColor, subsurfaceColor, saturate(mat.subsurfaceColorWeight.w));
-    float3 Ebase = lerp(Edielectric, Emetal, saturate(mat.baseMetalnessDiffRough.x));
+    // coatBaseTransmittance. Ebase includes the neutral translucent-slab estimate. Fuzz (topmost)
+    // then attenuates the base by its directional albedo.
+    float3 Ebase = openpbrBaseAlbedoEstimate(mat);
     // G8: fuzz is the TOPMOST layer, so its directional albedo attenuates BOTH the base substrate
     // and the coat reflection lobe below it.
     float fuzzAtten = 1.0 - mx_zeltner_sheen_dir_albedo(woL.z, saturate(mat.fuzzRoughPad.x)) * fuzzWeight;
@@ -161,7 +163,7 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         // eta² lives in the PDF Jacobian, not in the eval
         float transAlphaX = alphaX; // Use base layer roughness for transmission
         float transAlphaY = alphaY;
-        result += baseLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, eta, transAlphaX, transAlphaY, woL, wiL);
+        result += baseLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, eta, transAlphaX, transAlphaY, woL, wiL);
     }
 
     // Thin-walled diffuse transmission (subsurface sheet): Lambertian-ish lobe into the
@@ -233,13 +235,13 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
     } else {
         // A3: OpenPBR/PBRT-v4 transmission PDF (generalized half-vector + refraction Jacobian).
         if (transmissionWeight > 0.0 && !isDeltaTransmission(mat)) {
-            float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01), saturate(mat.coatColorWeight.w));
-            if (exiting && mat.opacityFlagsPad.w <= 0.5) { // thin-walled: side-independent (no bulk)
-                eta = 1.0 / eta; // C7: side-correct etap so pdf matches evalTransmissionMicrofacet
-            }
+            float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
+                max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
+                exiting ? 0.0 : saturate(mat.coatColorWeight.w));
+            float transmissionEta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / transmissionEtaS) : transmissionEtaS;
             float transAlphaX = alphaX;
             float transAlphaY = alphaY;
-            pdf += transmissionWeight * transmissionPdf(eta, transAlphaX, transAlphaY, woL, wiL);
+            pdf += transmissionWeight * transmissionPdf(transmissionEta, transAlphaX, transAlphaY, woL, wiL);
         }
         // Thin-walled diffuse transmission
         pdf += diffuseTransWeight * abs(wiL.z) * kInvPi;
@@ -306,20 +308,18 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     const float3 subsurfaceColor = saturate3(mat.subsurfaceColorWeight.xyz);
     const float3 coatColor = saturate3(mat.coatColorWeight.xyz);
     const float coatEta = max(mat.coatRoughAnisoIorDark.z, 1.01);
-    const float3 Emetal = baseColor * saturate(mat.specularColorWeight.w);
-    const float3 Edielectric = lerp(baseColor, subsurfaceColor, saturate(mat.subsurfaceColorWeight.w));
-    const float3 Ebase = lerp(Edielectric, Emetal, saturate(mat.baseMetalnessDiffRough.x));
+    const float3 Ebase = openpbrBaseAlbedoEstimate(mat);
     const float fuzzAtten = 1.0 - mx_zeltner_sheen_dir_albedo(woL.z, saturate(mat.fuzzRoughPad.x)) * fuzzWeight;
     const float3 baseLayerScale = openpbrCoatDarkening(Ebase, coatEta, coatWeight, saturate(mat.coatRoughAnisoIorDark.w))
                                 * openpbrCoatColorAttenuation(coatColor, coatWeight) * fuzzAtten;
 
-    // C7: etaS is the material's relative IOR (>1, spec convention — used for medium/walk
-    // parameters and dispersion); eta is the side-corrected IOR for THIS hit (inverted when
-    // the ray is inside the dielectric), driving every Fresnel branch and Snell ratio below.
-    // geometry_thin_walled is exempt: the film has no bulk interior (a hollow shell holds air),
-    // so its crossings are side-independent full air→film→air transmissions, never TIR.
-    float etaS = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01), saturate(mat.coatColorWeight.w));
-    float eta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / etaS) : etaS;
+    // Reflection uses the relative base/coat IOR; refraction uses the separate absolute
+    // interior IOR. Both are side-corrected for this hit, and thin walls never invert eta.
+    float reflectionEtaS = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), coatEta, coatWeight);
+    float eta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / reflectionEtaS) : reflectionEtaS;
+    float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
+        max(mat.specularColorWeight.w, 0.0), coatEta, exiting ? 0.0 : coatWeight);
+    float transmissionEta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / transmissionEtaS) : transmissionEtaS;
     float baseRough = mat.specularRoughAnisoIor.x;
     float baseAniso = mat.specularRoughAnisoIor.y;
     float coatRough = mat.coatRoughAnisoIorDark.x;
@@ -397,7 +397,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             // The separate dielectric reflection lobe above the substrate already owns
             // external Fresnel reflection. SSS is the transmitted substrate event, so its
             // conditional value carries (1-F); reflecting here as well would double-count F.
-            float etaRatioSS = 1.0 / eta; // frames face wo; side handled by eta (C7)
+            float etaRatioSS = 1.0 / transmissionEta;
             float3 mSS = float3(0.0, 0.0, woL.z > 0.0 ? 1.0 : -1.0);
             float3 wiEnter = refract(-woL, mSS, etaRatioSS);
             if (all(abs(wiEnter) < 1.0e-6.xxx)) {
@@ -409,7 +409,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 return sample;
             }
             sample.direction = normalize(toWorld(wiEnter, Ts, Bs, Ns));
-            sample.weight = baseLayerScale * (invPLobeSS * (1.0 - Fss) * transmissionRadianceScale(eta));
+            sample.weight = baseLayerScale * (invPLobeSS * (1.0 - Fss) * transmissionRadianceScale(transmissionEta));
             sample.pdf = 1.0;
             sample.isDelta = true;
             sample.lobeAlpha = 0.0;
@@ -419,7 +419,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             float gss = clamp(mat.opacityFlagsPad.z, -0.95, 0.95);
             sample.mediumAlbedo = sssSingleScatterAlbedo(mat.subsurfaceColorWeight.xyz, gss);
             sample.mediumG = gss;
-            sample.mediumEta = etaS; // walk boundary handler expects the medium's IOR (>1)
+            sample.mediumEta = transmissionEtaS; // walk boundary handler expects the medium's IOR (>1)
             return sample;
         }
     } else if (lobe == 6u) {
@@ -489,11 +489,12 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         if (dispScale > 0.0) {
             // Chromatic dispersion: pick a hero channel and refract with a per-channel IOR
             // derived from the Abbe number (OpenPBR transmission_dispersion_abbe_number).
-            // etaC is built from the MATERIAL IOR etaS (>1), then side-corrected (C7).
+            // etaC is built from the absolute interior IOR, then side-corrected (C7).
+            // Chromatic dispersion of the absolute interior IOR, side-corrected below.
             float abbe = max(mat.transmissionParams.w, 1.0);
             uint ch = min(uint(randFloat(seed) * 3.0), 2u);
-            float spread = dispScale * (etaS - 1.0) / abbe;
-            float etaC = max(etaS + spread * (float(ch) - 1.0), 1.001);
+            float spread = dispScale * (transmissionEtaS - 1.0) / abbe;
+            float etaC = max(transmissionEtaS + spread * (float(ch) - 1.0), 1.001);
             float etaCEff = exiting ? (1.0 / etaC) : etaC;
             float etaRatioC = 1.0 / etaCEff;
             float3 m = sampleGGX_VNDF(float3(woL.x, woL.y, abs(woL.z)), alphaX, alphaY, randFloat2(seed));
@@ -544,7 +545,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         // microfacet path spreads a sharp refraction into visible frost. Per OpenPBR/PBRT,
         // handle effectively-smooth roughness as an exact Snell-refraction delta lobe.
         if (baseRough < kSmoothDielectricRoughness) {
-            float etaRatioD = 1.0 / eta; // frames face wo; side handled by eta (C7) — TIR-capable on exit
+            float etaRatioD = 1.0 / transmissionEta; // frames face wo; TIR-capable on exit
             float3 mD = float3(0.0, 0.0, woL.z > 0.0 ? 1.0 : -1.0);
             float3 wiRefract = refract(-woL, mD, etaRatioD);
             if (all(abs(wiRefract) < 1.0e-6.xxx)) {
@@ -559,7 +560,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 return sample;
             }
             float smoothTransmission = glassMode ? 1.0 : (1.0 - F);
-            float smoothTransport = transmissionRadianceScale(eta);
+            float smoothTransport = transmissionRadianceScale(transmissionEta);
             sample.direction = normalize(toWorld(wiRefract, Ts, Bs, Ns));
             sample.pdf = 1.0;
             sample.isDelta = true;
@@ -583,14 +584,14 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 sample.mediumSigmaT = volSigmaT;
                 sample.mediumAlbedo = volAlbedo;
                 sample.mediumG = clamp(mat.transmissionScatter.w, -0.95, 0.95);
-                sample.mediumEta = etaS; // walk boundary handler expects the medium's IOR (>1)
+                sample.mediumEta = transmissionEtaS; // walk boundary handler expects the medium's IOR (>1)
                 return sample;
             }
             sample.weight = baseLayerScale * saturate3(mat.transmissionColorWeight.xyz) * (smoothTransmission * smoothTransport * deltaScale);
             return sample;
         }
 
-        float etaRatio = 1.0 / eta; // frames face wo; side handled by eta (C7)
+        float etaRatio = 1.0 / transmissionEta; // frames face wo; TIR-capable on exit
         float3 m = sampleGGX_VNDF(float3(woL.x, woL.y, abs(woL.z)), alphaX, alphaY, randFloat2(seed));
         if (dot(woL, m) < 0.0) {
             m = -m;
@@ -619,7 +620,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             sample.mediumSigmaT = volSigmaT;
             sample.mediumAlbedo = volAlbedo;
             sample.mediumG = clamp(mat.transmissionScatter.w, -0.95, 0.95);
-            sample.mediumEta = etaS; // walk boundary handler expects the medium's IOR (>1)
+            sample.mediumEta = transmissionEtaS; // walk boundary handler expects the medium's IOR (>1)
         }
     }
 

@@ -663,6 +663,15 @@ float3 evalEnvNEE<T : ITracer>(
         envMap, envSampler, seed, cap).contribution;
 }
 
+/// Ordinary surfaces use the regular self-intersection guard. Entering a bulk medium uses the
+/// medium-scale guard: kRayEpsilon can span several mean free paths and skip the near-surface
+/// scattering that produces most of the visible subsurface response.
+float3 surfaceContinuationOrigin(float3 position, float3 geoNormal, float3 direction, bool entersMedium)
+{
+    const float epsilon = entersMedium ? kMediumEpsilon : kRayEpsilon;
+    return position + geoNormal * (dot(direction, geoNormal) >= 0.0 ? epsilon : -epsilon);
+}
+
 /// Estimate the outgoing radiance contribution at one surface vertex and advance the path.
 /// Stages run in a fixed, individually-replaceable order: emission guard, stochastic
 /// opacity gate, emissive-triangle NEE, environment NEE, BSDF continuation sample, and
@@ -822,8 +831,8 @@ void integrateSurface<T : ITracer>(
     state.mediumAlbedo   = bsdfSample.mediumAlbedo;
     state.mediumG        = bsdfSample.mediumG;
     state.mediumEta      = bsdfSample.mediumEta;
-    state.nextOrigin     = surf.position
-        + surf.geoNormal * (dot(bsdfSample.direction, surf.geoNormal) >= 0.0 ? kRayEpsilon : -kRayEpsilon);
+    state.nextOrigin     = surfaceContinuationOrigin(surf.position, surf.geoNormal,
+        bsdfSample.direction, bsdfSample.entersMedium);
     state.nextDirection  = normalize(bsdfSample.direction);
 
     // 7) Russian roulette (after a fixed minimum depth).
