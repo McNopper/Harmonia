@@ -6,6 +6,7 @@ produce reference values for two test areas. The table says which one to reach f
 | Task | Tool | Runs a renderer |
 |---|---|---|
 | Compare two EXR images and get a pass/fail result | `compare_renders.py` | no |
+| Compare native display screenshots without registration or exposure normalization | `compare_native_view.py` | no |
 | Compare two directories of EXR pairs over the manifest scenes | `validate_renders.py` | no |
 | Render the manifest scenes with both renderers, then compare | `render_and_validate.py` | yes |
 | Compare two animated sequences frame by frame | `compare_sequences.py` | no |
@@ -50,6 +51,12 @@ All comparison tools assume the same inputs:
   space (same `[render]` preset).
 - A reference rendered with few samples per pixel is noisy and inflates every
   difference. At the manifest budget the Hyperion reference uses 256 samples per pixel.
+
+For a published display image rather than an EXR parity gate, `compare_native_view.py`
+compares two same-sized RGB images exactly as supplied. It performs no resizing, registration,
+or exposure normalization and writes JSON metrics, a side-by-side review image, and an absolute
+difference image. Resize only to make an explicitly labeled preview; a preview is not native
+acceptance evidence and this tool does not replace the scene-referred EXR parity contract.
 
 ### validation_manifest.toml
 

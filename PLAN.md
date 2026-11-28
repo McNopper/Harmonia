@@ -65,8 +65,8 @@ The plans of the sibling repositories are `slang-math/PLAN.md`, `Aether/PLAN.md`
 
 ## 3. How to continue
 
-Nothing in this repository waits on an implementation. New work comes from three
-directions.
+The Shader Playground actions in section 4 are the active implementation queue. Other new work
+comes from three directions.
 
 1. **A defect or a parity failure.** It is fixed at once, in the code that owns it. When
    an immediate fix is impossible (blocked by a refactoring, an upstream change or an
@@ -146,8 +146,79 @@ ground truth and MaterialX as the cross-check, and the agreement of Theia with H
 (section 7).
 
 OpenPBR Surface 1.1.2 is implemented ([README: Material
-model](README.md#material-model--openpbr-surface-v112)). No conformance item is open
-except the following.
+model](README.md#material-model--openpbr-surface-v112)). The active conformance work is
+the Shader Playground checkpoint below, followed by the future 1.2 switch-over.
+
+### OpenPBR Shader Playground alignment — 2026-11-28 checkpoint
+
+**Stable continuation point.** Harmonia commit `2adbe85486007fecdc06c59becc2c0d793326938`
+contains the verified BSDF/integrator corrections and their regression tests. Hyperion and
+Theia consume that checkout through `FETCHCONTENT_SOURCE_DIR_HARMONIA` for this work. The
+published `v1.0.0-pre-alpha` tags remain the backup and are not moved by this campaign.
+Large scene assemblies and captures stay outside the repositories; the source DPEL revision
+is `50afea120244f83294e16320f0366676fcfaed70`.
+
+The common capture pipeline is linear Rec.709, Hable/sRGB, exposure compensation +0.25 EV,
+source camera poses and focal lengths, and a common 36 mm sensor gate for the close-ups.
+Authored Arnold subdivision metadata is applied during the external USD-to-OBJ assembly;
+the previous exporter evaluated Blender's viewport level 1 for every mesh, while 140 source
+meshes are authored at level 2. The corrected water has 27,312 triangles (was 6,828).
+
+Verified corrections in `2adbe85`:
+
+- Separate absolute interior IOR for coated refraction, matching Adobe Eclair's slab
+  preparation, with coated and exact-tape differential tests.
+- Bulk-medium entry uses the 10 µm medium epsilon, not the 1 mm surface epsilon. The latter
+  skipped 4.4–9.9 authored water mean free paths before scattering began.
+- Coat darkening estimates the whole base, including neutral transmission. A white-furnace
+  control showed the old coated jar glass retained only RGB `(0.289, 0.392, 0.331)` of the
+  background while the uncoated control was correct at 0.99963.
+- Subsurface albedo inversion uses the documented Arnold/Hyperion equations 48 and 50 from
+  Portsmouth/Kutz/Hill, *OpenPBR: Novel Features and Implementation Details*. Adobe Eclair's
+  van de Hulst alternative is not Arnold's implementation. The change is global, not a
+  water-material exception. Water-only becomes bright milky purple; the full jar/water mean
+  improves from `(0.297, 0.194, 0.063)` to `(0.338, 0.220, 0.070)` in the matched preview.
+- Fail-to-pass tests cover these changes. Final suites: Harmonia 332/332 (one pre-existing
+  production-convergence skip), Hyperion 84/84, Theia 94/94.
+
+Latest native 256-spp Hyperion comparisons use identical dimensions, no registration and no
+exposure normalization:
+
+| View | Native size | SSIM | MAE (1/255) |
+|------|-------------|------|-------------|
+| Title | 1820×1024 | 0.590981 | 23.584 |
+| MeetMAT | 2880×1620 | 0.476184 | 27.689 |
+| Top-down | 2880×1620 | 0.530797 | 37.626 |
+| Scissors/mug | 2880×1620 | 0.640579 | 29.484 |
+
+Theia/Hyperion parity is **not accepted** for this external scene at 320×240 and 256
+samples/frames. Title passes mean/Rel-MSE/histogram but has SSIM 0.568611. MeetMAT fails
+with default Theia at mean 277.663, Rel-MSE 61571.04 and SSIM 0.389465. Disabling ReSTIR
+PT/DI reduces those to 58.979, 139.477 and 0.385747: the extreme fireflies are dominated
+by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosened.
+
+#### Next actions, in order
+
+1. **Exact textured/coated-glass → bulk-volume caustic transport.** The full jar still lacks
+   Arnold's purple volume and submerged-brush smearing even at 8192 spp; water-only works.
+   Increasing the medium cap from 256 to 4096 has negligible effect. SMS local and off are
+   bit-identical here: `smsOpaqueReceiver` excludes subsurface and `smsSmoothGlass` excludes
+   textured/coated casters. Extend exact light transport rather than enabling straight-through
+   shadows in Hyperion. Evaluate a volumetric MNEE/SMS suffix against an unbiased light-path /
+   photon proposal; the authored USD has `enableFastRefractionShadow=false`. Before code,
+   record an equal-time/error plan and a simple refractive-boundary/volume-caustic oracle.
+2. **Explain Theia's remaining difference.** First reproduce with the classic shared estimator,
+   then isolate ReSTIR firefly ownership and any persistent camera/visibility bias. A Theia-only
+   RGB transparent-shadow approximation is permissible only as an explicitly measured real-time
+   policy; it is not the exact reference and must not hide a shared defect.
+3. **Calibrate one global view transform.** MeetMAT's authored emissive head remains too dim:
+   official central sRGB is about `(0.999, 0.992, 0.723)`, Hyperion `(0.636, 0.562, 0.292)`.
+   Use direct-emission anchors and all four views to select one tone mapper/exposure offset;
+   never tune individual lights/materials or normalize each image independently.
+4. **Regenerate evidence after acceptance.** Rerender the four native views, run fresh EXR
+   parity and all three suites, then regenerate both renderer galleries under the existing
+   gallery contract. Keep scene-specific assembly outside the repositories and commit reusable
+   tools/tests with the corresponding general implementation.
 
 ### OpenPBR 1.2 switch-over
 

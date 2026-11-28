@@ -22,6 +22,7 @@ described in [README.md](../README.md) and [PLAN.md](../PLAN.md).
 | Technique | Paper | Venue | Official link | Used in | Scope |
 |-----------|-------|-------|---------------|----------|-------|
 | OpenPBR Surface | OpenPBR Surface Specification 1.1.2, with MaterialX as reference implementation | ASWF | [Specification](https://academysoftwarefoundation.github.io/OpenPBR/) · [MaterialX](https://github.com/AcademySoftwareFoundation/MaterialX) | `bsdf_shared.slang`, `bsdf.slang` | The BSDF shared by both renderers |
+| OpenPBR implementation choices | Portsmouth, Kutz & Hill — *OpenPBR: Novel Features and Implementation Details* | 2026 | [arXiv:2512.23696](https://arxiv.org/abs/2512.23696) | `sssSingleScatterAlbedo` | Documents the Hyperion/Arnold subsurface-albedo inversion (equations 48 and 50), distinguished from Adobe Eclair's van de Hulst choice |
 | Bounded visible-normal sampling for Smith–GGX | Eto & Tokuyoshi — *Bounded VNDF Sampling for Smith–GGX Reflections* | SIGGRAPH Asia 2023 | [doi:10.1145/3610543.3626163](https://doi.org/10.1145/3610543.3626163) · [GPUOpen PDF](https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf) | `math.slang` | Sampling only: same BSDF, faster convergence |
 | Anisotropic micrograin distribution | Lucas, Ribardière & Pacanowski — *A Reflectance Model for Anisotropic Micrograin BSDF* | TOG 2024 | [doi:10.1145/3658224](https://doi.org/10.1145/3658224) · [HAL](https://hal.science/hal-04567402) | `math.slang` | The OpenPBR flake lobe |
 | Owen-scrambled Sobol' sampler | Burley — *Practical Hash-Based Owen Scrambling* | JCGT 2020 | [JCGT](https://jcgt.org/published/0009/04/01/) | `rng.slang` | Sampling only |
@@ -34,6 +35,9 @@ described in [README.md](../README.md) and [PLAN.md](../PLAN.md).
 
 | Source | Date | Link | Used for |
 |--------|------|------|----------|
+| Manifold next-event estimation | 2015 | [Paper](https://diglib.eg.org/items/8c90eb94-3232-4136-9b24-0d7d896399de/full) | Active exact caustic-transport design for the Shader Playground; ordinary MNEE covers surface receivers, so a bulk-volume suffix needs a separate unbiased derivation |
+| Subdivision next-event estimation for path-traced SSS | 2016 | [Project page](https://jannovak.info/publications/SNEE/index.html) | Unbiased subsurface NEE reference for the same investigation |
+| Point-based light transport for participating media with refractive boundaries | 2016 | [Paper](https://inria.hal.science/hal-01327239/file/pbgiscattering.pdf) | Volume-caustic reference: refraction focuses illumination and volumetric scattering blurs it; candidate for the light-path alternative, not yet adopted |
 | NVIDIA — *Real-Time Path Tracing in Games* (RTXPT performance whitepaper) | June 2026 | [Repository](https://github.com/NVIDIA-RTX/Whitepapers/tree/main/pt_performance_whitepaper) · [PDF](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/pt_performance_whitepaper_en.pdf) | Source of several evaluations ([PLAN.md](../PLAN.md), section 5): material level of detail by ray class and the world-space radiance cache were adopted in Theia; world-space light grids and the NRD denoiser were not |
 | NVIDIA Vulkan ray tracing tutorial (nvpro samples) | version 2.0 | [Repository](https://github.com/nvpro-samples/vk_raytracing_tutorial) | Reference for the ray-tracing pipeline versus ray queries, the shader-binding-table layout, and the build and refit of acceleration structures with opacity micromaps |
 | *Spatiotemporal reservoir resampling* | online encyclopedia | [Article](https://en.wikipedia.org/wiki/Spatiotemporal_reservoir_resampling) | Introduction to the concepts of the ReSTIR papers: weighted reservoir sampling, confidence weights and shift mappings |
@@ -52,6 +56,7 @@ described in [README.md](../README.md) and [PLAN.md](../PLAN.md).
 
 | Technique | Repository | Framework |
 |-----------|-----------|----------|
+| OpenPBR BSDF | [adobe/openpbr-bsdf](https://github.com/adobe/openpbr-bsdf) | Portable C++/GLSL/CUDA/MSL/Slang reference extracted from Adobe Eclair |
 | Specular manifold sampling | [tizian/specular-manifold-sampling](https://github.com/tizian/specular-manifold-sampling) | Mitsuba 2 |
 | Partitioned SMS with resampling | [Utah-Graphics-Lab/PSMS-ReSTIR](https://github.com/Utah-Graphics-Lab/PSMS-ReSTIR) | Falcor 8.0 |
 | ReSTIR subsurface scattering | [MircoWerner/ReSTIR-SSS](https://github.com/MircoWerner/ReSTIR-SSS) | Custom Vulkan |
