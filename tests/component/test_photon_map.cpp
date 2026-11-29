@@ -3,10 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <memory>
 #include <slang-math/slang-math.hpp>
 #include <vector>
 
 #include "fixtures/ShaderDispatchFixture.hpp"
+#include "harmonia/scene/Material.hpp"
+#include "harmonia/scene_rt/EmissiveBuilder.hpp"
+#include "harmonia/scene_rt/TriangleMesh.hpp"
 
 namespace {
 constexpr std::uint32_t kCapacity = 32U;
@@ -22,13 +26,25 @@ struct alignas(16) TestPhoton {
     std::int32_t cell[3];
     std::uint32_t cellHash;
 };
+struct TestPhotonStatus {
+    std::uint32_t counters[4];
+    sm::float4 bounds;
+    std::uint32_t pending;
+    std::uint32_t pad[3];
+    std::uint32_t status;
+    std::uint32_t error;
+    std::uint32_t pad2[2];
+};
 struct alignas(16) TestBlock {
     TestPhoton photons[kCapacity];
     std::uint32_t status[4];
     sm::float4 result;
+    float scratch[8];
+    TestPhotonStatus publication;
 };
 static_assert(sizeof(TestPhoton) == 64U);
-static_assert(sizeof(TestBlock) == kCapacity * 64U + 32U);
+static_assert(sizeof(TestPhotonStatus) == 64U);
+static_assert(sizeof(TestBlock) == kCapacity * 64U + 128U);
 
 class PhotonMapFixture : public ShaderDispatchFixture {
   protected:
@@ -146,5 +162,91 @@ TEST_F(PhotonMapFixture, GpuPublishesCompletionAndErrorWithoutHostPathCounts) {
     EXPECT_EQ(blocks[20].result.y, 9.0F); // capacity | overflow
     EXPECT_EQ(blocks[21].result.x, 2.0F);
     EXPECT_EQ(blocks[21].result.y, 6.0F); // non-finite | invalid
+}
+
+TEST_F(PhotonMapFixture, PhotonSourceSamplersCarryAreaDirectionAndSelectionPdfs) {
+    run();
+    EXPECT_NEAR(blocks[22].result.x, 8.0F * sm::pi<float>(), 1.0e-4F);
+    EXPECT_GT(blocks[22].result.y, 0.0F);
+    EXPECT_GT(blocks[22].result.z, 0.0F);
+    EXPECT_NEAR(blocks[23].result.x, 64.0F * sm::pi<float>() * sm::pi<float>(), 1.0e-3F);
+    EXPECT_NEAR(blocks[24].result.x, 32.0F * sm::pi<float>(), 1.0e-4F);
+    EXPECT_NEAR(blocks[25].result.x, 48.0F * sm::pi<float>(), 1.0e-4F);
+    EXPECT_NEAR(blocks[26].result.x, 225.0F * sm::pi<float>(), 1.0e-3F);
+    const std::array<float, 3> types{1.0F, 0.0F, 3.0F};
+    for (std::uint32_t mode = 24U; mode <= 26U; ++mode) {
+        EXPECT_FLOAT_EQ(blocks[mode].result.y, types[mode - 24U]);
+        EXPECT_FLOAT_EQ(blocks[mode].result.z, 1.0F);
+        EXPECT_NEAR(blocks[mode].result.w, 1.0F, 1.0e-5F);
+    }
+    for (std::uint32_t mode = 22U; mode <= 23U; ++mode)
+        EXPECT_FLOAT_EQ(blocks[mode].result.w, 1.0F);
+    EXPECT_FLOAT_EQ(blocks[27].result.x, 1.0F);
+    EXPECT_FLOAT_EQ(blocks[27].result.y, 0.5F);
+    EXPECT_NEAR(blocks[29].result.x, 32.0F * sm::pi<float>(), 1.0e-4F);
+    EXPECT_FLOAT_EQ(blocks[29].result.y, 2.0F);
+    EXPECT_FLOAT_EQ(blocks[29].result.z, 1.0F);
+    EXPECT_NEAR(blocks[29].result.w, 1.0F, 1.0e-5F);
+    EXPECT_NEAR(blocks[30].result.x, 48.0F * sm::pi<float>(), 1.0e-4F);
+    EXPECT_FLOAT_EQ(blocks[30].result.y, 0.0F);
+    EXPECT_FLOAT_EQ(blocks[30].result.z, 1.0F);
+    EXPECT_NEAR(blocks[30].scratch[0], 1.0F, 1.0e-5F);
+    EXPECT_NEAR(blocks[30].scratch[1], -2.0F, 1.0e-5F);
+    EXPECT_NEAR(blocks[30].scratch[2], 0.001F, 1.0e-6F);
+    EXPECT_FLOAT_EQ(blocks[31].result.x, 0.0F);
+    EXPECT_FLOAT_EQ(blocks[31].result.y, 2.0F);
+    EXPECT_FLOAT_EQ(blocks[31].result.z, 1.0F);
+    EXPECT_NEAR(blocks[31].result.w, 1.0F, 1.0e-5F);
+}
+
+TEST_F(PhotonMapFixture, TexturedPhotonEdfUsesOpenPbrEmissionMapsAndOpacity) {
+    run();
+    EXPECT_NEAR(blocks[28].result.x, 0.02F, 1.0e-6F);
+    EXPECT_NEAR(blocks[28].result.y, 0.02F, 1.0e-6F);
+    EXPECT_NEAR(blocks[28].result.z, 0.12F, 1.0e-6F);
+    EXPECT_FLOAT_EQ(blocks[28].result.w, 1.0F);
+}
+
+TEST_F(PhotonMapFixture, PhotonInventoryOptsIntoTexturedEmissionWithoutChangingNee) {
+    harmonia::scene::MeshData data;
+    data.vertices = {
+        harmonia::GpuVertex{.position = {0.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}},
+        harmonia::GpuVertex{.position = {1.0F, 0.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}},
+        harmonia::GpuVertex{.position = {0.0F, 1.0F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}}};
+    data.indices = {0U, 1U, 2U};
+    auto mesh = harmonia::scene_rt::TriangleMesh::create(deviceCtx(), commandPool(), std::move(data));
+    ASSERT_TRUE(mesh.has_value());
+    std::vector<std::unique_ptr<harmonia::scene::Geometry>> meshes;
+    meshes.push_back(std::move(*mesh));
+
+    harmonia::GpuMaterial texturedGpu = harmonia::scene::Material::emissive({1.0F, 0.5F, 0.25F}, 2.0F).gpu();
+    texturedGpu.baseMetalnessDiffRough.z = 1.0F;
+    texturedGpu.textureIndices.w = 0U;
+    std::vector<harmonia::scene::Material> materials;
+    materials.push_back(harmonia::scene::Material::fromGpu(texturedGpu, false));
+    materials.push_back(harmonia::scene::Material::emissive({0.5F, 1.0F, 0.75F}, 3.0F));
+    const std::vector<harmonia::GpuMaterial> gpuMaterials{materials[0].gpu(), materials[1].gpu()};
+    harmonia::scene::InstanceRecord tiny{.meshIndex = 0U, .materialIndex = 1U};
+    tiny.transform.scale = {1.0e-4F, 1.0e-4F, 1.0e-4F}; // positive area 5e-9, below the NEE cutoff
+    const std::vector<harmonia::scene::InstanceRecord> instances{
+        {.meshIndex = 0U, .materialIndex = 0U}, {.meshIndex = 0U, .materialIndex = 1U}, tiny};
+
+    const auto nee = harmonia::scene_rt::buildEmissiveData(meshes, instances, materials, gpuMaterials);
+    const auto photon = harmonia::scene_rt::buildEmissiveData(meshes, instances, materials, gpuMaterials, true);
+    ASSERT_EQ(nee.triangles.size(), 1U);
+    ASSERT_EQ(photon.triangles.size(), 3U);
+    ASSERT_EQ(nee.power.size(), 1U);
+    ASSERT_EQ(photon.power.size(), 3U);
+    EXPECT_EQ(nee.triangles[0].kind_pad.y, 1U);
+    EXPECT_EQ(photon.triangles[0].kind_pad.y, 0U);
+    EXPECT_EQ(photon.triangles[1].kind_pad.y, 1U);
+    EXPECT_EQ(photon.triangles[0].kind_pad.z, 0U);
+    EXPECT_EQ(photon.triangles[1].kind_pad.z, 1U);
+    EXPECT_EQ(photon.triangles[2].kind_pad.z, 2U);
+    EXPECT_GT(photon.triangles[2].v0_area.w, 0.0F);
+    EXPECT_LT(photon.triangles[2].v0_area.w, 1.0e-6F);
+    EXPECT_EQ(nee.unsupportedCount, 0U);
+    EXPECT_EQ(photon.unsupportedCount, 0U);
+    EXPECT_EQ(nee.triangles[0].v0_area, photon.triangles[1].v0_area);
 }
 } // namespace

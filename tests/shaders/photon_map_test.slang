@@ -1,7 +1,9 @@
+import common;
 import math;
 import photon_types;
 import photon_map;
 import photon_source;
+import surface;
 
 static const uint kPhotonTestCapacity = 32u;
 
@@ -9,9 +11,17 @@ struct PhotonTestBlock {
     PhotonRecord records[kPhotonTestCapacity];
     uint status[kPhotonStatusCount];
     float4 result;
+    float scratch[8];
+    PhotonStatus publication;
 };
 struct PhotonTestPush { PhotonTestBlock* blocks; };
 [[vk::push_constant]] PhotonTestPush pc;
+
+struct PhotonTestTextures : ISurfaceTextureSampler {
+    float4 colors[8];
+    float4 sampleTex(uint idx, float2 uv) { return colors[idx]; }
+};
+
 
 PhotonRecord makePhoton(uint index, float3 position, float3 flux, float radius) {
     PhotonRecord p;
@@ -58,7 +68,7 @@ float4 gather(PhotonTestBlock* block, float3 position, float radius, uint emitte
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode = id.x;
-    if (mode >= 22u) return;
+    if (mode >= 32u) return;
     PhotonTestBlock* block = &pc.blocks[mode];
     clear(block);
 
@@ -185,18 +195,117 @@ void main(uint3 id : SV_DispatchThreadID) {
         block->result = valid ? float4(source.weight.x, source.origin.z, source.direction.z, 1) : 0.0.xxxx;
         return;
     }
-    if (mode >= 18u) {
-        PhotonStatus published = {};
-        published.pendingPaths = mode == 19u ? 3u : 0u;
+    if (mode >= 18u && mode <= 21u) {
+        block->publication = {};
+        block->publication.pendingPaths = mode == 19u ? 3u : 0u;
         if (mode == 20u) {
-            published.counters[kPhotonStatusStored] = kPhotonTestCapacity + 1u;
-            published.counters[kPhotonStatusOverflow] = 1u;
+            block->publication.counters[kPhotonStatusStored] = kPhotonTestCapacity + 1u;
+            block->publication.counters[kPhotonStatusOverflow] = 1u;
         } else if (mode == 21u) {
-            published.counters[kPhotonStatusNonFinite] = 1u;
-            published.counters[kPhotonStatusInvalid] = 1u;
+            block->publication.counters[kPhotonStatusNonFinite] = 1u;
+            block->publication.counters[kPhotonStatusInvalid] = 1u;
         }
-        photonPublishFrame(&published, kPhotonTestCapacity);
-        block->result = float4(float(published.frameStatus), float(published.error), 0, 1);
+        photonPublishFrame(&block->publication, kPhotonTestCapacity);
+        block->result = float4(float(block->publication.frameStatus), float(block->publication.error), 0, 1);
+        return;
+    }
+    if (mode == 28u) {
+        GpuMaterial mat = {};
+        mat.emissionColorLum = float4(.2, .4, .6, 2.0);
+        mat.opacityFlagsPad.x = .5;
+        mat.textureIndices.w = 0u;
+        mat.textureIndices4.z = 1u;
+        mat.textureIndices2.w = 2u;
+        PhotonTestTextures tex = {};
+        tex.colors[0] = float4(.5, .25, 1.0, 1.0);
+        tex.colors[1] = float4(.4, 0, 0, 1.0);
+        tex.colors[2] = float4(0, 0, 0, .5);
+        float alpha = evalGeometryOpacity(mat, tex, float2(.25, .75));
+        block->result = float4(evalOpenPbrEmission(mat, tex, float2(.25, .75)) * alpha, 1.0);
+        return;
+    }
+    if (mode >= 22u) {
+        EnvironmentPhotonSample source;
+        bool valid = false;
+        uint debugType = kPhotonInvalidIndex;
+        if (mode == 22u) {
+            GpuEmissiveTriangle tri = {};
+            tri.v0_area = float4(0, 0, 0, 1);
+            tri.edge1_emitR = float4(2, 0, 0, 0);
+            tri.edge2_emitG = float4(0, 1, 0, 0);
+            tri.normal_emitB = float4(0, 0, 1, 0);
+            valid = sampleTrianglePhoton(tri, photonTriangleBarycentric(float2(.25, .5)),
+                float2(.25, .75), float3(2, 3, 4), .25, source);
+        } else if (mode == 23u) {
+            GpuEmissiveTriangle sphere = {};
+            sphere.v0_area = float4(0, 0, 0, 2);
+            valid = sampleSpherePhoton(sphere, float2(.3, .6), float2(.2, .8), 2.0.xxx, .5, source);
+        } else if (mode == 24u) {
+            GpuLight point = {};
+            point.typeF = asfloat(kLightPoint);
+            point.color = 1.0.xxx;
+            point.intensity = 2;
+            valid = sampleAnalyticPhoton(point, float2(.5), float2(.2, .7), 0.0.xxx, 1.0, .25, source);
+            debugType = asuint(point.typeF);
+        } else if (mode == 25u) {
+            GpuLight rect = {};
+            rect.typeF = asfloat(kLightRect);
+            rect.color = 1.0.xxx;
+            rect.direction = float3(0, 1, 0);
+            rect.intensity = 3;
+            rect.halfWidth = 2;
+            rect.halfHeight = 1;
+            valid = sampleAnalyticPhoton(rect, float2(.5), float2(.2, .7), 0.0.xxx, 1.0, .5, source);
+            debugType = asuint(rect.typeF);
+        } else if (mode == 26u) {
+            GpuLight directional = {};
+            directional.typeF = asfloat(kLightDirectional);
+            directional.color = 1.0.xxx;
+            directional.direction = float3(0, -1, 0);
+            directional.intensity = 5;
+            valid = sampleAnalyticPhoton(directional, float2(.5), 0.0.xx, 0.0.xxx, 3.0, .2, source);
+            debugType = asuint(directional.typeF);
+        } else if (mode == 29u || mode == 31u) {
+            GpuLight spot = {};
+            spot.typeF = asfloat(kLightSpot);
+            spot.color = 1.0.xxx;
+            spot.intensity = 2;
+            spot.direction = float3(0, 0, 1);
+            spot.cosInner = cos(.2);
+            spot.cosOuter = cos(.4);
+            valid = sampleAnalyticPhoton(spot, float2(.5), mode == 29u ? float2(0, 0) : float2(1, 0),
+                0.0.xxx, 1.0, .25, source);
+            debugType = asuint(spot.typeF);
+        } else if (mode == 30u) {
+            GpuLight rect = {};
+            rect.typeF = asfloat(kLightRect);
+            rect.color = 1.0.xxx;
+            rect.direction = float3(0, 0, 1);
+            rect.intensity = 3;
+            rect.halfWidth = 2;
+            rect.halfHeight = 1;
+            rect.cosInner = kHalfPi;
+            valid = sampleAnalyticPhoton(rect, float2(0, 0), float2(.2, .7), 0.0.xxx, 1.0, .5, source);
+            debugType = asuint(rect.typeF);
+            block->scratch[0] = source.origin.x;
+            block->scratch[1] = source.origin.y;
+            block->scratch[2] = source.origin.z;
+        } else {
+            block->scratch[0] = .2;
+            block->scratch[1] = .7;
+            block->scratch[2] = 1.0;
+            float probability;
+            uint index = photonSelectCdf(&block->scratch[0], 3u, .65, probability);
+            block->result = float4(float(index), probability, 0, 1);
+            return;
+        }
+        if (mode >= 24u) {
+            block->result = float4(source.weight.x, float(debugType), float(valid), length(source.direction));
+            return;
+        }
+        float2 measured = mode == 25u ? float2(source.origin.y, source.direction.y) :
+            float2(source.origin.z, source.direction.z);
+        block->result = valid ? float4(source.weight.x, measured, 1) : 0.0.xxxx;
         return;
     }
     // Mode 10: negative positions and an exact boundary inclusion/exclusion check.

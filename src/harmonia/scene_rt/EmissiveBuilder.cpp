@@ -62,6 +62,7 @@ appendSphereEmissive(EmissiveData& data, float objectRadius, const sm::float4x4&
     packed.uniform = (maxAxis - minAxis) <= kSphereAxisTolerance * maxAxis;
     packed.radius = maxAxis;
     if (!packed.uniform) {
+        ++data.unsupportedCount;
         return packed; // ellipsoid — unsupported, nothing appended
     }
 
@@ -89,7 +90,9 @@ appendSphereEmissive(EmissiveData& data, float objectRadius, const sm::float4x4&
 EmissiveData buildEmissiveData(const std::vector<std::unique_ptr<Geometry>>& meshes,
                                const std::vector<InstanceRecord>& instances,
                                const std::vector<Material>& materials,
-                               const std::vector<GpuMaterial>& gpuMaterials) {
+                               const std::vector<GpuMaterial>& gpuMaterials,
+                               bool forPhotonSource,
+                               bool reportUnsupported) {
     EmissiveData result;
 
     // (mesh, material) pairs already reported as an unsupported ellipsoid.  Placing one
@@ -101,10 +104,14 @@ EmissiveData buildEmissiveData(const std::vector<std::unique_ptr<Geometry>>& mes
         if (inst.meshIndex >= meshes.size()) {
             continue;
         }
-        if (inst.materialIndex >= materials.size() || !materials[inst.materialIndex].emissiveAsLightSource()) {
+        if (inst.materialIndex >= materials.size() || inst.materialIndex >= gpuMaterials.size()) {
             continue;
         }
         const GpuMaterial& gpuMat = gpuMaterials[inst.materialIndex];
+        const bool hitOnlyTextured = gpuMat.baseMetalnessDiffRough.z > 0.5F;
+        if (!materials[inst.materialIndex].emissiveAsLightSource() && !(forPhotonSource && hitOnlyTextured)) {
+            continue;
+        }
         if (gpuMat.emissionColorLum.w <= 0.0F) { // NOLINT(cppcoreguidelines-pro-type-union-access)
             continue;
         }
@@ -137,8 +144,11 @@ EmissiveData buildEmissiveData(const std::vector<std::unique_ptr<Geometry>>& mes
                 const sm::float3 cross = sm::cross(edge1, edge2);
                 const float area = 0.5F * sm::length(cross);
 
-                if (area <= 1.0e-6F) {
-                    continue; // skip degenerate triangles
+                if (!(area > 0.0F) || !std::isfinite(area)) {
+                    continue; // zero-area/non-finite geometry has no samplable emission domain
+                }
+                if (!forPhotonSource && area <= 1.0e-6F) {
+                    continue; // preserve the established constant-radiance NEE cutoff
                 }
                 const sm::float3 normal = cross / (2.0F * area); // normalize: cross/|cross|
 
@@ -164,7 +174,8 @@ EmissiveData buildEmissiveData(const std::vector<std::unique_ptr<Geometry>>& mes
             if (packed.radius <= 0.0F) {
                 continue; // degenerate (zero-scale) sphere — nothing was appended
             }
-            if (!packed.uniform && warnedEllipsoids.emplace(inst.meshIndex, inst.materialIndex).second) {
+            if (reportUnsupported && !packed.uniform &&
+                warnedEllipsoids.emplace(inst.meshIndex, inst.materialIndex).second) {
                 core::Logger::warn("Emissive analytic sphere has a non-uniform instance scale "
                                    "(instance {}, mesh {}, material {}): transformed radii "
                                    "({:.6g}, {:.6g}, {:.6g}) describe an ellipsoid, which neither "

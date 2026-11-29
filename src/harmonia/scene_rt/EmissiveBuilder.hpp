@@ -21,6 +21,8 @@ struct EmissiveData {
     /// Per-triangle power = area × luminance(Le), used to build a power-proportional
     /// selection CDF.  Size matches triangles before the sentinel is appended.
     std::vector<float> power;
+    /// Unsupported non-degenerate ellipsoid emitters. Photon mode fails instead of dropping them.
+    std::uint32_t unsupportedCount = 0;
 };
 
 /// Packed analytic-sphere emitter plus the diagnostics needed to report an instance
@@ -78,10 +80,16 @@ appendSphereEmissive(EmissiveData& data, float objectRadius, const sm::float4x4&
 /// @param instances   Instance placements (mesh index + transform + material).
 /// @param materials   Host material list for emissive-as-light-source checks.
 /// @param gpuMaterials GPU material list for emission colour/luminance lookup.
+/// @param forPhotonSource Include marked hit-only textured emitters and every positive finite-area
+/// triangle for photon sampling. False preserves the constant-radiance NEE exclusions exactly.
+/// @param reportUnsupported Log skipped ellipsoids. A second specialized inventory can disable
+/// duplicate warnings; unsupportedCount always retains the failure information.
 [[nodiscard]] EmissiveData buildEmissiveData(const std::vector<std::unique_ptr<harmonia::scene::Geometry>>& meshes,
                                              const std::vector<harmonia::scene::InstanceRecord>& instances,
                                              const std::vector<harmonia::scene::Material>& materials,
-                                             const std::vector<GpuMaterial>& gpuMaterials);
+                                             const std::vector<GpuMaterial>& gpuMaterials,
+                                             bool forPhotonSource = false,
+                                             bool reportUnsupported = true);
 
 /// Build a power-proportional selection CDF for emissive-triangle NEE:
 /// cdf[i] = (Σ_{j≤i} power_j) / totalPower, so cdf[N-1] == 1. Falls back to a uniform

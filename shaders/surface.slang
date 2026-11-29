@@ -108,6 +108,25 @@ float evalGeometryOpacity(GpuMaterial mat, ISurfaceTextureSampler tex, float2 uv
     return alpha;
 }
 
+/// Apply the two OpenPBR emission maps in place. Shared by camera hits and photon source points.
+void applyOpenPbrEmissionMaps(inout GpuMaterial mat, ISurfaceTextureSampler tex, float2 uv)
+{
+    if (mat.textureIndices.w != kNoTexture) {
+        mat.emissionColorLum.xyz *= tex.sampleTex(mat.textureIndices.w, uv).rgb;
+    }
+    if (mat.textureIndices4.z != kNoTexture) {
+        mat.emissionColorLum.w *= max(tex.sampleTex(mat.textureIndices4.z, uv).r, 0.0);
+    }
+}
+
+/// Resolve the OpenPBR emission distribution at a texture coordinate without requiring a surface
+/// hit. Photon source sampling uses this for both constant and textured geometry.
+float3 evalOpenPbrEmission(GpuMaterial mat, ISurfaceTextureSampler tex, float2 uv)
+{
+    applyOpenPbrEmissionMaps(mat, tex, uv);
+    return max(mat.emissionColorLum.xyz, 0.0.xxx) * max(mat.emissionColorLum.w, 0.0);
+}
+
 /// The frame of the anisotropy of a shading normal. OpenPBR's reference implementation binds
 /// `geometry_tangent` to the tangent of the geometry (Tworld in open_pbr_surface.mtlx): the
 /// direction of increasing u, projected into the plane of the normal (Gram-Schmidt, spec
@@ -142,9 +161,7 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
         mat.specularRoughAnisoIor.x = orm.g;   // specular_roughness
         mat.baseMetalnessDiffRough.x = orm.b;  // base_metalness
     }
-    if (mat.textureIndices.w != kNoTexture) {
-        mat.emissionColorLum.xyz *= tex.sampleTex(mat.textureIndices.w, uv).rgb;
-    }
+    applyOpenPbrEmissionMaps(mat, tex, uv);
     // Connected MaterialX images replace the corresponding scalar/color inputs.
     // These slots were previously dropped by the converter and renderer.
     if (mat.textureIndices3.x != kNoTexture) {
@@ -164,9 +181,6 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
     }
     if (mat.textureIndices4.y != kNoTexture) {
         mat.transmissionScatter.xyz = tex.sampleTex(mat.textureIndices4.y, uv).rgb;
-    }
-    if (mat.textureIndices4.z != kNoTexture) {
-        mat.emissionColorLum.w *= max(tex.sampleTex(mat.textureIndices4.z, uv).r, 0.0);
     }
     if (mat.textureIndices4.w != kNoTexture) {
         mat.fuzzColorWeight.w = saturate(tex.sampleTex(mat.textureIndices4.w, uv).r);

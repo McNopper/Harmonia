@@ -261,6 +261,7 @@ TEST(SphereEmissive, NonUniformScaleIsSkippedAsUnsupported) {
 
     EXPECT_FALSE(packed.uniform);
     EXPECT_FALSE(packed.appended);
+    EXPECT_EQ(data.unsupportedCount, 1U);
     EXPECT_NEAR(packed.axisLengths.x, 1.0F, 1.0e-5F);
     EXPECT_NEAR(packed.axisLengths.y, 3.0F, 1.0e-5F);
     EXPECT_NEAR(packed.axisLengths.z, 2.0F, 1.0e-5F);
