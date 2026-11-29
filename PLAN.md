@@ -158,8 +158,11 @@ published `v1.0.0-pre-alpha` tags remain the backup and are not moved by this ca
 Large scene assemblies and captures stay outside the repositories; the source DPEL revision
 is `50afea120244f83294e16320f0366676fcfaed70`.
 
-The common capture pipeline is linear Rec.709, Hable/sRGB, exposure compensation +0.25 EV,
-source camera poses and focal lengths, and a common 36 mm sensor gate for the close-ups.
+The reference pipeline is linear Rec.709 and Hable/sRGB. The native baseline used exposure
+compensation +0.25 EV; a four-view fit and actual previews select the +1.25 EV candidate.
+This candidate improves MAE on every native view but lowers low-sample SSIM, so it remains
+a documented pipeline candidate rather than an emission fix. Source camera poses and focal
+lengths are unchanged, with a common 36 mm sensor gate for the close-ups.
 Authored Arnold subdivision metadata is applied during the external USD-to-OBJ assembly;
 the previous exporter evaluated Blender's viewport level 1 for every mesh, while 140 source
 meshes are authored at level 2. The corrected water has 27,312 triangles (was 6,828).
@@ -181,15 +184,16 @@ Verified corrections in `2adbe85`:
 - Fail-to-pass tests cover these changes. Final suites: Harmonia 332/332 (one pre-existing
   production-convergence skip), Hyperion 84/84, Theia 94/94.
 
-Latest native 256-spp Hyperion comparisons use identical dimensions, no registration and no
-exposure normalization:
+Latest native 256-spp Hyperion +1.25 EV candidate comparisons use identical dimensions, no
+registration and no exposure normalization. MAE improves over the +0.25 EV baseline on every
+view; SSIM decreases at the current noise level and is retained rather than hidden:
 
 | View | Native size | SSIM | MAE (1/255) |
 |------|-------------|------|-------------|
-| Title | 1820×1024 | 0.590981 | 23.584 |
-| MeetMAT | 2880×1620 | 0.476184 | 27.689 |
-| Top-down | 2880×1620 | 0.530797 | 37.626 |
-| Scissors/mug | 2880×1620 | 0.640579 | 29.484 |
+| Title | 1820×1024 | 0.534049 | 22.638 |
+| MeetMAT | 2880×1620 | 0.417082 | 25.043 |
+| Top-down | 2880×1620 | 0.510880 | 29.712 |
+| Scissors/mug | 2880×1620 | 0.604259 | 24.396 |
 
 Theia/Hyperion parity is **not accepted** for this external scene at 320×240 and 256
 samples/frames. Title passes mean/Rel-MSE/histogram but has SSIM 0.568611. MeetMAT fails
@@ -207,6 +211,14 @@ by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosen
    shadows in Hyperion. Evaluate a volumetric MNEE/SMS suffix against an unbiased light-path /
    photon proposal; the authored USD has `enableFastRefractionShadow=false`. Before code,
    record an equal-time/error plan and a simple refractive-boundary/volume-caustic oracle.
+   The preferred candidate for evaluation is **progressive refractive-volume photon mapping**:
+   it has no two-interface manifold restriction and naturally handles textured/coated interfaces
+   and scattering volumes. A volumetric MNEE/SMS suffix remains the alternative if it provides
+   better equal-time convergence. Acceptance requires convergence to the high-sample PT oracle,
+   lower error at equal wall time, an explicit convergent radius schedule, no firefly clamp, no
+   double-counted PT/photon path class, and a hard frame error on photon-buffer overflow. The
+   completed hollow-shell fixture is the first oracle; the generic submerged-object fixture is
+   retained for nested-content checks.
 2. **Explain Theia's remaining difference.** First reproduce with the classic shared estimator,
    then isolate ReSTIR firefly ownership and any persistent camera/visibility bias. A Theia-only
    RGB transparent-shadow approximation is permissible only as an explicitly measured real-time
@@ -242,6 +254,7 @@ versioning tool (OpenPBR pull request 307). The patch release 1.1.2 and the mino
 | Upgrade of the multiple-scattering Smith compensation | No measured defect; metals and coat meet the limits |
 | Glint (sparkle) estimator | No measured glint defect and no glint assets |
 | Re-checking single formulas against MaterialX (extinction and phase mapping, thin-walled lobe split, Smith masking function) | Belongs to the parity check; the masking function was verified to make no difference |
+| Owner-only medium-boundary rewrite for immersed objects | Rejected after the contact-scale submerged-emissive control produced the same result with the old and candidate paths; the clear-shell EXR was bit-identical. The change was reverted. The remaining jar gap is caustic sampling, not a reason to add ownership complexity without a failing oracle |
 
 Worth knowing: bounded visible-normal sampling (Eto and Tokuyoshi 2023)
 replaced an earlier port that was biased by up to 35 percent at grazing angles. It is
