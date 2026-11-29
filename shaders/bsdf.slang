@@ -17,7 +17,7 @@ import common;
 import math;
 __exported import bsdf_shared;
 
-float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting = false)
+float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting = false, bool importance = false)
 {
     float3 Ns;
     float3 Ts;
@@ -163,7 +163,7 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         // eta² lives in the PDF Jacobian, not in the eval
         float transAlphaX = alphaX; // Use base layer roughness for transmission
         float transAlphaY = alphaY;
-        result += baseLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, eta, transAlphaX, transAlphaY, woL, wiL);
+        result += baseLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, eta, transAlphaX, transAlphaY, woL, wiL, importance);
     }
 
     // Thin-walled diffuse transmission (subsurface sheet): Lambertian-ish lobe into the
@@ -263,7 +263,7 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
     return pdf / sum;
 }
 
-BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting, inout RngState seed)
+BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting, inout RngState seed, bool importance = false)
 {
     float3 Ns;
     float3 Ts;
@@ -409,7 +409,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 return sample;
             }
             sample.direction = normalize(toWorld(wiEnter, Ts, Bs, Ns));
-            sample.weight = baseLayerScale * (invPLobeSS * (1.0 - Fss) * transmissionRadianceScale(transmissionEta));
+            sample.weight = baseLayerScale * (invPLobeSS * (1.0 - Fss) * transmissionTransportScale(transmissionEta, importance));
             sample.pdf = 1.0;
             sample.isDelta = true;
             sample.lobeAlpha = 0.0;
@@ -505,7 +505,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             bool tir = all(abs(wiDisp) < 1.0e-6.xxx);
             float Fdisp = fresnelDielectric(abs(dot(woL, m)), etaCEff);
             float dispTransmission = glassMode ? 1.0 : (1.0 - Fdisp);
-            float dispTransport = transmissionRadianceScale(etaCEff);
+            float dispTransport = transmissionTransportScale(etaCEff, importance);
             if (tir) {
                 // A failed rough refraction is not a delta event. The continuous dielectric
                 // reflection lobe owns TIR; reject this transmission sample as in Adobe Eclair
@@ -560,7 +560,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 return sample;
             }
             float smoothTransmission = glassMode ? 1.0 : (1.0 - F);
-            float smoothTransport = transmissionRadianceScale(transmissionEta);
+            float smoothTransport = transmissionTransportScale(transmissionEta, importance);
             sample.direction = normalize(toWorld(wiRefract, Ts, Bs, Ns));
             sample.pdf = 1.0;
             sample.isDelta = true;
@@ -649,9 +649,16 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     // BTDF carries the MaterialX tint semantics (transmission_color per crossing at depth==0,
     // white at depth>0). Interior Beer-Lambert at depth>0 is applied by the medium walk over
     // the actual path length (entersMedium set above) — never re-applied here.
-    float3 f = evalBSDF(mat, wo, sample.direction, N, T, B, cN, cT, cB, exiting);
+    float3 f = evalBSDF(mat, wo, sample.direction, N, T, B, cN, cT, cB, exiting, importance);
     float cosTheta = abs(dot(sample.direction, Ns));
     sample.weight = f * (cosTheta / sample.pdf);
     sample.weight = all(isfinite(sample.weight)) ? max(sample.weight, 0.0.xxx) : 0.0.xxx;
     return sample;
+}
+
+/// Light-path / photon continuation: identical lobe selection and RNG stream, with inverse
+// (importance) transport through refractive interfaces instead of camera-radiance transport.
+BSDFSample sampleBSDFImportance(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B,
+    float3 cN, float3 cT, float3 cB, bool exiting, inout RngState seed) {
+    return sampleBSDF(mat, wo, N, T, B, cN, cT, cB, exiting, seed, true);
 }

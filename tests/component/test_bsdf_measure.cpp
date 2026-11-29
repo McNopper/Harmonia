@@ -155,6 +155,26 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutral
     EXPECT_NEAR(values[55].z, 0.525F, 1.0e-6F);
 }
 
+TEST_F(ShaderDispatchFixture, BsdfMeasure_ImportanceTransportInvertsRadianceAtRefractiveBoundaries) {
+    const auto values = runShader("bsdf_measure_test.spv", 61U);
+    ASSERT_EQ(values.size(), 61U);
+    ASSERT_GT(values[57].y, 0.0F);
+    ASSERT_GT(values[58].y, 0.0F);
+    ASSERT_GT(values[59].y, 0.0F);
+    // eta=1.5: radiance entry=1/eta², importance entry=eta²; medium exit is the inverse.
+    EXPECT_NEAR(values[57].x, 2.25F, 1.0e-5F);
+    EXPECT_NEAR(values[58].x, 4.32F, 1.0e-5F);
+    EXPECT_NEAR(values[59].x, 1.0F / 2.25F, 1.0e-5F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_HenyeyGreensteinEvaluationMatchesNormalizedPhaseFunction) {
+    const auto values = runShader("bsdf_measure_test.spv", 61U);
+    ASSERT_EQ(values.size(), 61U);
+    EXPECT_NEAR(values[60].x, 1.0F / (4.0F * sm::pi<float>()), 1.0e-6F);
+    EXPECT_NEAR(values[60].y, 1.5F / sm::pi<float>(), 1.0e-6F);
+    EXPECT_NEAR(values[60].z, 1.0F / (18.0F * sm::pi<float>()), 1.0e-6F);
+}
+
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesAbsoluteInteriorIorForRefraction) {
     const auto values = runShader("bsdf_measure_test.spv", 53U);
     ASSERT_EQ(values.size(), 53U);

@@ -225,8 +225,10 @@ by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosen
    gathering with emitted-count normalization. Four focused tests cover CPU-reference density,
    negative/boundary coordinates, collisions, clear/rebuild, deterministic insertion order,
    overflow/non-finite rejection, and survivor-independent normalization. This increment does not
-   change any renderer image. Next are importance-aware BSDF transport, a split medium-scatter
-   event plus Henyey-Greenstein evaluation, and source/path storage before camera gathering.
+   change any renderer image. The transport increment now adds importance-aware BSDF and
+   medium-exit transport, a split medium-collision weight, and normalized HG evaluation;
+   focused importance/phase tests and all 337 Harmonia tests pass. Next are source generation,
+   RT path storage, and finally camera gathering.
 2. **Explain Theia's remaining difference.** First reproduce with the classic shared estimator,
    then isolate ReSTIR firefly ownership and any persistent camera/visibility bias. A Theia-only
    RGB transparent-shadow approximation is permissible only as an explicitly measured real-time

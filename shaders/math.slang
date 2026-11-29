@@ -316,6 +316,12 @@ float transmissionRadianceScale(float etaTOverEtaI)
     return 1.0 / max(etaTOverEtaI * etaTOverEtaI, 1.0e-12);
 }
 
+// One scale selection for camera-radiance and light-path importance transport. The default
+// preserves every existing camera-path call; photon/light-path paths use importance=true.
+float transmissionTransportScale(float etaTOverEtaI, bool importance) {
+    return importance ? etaTOverEtaI * etaTOverEtaI : transmissionRadianceScale(etaTOverEtaI);
+}
+
 float fresnelDielectric(float cosI, float eta)
 {
     cosI = clamp(cosI, -1.0, 1.0);

@@ -129,6 +129,14 @@ float3 sampleHenyeyGreenstein(float3 wi, float g, float2 xi)
     return normalize(basis[0] * localDir.x + basis[1] * localDir.y + wi * localDir.z);
 }
 
+/// Evaluate the same Henyey-Greenstein phase density returned by sampleHenyeyGreenstein.
+/// cosTheta is measured against the FORWARD incident travel direction; g=0 is 1/(4π).
+float evalHenyeyGreenstein(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1.0e-8);
+    return (1.0 - g2) / (4.0 * kPi * denom * safeSqrt(denom));
+}
+
 float3 toWorld(float3 v, float3 T, float3 B, float3 N)
 {
     return T * v.x + B * v.y + N * v.z;
@@ -847,7 +855,7 @@ float3 evalReflectionMicrofacetThinFilm(float dielectricEta, float3 dielectricCo
 // Ref: PBRT-v4 src/pbrt/bxdfs.cpp DielectricBxDF::f/PDF; Walter et al. 2007.
 // `eta` is the absolute-interior geometric refraction ratio. `fresnelEta` is the
 // relative base/coat reflection ratio; they differ only for a coated dielectric.
-float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float fresnelEta, float alphaX, float alphaY, float3 wo, float3 wi)
+float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float fresnelEta, float alphaX, float alphaY, float3 wo, float3 wi, bool importance = false)
 {
     // Transmission only: wo, wi must lie in opposite hemispheres.
     if (wo.z * wi.z >= 0.0) {
@@ -877,7 +885,7 @@ float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float fr
     float denom = dot(wi, wm) + dot(wo, wm) / etap;
     denom = denom * denom * abs(cosTheta_i) * abs(cosTheta_o);
     float ft = D * (1.0 - F) * G * abs(dot(wi, wm) * dot(wo, wm)) / max(denom, 1.0e-12);
-    ft *= transmissionRadianceScale(etap);   // Radiance transport (camera paths)
+    ft *= transmissionTransportScale(etap, importance);   // Radiance/importance transport selection
 
     // Rough-dielectric MS energy compensation (Turquin/Kulla-Conty 1/Ess boost).
     const float msAlpha = sqrt(max(alphaX * alphaY, 1.0e-8));

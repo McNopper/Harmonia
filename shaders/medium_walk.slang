@@ -71,10 +71,10 @@ float mediumSampleFreeFlight(float3 sigmaT, float3 mediumAlbedo, inout RngState 
 /// then Russian roulette on the walk throughput (the walk does not consume the surface bounce
 /// budget), then a new direction via Henyey-Greenstein. The new origin is offset along the new
 /// direction by kMediumEpsilon. On RR kill, `terminated` is set and the out values are unused.
-void mediumScatterEvent(inout float3 throughput, inout RngState seed, inout bool terminated,
-                        float3 sigmaT, float3 mediumAlbedo, float g,
-                        float3 rayOrigin, float3 rayDir, float freeDist,
-                        out float3 outOrigin, out float3 outDir)
+/// Apply only the chromatic free-flight/collision weight. Kept separate from RR and outgoing
+/// direction sampling so a camera gather can use the collision factor without spawning an
+/// unnecessary continuation. Existing walks call this before the same RR/direction steps.
+void mediumCollisionWeight(inout float3 throughput, float3 sigmaT, float3 mediumAlbedo, float freeDist)
 {
     float3 st     = max(sigmaT, 1.0e-6.xxx);
     float3 chProb = mediumChannelProbs(sigmaT);
@@ -82,6 +82,14 @@ void mediumScatterEvent(inout float3 throughput, inout RngState seed, inout bool
     float3 sigmaS = mediumAlbedo * st;
     float  pdfColl = dot(chProb, st * T);
     throughput *= (sigmaS * T) / max(pdfColl, 1.0e-8);
+}
+
+void mediumScatterEvent(inout float3 throughput, inout RngState seed, inout bool terminated,
+                        float3 sigmaT, float3 mediumAlbedo, float g,
+                        float3 rayOrigin, float3 rayDir, float freeDist,
+                        out float3 outOrigin, out float3 outDir)
+{
+    mediumCollisionWeight(throughput, sigmaT, mediumAlbedo, freeDist);
 
     float q = saturate(maxComp(throughput));
     if (randFloat(seed) > q) {
@@ -121,7 +129,7 @@ void mediumBoundaryTransmittance(inout float3 throughput, float3 sigmaT, bool pu
 /// throughput by eta², the inverse of camera-radiance entry transport; reflection/TIR is unchanged.
 /// `eta` = interior IOR. Exit/reflect offsets use kMediumEpsilon.
 bool mediumResolveExit(inout float3 throughput, inout RngState seed, float eta, float3 rayDir, float3 outwardNormal,
-                       float3 hitPos, out float3 outOrigin, out float3 outDir)
+                       float3 hitPos, out float3 outOrigin, out float3 outDir, bool importance = false)
 {
     // The ray travels inside toward the boundary, so this is a medium→air crossing.
     // fresnelDielectric selects the medium→air branch (reports TIR past the critical angle) only
@@ -139,6 +147,6 @@ bool mediumResolveExit(inout float3 throughput, inout RngState seed, float eta, 
     }
     outDir    = normalize(refracted);
     outOrigin = hitPos + outwardNormal * kMediumEpsilon;
-    throughput *= transmissionRadianceScale(1.0 / max(eta, 1.0e-4));
+    throughput *= transmissionTransportScale(1.0 / max(eta, 1.0e-4), importance);
     return true;
 }

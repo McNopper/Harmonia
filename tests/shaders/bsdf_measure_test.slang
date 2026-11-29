@@ -10,7 +10,67 @@ struct MeasurePush { float4* outputs; };
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=56u) return;
+    if (mode>=61u) return;
+    if (mode==60u) {
+        pc.outputs[mode]=float4(evalHenyeyGreenstein(0,0),evalHenyeyGreenstein(1,.5),
+            evalHenyeyGreenstein(-1,.5),1);
+        return;
+    }
+    if (mode==59u) {
+        float sum=0;
+        uint count=0u;
+        for(uint attempt=0u;attempt<64u;++attempt) {
+            float3 throughput=1.0.xxx,outOrigin,outDir;
+            RngState rng=makeRngState(123u,attempt);
+            bool exited=mediumResolveExit(throughput,rng,1.5,float3(0,0,1),float3(0,0,1),
+                0.0.xxx,outOrigin,outDir,true);
+            if(exited) { sum+=throughput.x; ++count; }
+        }
+        pc.outputs[mode]=float4(count ? sum/count : 0,count,0,1);
+        return;
+    }
+    if (mode==58u) {
+        GpuMaterial sss={};
+        sss.baseColorWeight=float4(0,0,0,1);
+        sss.specularColorWeight=float4(1,1,1,1);
+        sss.specularRoughAnisoIor=float4(0,0,1.5,0);
+        sss.transmissionColorWeight=float4(1,1,1,0);
+        sss.subsurfaceColorWeight=float4(.8,.5,.2,1);
+        sss.subsurfaceRadiusScale=float4(1,.5,.25,.01);
+        sss.coatColorWeight=float4(1,1,1,0);
+        sss.fuzzColorWeight=float4(1,1,1,0);
+        sss.opacityFlagsPad=float4(1,0,.25,0);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float sum=0;
+        uint count=0u;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(1771u,attempt);
+            BSDFSample sampled=sampleBSDFImportance(sss,n,n,t,b,n,t,b,false,rng);
+            if(sampled.entersMedium) { sum+=sampled.weight.y; ++count; }
+        }
+        pc.outputs[mode]=float4(count ? sum/count : 0,count,0,1);
+        return;
+    }
+    if (mode==57u) {
+        GpuMaterial glass={};
+        glass.baseColorWeight=float4(.8,.8,.8,1);
+        glass.specularColorWeight=float4(1,1,1,1);
+        glass.specularRoughAnisoIor=float4(0,0,1.5,0);
+        glass.transmissionColorWeight=float4(1,1,1,1);
+        glass.coatColorWeight=float4(1,1,1,0);
+        glass.fuzzColorWeight=float4(1,1,1,0);
+        glass.opacityFlagsPad=float4(1,0,0,0);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float sum=0;
+        uint count=0u;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(7713u,attempt);
+            BSDFSample sampled=sampleBSDFImportance(glass,n,n,t,b,n,t,b,false,rng);
+            if(sampled.direction.z<0 && sampled.weight.y>0) { sum+=sampled.weight.y; ++count; }
+        }
+        pc.outputs[mode]=float4(count ? sum/count : 0,count,0,1);
+        return;
+    }
     if (mode>=54u) {
         GpuMaterial coated={};
         coated.baseColorWeight=float4(.08,.3,.05,1);
