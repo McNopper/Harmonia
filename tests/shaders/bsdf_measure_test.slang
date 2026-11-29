@@ -10,7 +10,16 @@ struct MeasurePush { float4* outputs; };
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=61u) return;
+    if (mode>=62u) return;
+    if (mode==61u) {
+        float3 sigmaT=float3(2,3,4),albedo=float3(.25,.5,.75);
+        float3 freeWeight=mediumFreeFlightWeight(sigmaT,.2);
+        float3 collision=1.0.xxx;
+        mediumCollisionWeight(collision,sigmaT,albedo,.2);
+        pc.outputs[mode]=float4(freeWeight.x,collision.x/freeWeight.x,
+            collision.y/freeWeight.y,collision.z/freeWeight.z);
+        return;
+    }
     if (mode==60u) {
         pc.outputs[mode]=float4(evalHenyeyGreenstein(0,0),evalHenyeyGreenstein(1,.5),
             evalHenyeyGreenstein(-1,.5),1);

@@ -155,16 +155,30 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutral
     EXPECT_NEAR(values[55].z, 0.525F, 1.0e-6F);
 }
 
-TEST_F(ShaderDispatchFixture, BsdfMeasure_ImportanceTransportInvertsRadianceAtRefractiveBoundaries) {
+TEST_F(ShaderDispatchFixture, BsdfMeasure_PhotonFreeFlightWeightSeparatesScatteringAlbedo) {
+    const auto values = runShader("bsdf_measure_test.spv", 62U);
+    ASSERT_EQ(values.size(), 62U);
+    const sm::float3 sigmaT{2.0F, 3.0F, 4.0F};
+    const sm::float3 probabilities = sigmaT / 9.0F;
+    const sm::float3 transmittance{std::exp(-0.4F), std::exp(-0.6F), std::exp(-0.8F)};
+    const float pdf = sm::dot(probabilities, sigmaT * transmittance);
+    EXPECT_NEAR(values[61].x, transmittance.x / pdf, 1.0e-6F);
+    EXPECT_NEAR(values[61].y, 0.5F, 1.0e-6F);
+    EXPECT_NEAR(values[61].z, 1.5F, 1.0e-6F);
+    EXPECT_NEAR(values[61].w, 3.0F, 1.0e-6F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_ImportanceTransportUsesAdjointDielectricBtdf) {
     const auto values = runShader("bsdf_measure_test.spv", 61U);
     ASSERT_EQ(values.size(), 61U);
     ASSERT_GT(values[57].y, 0.0F);
     ASSERT_GT(values[58].y, 0.0F);
     ASSERT_GT(values[59].y, 0.0F);
-    // eta=1.5: radiance entry=1/eta², importance entry=eta²; medium exit is the inverse.
-    EXPECT_NEAR(values[57].x, 2.25F, 1.0e-5F);
-    EXPECT_NEAR(values[58].x, 4.32F, 1.0e-5F);
-    EXPECT_NEAR(values[59].x, 1.0F / 2.25F, 1.0e-5F);
+    // PBRT-v4 DielectricBxDF: only Radiance divides by etap²; Importance has no eta factor.
+    // SSS entry independently retains its lobe-PMF inverse 2 and Fresnel transmission .96.
+    EXPECT_NEAR(values[57].x, 1.0F, 1.0e-5F);
+    EXPECT_NEAR(values[58].x, 1.92F, 1.0e-5F);
+    EXPECT_NEAR(values[59].x, 1.0F, 1.0e-5F);
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_HenyeyGreensteinEvaluationMatchesNormalizedPhaseFunction) {

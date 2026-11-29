@@ -29,32 +29,33 @@ the denoiser, the sample and frame counters and the capture export) starts only 
 the adapter reports that the frame is ready; an error aborts the frame.
 
 The host reads back only status and error codes. Ray and workgroup counts stay on the
-GPU. A renderer without an adapter keeps the one-submission schedule. The contract adds
-no module and no dependency: `app` already uses `core::CommandPool`.
+GPU. A renderer without an adapter keeps the one-submission schedule. The completion contract
+adds no module: `app` already uses `core::CommandPool`. The shared renderer layout obtains the
+required push-constant size from `vulkan_init`, whose low-level owner is declared in the contract.
 
 <!-- check_arch: diagram BEGIN -->
 ### the layers
 
 ```mermaid
 block-beta
-    columns 11
+    columns 12
     host["host"]:10
-    space
-    passes["passes"]:11
+    space:2
+    passes["passes"]:12
     scene_rt["scene_rt"]:5
-    space:6
-    scene["scene"]:4
     space:7
+    scene["scene"]:4
+    space:8
     rt["rt"]:3
-    space:8
-    low_level["low_level"]:3
-    space:8
-    core["core"]:3
-    space:8
-    utils["utils"]:2
     space:9
-    vocabulary["vocabulary"]
+    low_level["low_level"]:3
+    space:9
+    core["core"]:3
+    space:9
+    utils["utils"]:2
     space:10
+    vocabulary["vocabulary"]
+    space:11
 ```
 
 ### layer vocabulary - the modules
@@ -72,9 +73,9 @@ block-beta
     columns 18
     harmonia_app["harmonia/app"]:10
     space:8
-    harmonia_renderer["harmonia/renderer"]:5
+    harmonia_renderer["harmonia/renderer"]:6
     harmonia_scene_rt["harmonia/scene_rt"]:5
-    space:8
+    space:7
     harmonia_pipeline["harmonia/pipeline"]:4
     harmonia_presentation["harmonia/presentation"]:4
     harmonia_rt["harmonia/rt"]:3
@@ -147,6 +148,7 @@ allow harmonia/scene_rt -> harmonia
 allow harmonia/renderer -> harmonia
 allow harmonia/renderer -> harmonia/utils
 allow harmonia/renderer -> harmonia/core
+allow harmonia/renderer -> harmonia/vulkan_init
 allow harmonia/renderer -> harmonia/scene
 allow harmonia/pipeline -> harmonia
 allow harmonia/pipeline -> harmonia/utils

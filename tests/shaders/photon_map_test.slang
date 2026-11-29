@@ -1,6 +1,7 @@
 import math;
 import photon_types;
 import photon_map;
+import photon_source;
 
 static const uint kPhotonTestCapacity = 32u;
 
@@ -57,7 +58,7 @@ float4 gather(PhotonTestBlock* block, float3 position, float radius, uint emitte
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode = id.x;
-    if (mode >= 12u) return;
+    if (mode >= 18u) return;
     PhotonTestBlock* block = &pc.blocks[mode];
     clear(block);
 
@@ -137,6 +138,51 @@ void main(uint3 id : SV_DispatchThreadID) {
         store(block, makePhoton(0u, 0.0.xxx, (1.0 / 3.0).xxx, 1.0));
         store(block, makePhoton(1u, float3(.1, 0, 0), (1.0 / 7.0).xxx, 1.0));
         block->result = gather(block, 0.0.xxx, 1.0, 3u);
+        return;
+    }
+    if (mode == 12u || mode == 13u) {
+        PhotonRecord events[3] = {
+            makePhoton(4u, 0.0.xxx, (1.0 / 3.0).xxx, 1.0),
+            makePhoton(4u, 0.0.xxx, (1.0 / 7.0).xxx, 1.0),
+            makePhoton(4u, 0.0.xxx, (1.0 / 11.0).xxx, 1.0)
+        };
+        events[0].eventIndex = 0u;
+        events[1].eventIndex = 1u;
+        events[2].eventIndex = 2u;
+        if (mode == 12u) {
+            photonStoreAppend(&block->records[0], &block->status[0], kPhotonTestCapacity, events[2]);
+            photonStoreAppend(&block->records[0], &block->status[0], kPhotonTestCapacity, events[0]);
+            photonStoreAppend(&block->records[0], &block->status[0], kPhotonTestCapacity, events[1]);
+        } else {
+            photonStoreAppend(&block->records[0], &block->status[0], kPhotonTestCapacity, events[1]);
+            photonStoreAppend(&block->records[0], &block->status[0], kPhotonTestCapacity, events[2]);
+            photonStoreAppend(&block->records[0], &block->status[0], kPhotonTestCapacity, events[0]);
+        }
+        float4 value = gather(block, 0.0.xxx, 1.0, 3u);
+        block->result = float4(value.xyz, float(block->records[0].eventIndex));
+        return;
+    }
+    if (mode == 14u) {
+        for (uint i = 0u; i < 5u; ++i) {
+            PhotonRecord p = makePhoton(0u, 0.0.xxx, 1.0.xxx, 1.0);
+            p.eventIndex = i;
+            photonStoreAppend(&block->records[0], &block->status[0], 4u, p);
+        }
+        block->result = float4(float(block->status[0]), float(block->status[1]), 0, 0);
+        return;
+    }
+    if (mode == 15u || mode == 16u) {
+        store(block, makePhoton(0u, 0.0.xxx, 1.0.xxx, 1.0));
+        sort(block);
+        block->result = photonGatherVolume(&block->records[0], &block->status[0], 1u,
+            0.0.xxx, 1.0, 1u, float3(0, 0, mode == 15u ? 1 : -1), .5);
+        return;
+    }
+    if (mode == 17u) {
+        EnvironmentPhotonSample source;
+        bool valid = sampleEnvironmentPhoton(float3(1, 2, 3), 2.0, float3(0, 0, 1),
+            1.0 / (4.0 * kPhotonPi), float3(2, 3, 4), float2(.5, .5), source);
+        block->result = valid ? float4(source.weight.x, source.origin.z, source.direction.z, 1) : 0.0.xxxx;
         return;
     }
     // Mode 10: negative positions and an exact boundary inclusion/exclusion check.

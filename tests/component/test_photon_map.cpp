@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -97,5 +98,41 @@ TEST_F(PhotonMapFixture, NormalizationUsesEmittedCountInsteadOfStoredSurvivors) 
     run();
     // One stored photon from four emitted: density is 1/(4 * sphereVolume), not 1/sphereVolume.
     expectDensity(blocks[7], {1.0F, 1.0F, 1.0F}, 1U, 4U);
+}
+
+TEST_F(PhotonMapFixture, MultiScatterAppendHasStablePathAndEventIdentity) {
+    run();
+    const float sum = 1.0F / 3.0F + 1.0F / 7.0F + 1.0F / 11.0F;
+    const float expected = sum / (4.0F * sm::pi<float>() / 3.0F * 3.0F);
+    for (const std::uint32_t mode : {12U, 13U}) {
+        EXPECT_NEAR(blocks[mode].result.x, expected, 2.0e-6F);
+        EXPECT_EQ(blocks[mode].result.x, blocks[12].result.x);
+        EXPECT_EQ(blocks[mode].result.y, blocks[12].result.y);
+        EXPECT_EQ(blocks[mode].result.z, blocks[12].result.z);
+        // w exposes the first sorted event, independent of atomic append order.
+        EXPECT_FLOAT_EQ(blocks[mode].result.w, 0.0F);
+        EXPECT_EQ(blocks[mode].status[0], 3U);
+        EXPECT_EQ(blocks[mode].status[1], 0U);
+    }
+    // Append overflow counts attempts for diagnostics, never writes slot four, and fails closed.
+    EXPECT_EQ(blocks[14].status[0], 5U);
+    EXPECT_EQ(blocks[14].status[1], 1U);
+}
+
+TEST_F(PhotonMapFixture, DirectionalGatherUsesTheNormalizedSharedPhaseFunction) {
+    run();
+    expectDensity(blocks[15], {1.5F / sm::pi<float>(), 1.5F / sm::pi<float>(), 1.5F / sm::pi<float>()}, 1U, 1U);
+    const float backward = 1.0F / (18.0F * sm::pi<float>());
+    expectDensity(blocks[16], {backward, backward, backward}, 1U, 1U);
+}
+
+TEST_F(PhotonMapFixture, EnvironmentSourceCarriesDiskAreaAndDirectionPdf) {
+    run();
+    // PBRT SampleLe: L / (pdfPos * pdfDir), with pdfPos=1/(4π), pdfDir=1/(4π).
+    const float expectedWeight = 2.0F * 16.0F * std::pow(sm::pi<float>(), 2.0F);
+    EXPECT_NEAR(blocks[17].result.x, expectedWeight, 2.0e-2F);
+    EXPECT_FLOAT_EQ(blocks[17].result.y, 7.0F);
+    EXPECT_FLOAT_EQ(blocks[17].result.z, -1.0F);
+    EXPECT_FLOAT_EQ(blocks[17].result.w, 1.0F);
 }
 } // namespace

@@ -71,15 +71,29 @@ float mediumSampleFreeFlight(float3 sigmaT, float3 mediumAlbedo, inout RngState 
 /// then Russian roulette on the walk throughput (the walk does not consume the surface bounce
 /// budget), then a new direction via Henyey-Greenstein. The new origin is offset along the new
 /// direction by kMediumEpsilon. On RR kill, `terminated` is set and the out values are unused.
+/// Chromatic free-flight weight with the collision location's density divided out, but WITHOUT
+/// extinction or scattering albedo. This is the directional photon-record weight: the collision
+/// density already selects the event location, and the camera's collision supplies sigma_s once.
+float3 mediumFreeFlightWeight(float3 sigmaT, float freeDist)
+{
+    float3 st      = max(sigmaT, 1.0e-6.xxx);
+    float3 chProb  = mediumChannelProbs(sigmaT);
+    float3 T       = exp(-st * freeDist);
+    float  pdfColl = dot(chProb, st * T);
+    return T / max(pdfColl, 1.0e-8);
+}
+
 /// Apply only the chromatic free-flight/collision weight. Kept separate from RR and outgoing
 /// direction sampling so a camera gather can use the collision factor without spawning an
 /// unnecessary continuation. Existing walks call this before the same RR/direction steps.
 void mediumCollisionWeight(inout float3 throughput, float3 sigmaT, float3 mediumAlbedo, float freeDist)
 {
-    float3 st     = max(sigmaT, 1.0e-6.xxx);
-    float3 chProb = mediumChannelProbs(sigmaT);
-    float3 T      = exp(-st * freeDist);
-    float3 sigmaS = mediumAlbedo * st;
+    // Preserve the original camera-path operation order exactly; the factored helper above is
+    // for photon records and is not a license to perturb ordinary-PT floating-point results.
+    float3 st      = max(sigmaT, 1.0e-6.xxx);
+    float3 chProb  = mediumChannelProbs(sigmaT);
+    float3 T       = exp(-st * freeDist);
+    float3 sigmaS  = mediumAlbedo * st;
     float  pdfColl = dot(chProb, st * T);
     throughput *= (sigmaS * T) / max(pdfColl, 1.0e-8);
 }
@@ -125,8 +139,9 @@ void mediumBoundaryTransmittance(inout float3 throughput, float3 sigmaT, bool pu
 /// (refract into air, eta=1) or (total) internal reflection (stay in the medium). `outwardNormal`
 /// is the RAW outward-winding geometric normal (never pre-flipped — C7). Returns true on exit
 /// (caller clears `insideMedium`); false on internal reflection (caller continues the walk). The
-/// (1-F) transmittance is carried by stochastic branch selection. A successful exit multiplies
-/// throughput by eta², the inverse of camera-radiance entry transport; reflection/TIR is unchanged.
+/// (1-F) transmittance is carried by stochastic branch selection. A successful camera-radiance
+/// exit multiplies throughput by eta², the inverse of camera entry transport. Adjoint/importance
+/// transport has no eta factor (PBRT-v4 DielectricBxDF); reflection/TIR is unchanged in both modes.
 /// `eta` = interior IOR. Exit/reflect offsets use kMediumEpsilon.
 bool mediumResolveExit(inout float3 throughput, inout RngState seed, float eta, float3 rayDir, float3 outwardNormal,
                        float3 hitPos, out float3 outOrigin, out float3 outDir, bool importance = false)

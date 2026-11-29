@@ -219,16 +219,18 @@ by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosen
    double-counted PT/photon path class, and a hard frame error on photon-buffer overflow. The
    completed hollow-shell fixture is the first oracle; the generic submerged-object fixture is
    retained for nested-content checks.
-   **Storage increment:** `photon_types.slang` / `photon_map.slang` and
-   `tests/component/test_photon_map.cpp` implement fixed-capacity records, hard overflow/status
-   errors, deterministic (cellHash, photonIndex) bitonic ordering, and collision-safe 27-cell
-   gathering with emitted-count normalization. Four focused tests cover CPU-reference density,
-   negative/boundary coordinates, collisions, clear/rebuild, deterministic insertion order,
-   overflow/non-finite rejection, and survivor-independent normalization. This increment does not
-   change any renderer image. The transport increment now adds importance-aware BSDF and
-   medium-exit transport, a split medium-collision weight, and normalized HG evaluation;
-   focused importance/phase tests and all 337 Harmonia tests pass. Next are source generation,
-   RT path storage, and finally camera gathering.
+   **Implementation state:** `photon_types.slang`, `photon_map.slang`, `photon_source.slang`
+   and focused GPU tests cover fixed-capacity storage, deterministic
+   (cellHash, photonIndex, eventIndex) ordering, collision-safe gathering, HG evaluation, fixed
+   emitted-count normalization, and PBRT's infinite-area `SampleLe` position/direction densities.
+   Hyperion's opt-in vertical slice performs real environment tracing, multi-scatter deposition,
+   first-camera-collision gathering, and bounded resumable medium chunks. PBRT's DielectricBxDF
+   also corrected the initial importance-transport assumption: only radiance carries `1/etap²`;
+   the adjoint has no eta factor. The new adjoint test failed on the old values 2.25/4.32/0.4444
+   and passes at 1/1.92/1. The final Harmonia build and 341/341 tests pass (one pre-existing
+   convergence skip). Acceptance is still open: the 4096-iteration hollow-shell capture is
+   not converged to high-sample PT and is slower at equal error, and the deterministic photon-off
+   comparison has a small unresolved few-ULP difference. No default render path enables photons.
 2. **Explain Theia's remaining difference.** First reproduce with the classic shared estimator,
    then isolate ReSTIR firefly ownership and any persistent camera/visibility bias. A Theia-only
    RGB transparent-shadow approximation is permissible only as an explicitly measured real-time

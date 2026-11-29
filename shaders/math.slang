@@ -312,14 +312,14 @@ float3 fresnelSchlick(float3 F0, float cosTheta)
 float transmissionRadianceScale(float etaTOverEtaI)
 {
     // Non-symmetric radiance transport through a refractive interface (PBRT-v4
-    // DielectricBxDF, TransportMode::Radiance). Importance transport uses the inverse.
+    // DielectricBxDF, TransportMode::Radiance). The adjoint/importance BTDF has no eta factor.
     return 1.0 / max(etaTOverEtaI * etaTOverEtaI, 1.0e-12);
 }
 
 // One scale selection for camera-radiance and light-path importance transport. The default
 // preserves every existing camera-path call; photon/light-path paths use importance=true.
 float transmissionTransportScale(float etaTOverEtaI, bool importance) {
-    return importance ? etaTOverEtaI * etaTOverEtaI : transmissionRadianceScale(etaTOverEtaI);
+    return importance ? 1.0 : transmissionRadianceScale(etaTOverEtaI);
 }
 
 float fresnelDielectric(float cosI, float eta)

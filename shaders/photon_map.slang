@@ -1,9 +1,11 @@
-// Sorted spatial-hash photon storage. No image or renderer dependencies.
+// Sorted spatial-hash photon storage. No image dependencies; HG evaluation is shared.
 // The host stores every photon first, then dispatches photonSortStep for each bitonic (j,k)
-// step with an intervening compute barrier. Never sort between stores: photonIndex addresses
-// the logical input slot, while sorting deliberately changes the physical record order.
+// step with an intervening compute barrier. Never sort between stores: sorting deliberately
+// changes physical order. The direct test API indexes by photonIndex; production append uses an
+// atomic physical slot and stable (photonIndex,eventIndex) ordering before any gather.
 import math;
 import photon_types;
+import bsdf_shared;
 
 int3 photonCell(float3 position, float cellSize) {
     return int3(floor(position / max(cellSize, 1.0e-12)));
@@ -60,8 +62,29 @@ void photonStore(PhotonRecord* records, uint* status,
     InterlockedAdd(status[kPhotonStatusStored], 1u);
 }
 
+// Append one scattering event. The atomic slot is only a temporary storage address; it is
+// deliberately NOT the record identity. photonIndex/eventIndex are stable path identity, and
+// photonLess removes atomic scheduling order before any gather. On overflow the count may exceed
+// capacity: that state is an error, gathering fails closed, and the host rejects the whole frame.
+void photonStoreAppend(PhotonRecord* records, uint* status, uint capacity, PhotonRecord value) {
+    if (!photonFinite(value)) {
+        InterlockedAdd(status[kPhotonStatusNonFinite], 1u);
+        return;
+    }
+    uint slot;
+    InterlockedAdd(status[kPhotonStatusStored], 1u, slot);
+    if (slot >= capacity) {
+        InterlockedAdd(status[kPhotonStatusOverflow], 1u);
+        return;
+    }
+    value.cellHash = photonCellHash(value.cell);
+    records[slot] = value;
+}
+
 bool photonLess(PhotonRecord a, PhotonRecord b) {
-    return a.cellHash < b.cellHash || (a.cellHash == b.cellHash && a.photonIndex < b.photonIndex);
+    return a.cellHash < b.cellHash ||
+        (a.cellHash == b.cellHash && (a.photonIndex < b.photonIndex ||
+        (a.photonIndex == b.photonIndex && a.eventIndex < b.eventIndex)));
 }
 
 void photonSwap(inout PhotonRecord a, inout PhotonRecord b) {
@@ -105,13 +128,22 @@ uint photonHashLowerBound(PhotonRecord* records, uint storedCount, uint hash) {
     return low;
 }
 
-// Gather the constant 3D volume-kernel density at position. The radius-sized grid searches
-// all 27 neighboring cells. Hash collisions never merge distant photons: both exact cell
-// identity and the Euclidean radius are checked. The Monte Carlo denominator is emittedCount,
-// never the number of paths that happened to survive to storage.
-float4 photonGather(PhotonRecord* records, uint* status,
-                    uint storedCount, float3 position, float radius, uint emittedCount) {
-    if (storedCount == 0u || emittedCount == 0u || !(radius > 0.0) || !isfinite(radius)) {
+bool photonFailed(uint* status) {
+    return status[kPhotonStatusOverflow] != 0u || status[kPhotonStatusNonFinite] != 0u ||
+        status[kPhotonStatusInvalid] != 0u;
+}
+
+// Gather the constant 3D spherical-kernel density at position. The radius-sized grid searches
+// all 27 neighboring cells. Hash collisions never merge distant photons: both exact cell identity
+// and Euclidean distance are checked. The Monte Carlo denominator is the fixed emittedCount,
+// never the number of paths that happened to survive to storage. In directional mode each record
+// carries its free-flight weight before albedo, and the shared HG density integrates the incident
+// angular distribution toward outgoingDirection; the camera collision supplies sigma_s once.
+float4 photonGatherFiltered(PhotonRecord* records, uint* status, uint storedCount,
+    float3 position, float radius, uint emittedCount, bool directional,
+    float3 outgoingDirection, float anisotropy) {
+    if (storedCount == 0u || emittedCount == 0u || !(radius > 0.0) || !isfinite(radius) ||
+        photonFailed(status)) {
         return 0.0.xxxx;
     }
     int3 center = photonCell(position, radius);
@@ -128,7 +160,9 @@ float4 photonGather(PhotonRecord* records, uint* status,
                     PhotonRecord p = records[current++];
                     float3 delta = position - p.position;
                     if (all(p.cell == cell) && dot(delta, delta) <= radius2) {
-                        flux += p.flux;
+                        float phase = directional ?
+                            evalHenyeyGreenstein(dot(p.incidentDirection, outgoingDirection), anisotropy) : 1.0;
+                        flux += p.flux * phase;
                         ++gathered;
                     }
                 }
@@ -137,4 +171,16 @@ float4 photonGather(PhotonRecord* records, uint* status,
     }
     float volume = 4.0 * kPhotonPi * radius2 * radius / 3.0;
     return float4(flux / max(float(emittedCount) * volume, 1.0e-20), float(gathered));
+}
+
+float4 photonGather(PhotonRecord* records, uint* status,
+                    uint storedCount, float3 position, float radius, uint emittedCount) {
+    return photonGatherFiltered(records, status, storedCount, position, radius, emittedCount,
+        false, float3(0, 0, 1), 0.0);
+}
+
+float4 photonGatherVolume(PhotonRecord* records, uint* status, uint storedCount,
+    float3 position, float radius, uint emittedCount, float3 outgoingDirection, float anisotropy) {
+    return photonGatherFiltered(records, status, storedCount, position, radius, emittedCount,
+        true, normalize(outgoingDirection), anisotropy);
 }

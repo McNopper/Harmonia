@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <utility>
 
+#include "harmonia/vulkan_init/PhysicalDevice.hpp"
+
 namespace harmonia::renderer {
 
 std::expected<Descriptors, VkResult> Descriptors::create(const DeviceContext& ctx) {
@@ -97,7 +99,7 @@ std::expected<Descriptors, VkResult> Descriptors::create(const DeviceContext& ct
     constexpr VkPushConstantRange pushConstantRange{
         .stageFlags = VK_SHADER_STAGE_ALL,
         .offset = 0,
-        .size = 128, // Vulkan's portable minimum; shared RT prefix + compute-specific SMS constants
+        .size = vulkan_init::kRequiredPushConstantsSize, // shared RT prefixes + renderer-owned extensions
     };
     const std::array<VkDescriptorSetLayout, 2> layouts{descriptors.m_set0Layout, descriptors.m_set1Layout};
     const VkPipelineLayoutCreateInfo pipelineLayoutInfo{
