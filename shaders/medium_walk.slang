@@ -32,6 +32,7 @@
 import common;       // kMediumEpsilon, kInf
 import math;         // fresnelDielectric, randFloat, randFloat2, maxComp
 import bsdf_shared;  // sampleHenyeyGreenstein
+__exported import medium_state;
 
 /// Hero-wavelength channel-selection probabilities: each channel weighted by its extinction σ_t
 /// so near-transparent channels are not over-sampled. Unbiased for any chProb; this choice
@@ -48,6 +49,50 @@ float3 mediumChannelProbs(float3 sigmaT)
 bool mediumIsPureAbsorber(float3 mediumAlbedo)
 {
     return maxComp(mediumAlbedo) == 0.0;
+}
+
+/// Resolve a texture-mapped material's bulk medium for the runtime source-containment probe.
+/// This is not a nested-transport license: the caller rejects more than one active source medium.
+bool mediumParametersForMaterial(GpuMaterial mat, out bool hasMedium, out bool supported,
+    out MediumState state)
+{
+    state = emptyMediumState();
+    hasMedium = false;
+    supported = true;
+    float diffuseWeight, subsurfaceWeight, specularWeight, metalWeight, transmissionWeight;
+    float coatWeight, fuzzWeight, diffuseTransWeight;
+    bool mirrorMode, glassMode;
+    computeLobeWeights(mat, diffuseWeight, subsurfaceWeight, specularWeight, metalWeight,
+        transmissionWeight, coatWeight, fuzzWeight, diffuseTransWeight, mirrorMode, glassMode);
+    bool thinWalled = mat.opacityFlagsPad.w > 0.5;
+    bool bulkSss = !thinWalled && subsurfaceWeight > 0.0;
+    bool transmissionVolume = !thinWalled && transmissionWeight > 0.0 && mat.transmissionParams.x > 1.0e-4;
+    hasMedium = bulkSss || transmissionVolume;
+    if (!hasMedium) return true;
+    if (bulkSss && transmissionVolume) {
+        supported = false;
+        return false;
+    }
+    if (bulkSss) {
+        float radius = max(mat.subsurfaceRadiusScale.w, 1.0e-4);
+        state.sigmaT = sssExtinction(radius, saturate3(mat.subsurfaceRadiusScale.xyz));
+        state.g = clamp(mat.opacityFlagsPad.z, -0.95, 0.95);
+        state.albedo = sssSingleScatterAlbedo(mat.subsurfaceColorWeight.xyz, state.g);
+    } else {
+        if (mat.transmissionParams.z > 0.0) {
+            supported = false;
+            return false;
+        }
+        transmissionVolumeCoeffs(mat.transmissionColorWeight.xyz, mat.transmissionScatter.xyz,
+            mat.transmissionParams.x, state.sigmaT, state.albedo);
+        state.g = clamp(mat.transmissionScatter.w, -0.95, 0.95);
+    }
+    state.eta = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
+        max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
+        saturate(mat.coatColorWeight.w));
+    supported = all(isfinite(state.sigmaT)) && all(isfinite(state.albedo)) && isfinite(state.g) &&
+        isfinite(state.eta) && state.eta > 0.0;
+    return supported;
 }
 
 /// Sample a free-flight distance along the hero channel (σ_t-importance selection). Returns kInf

@@ -130,8 +130,8 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_MediumExitInvertsEntryRadianceTranspor
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_NestedMediumStackRestoresOuterAndUsesRelativeIor) {
-    const auto values = runShader("medium_state_test.spv", 6U);
-    ASSERT_EQ(values.size(), 6U);
+    const auto values = runShader("medium_state_test.spv", 7U);
+    ASSERT_EQ(values.size(), 7U);
     EXPECT_FLOAT_EQ(values[0].x, 0.0F);
     EXPECT_FLOAT_EQ(values[0].y, 0.0F);
     EXPECT_FLOAT_EQ(values[0].z, 0.0F);
@@ -151,6 +151,9 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_NestedMediumStackRestoresOuterAndUsesR
     EXPECT_FLOAT_EQ(values[5].y, 0.0F) << "75 degrees from IOR 1.5 to 1.4 must be TIR";
     EXPECT_NEAR(values[5].x, 1.0F, 1.0e-6F);
     EXPECT_NEAR(values[5].z, -std::cos(1.308996939F), 1.0e-6F);
+    EXPECT_FLOAT_EQ(values[6].x, 1.0F);
+    EXPECT_FLOAT_EQ(values[6].y, 2.0F);
+    EXPECT_FLOAT_EQ(values[6].z, 1.0F) << "out-of-order outer removal retains and then removes the inner medium";
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_MediumEntryUsesMediumScaleOriginOffset) {

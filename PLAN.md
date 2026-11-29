@@ -232,8 +232,9 @@ by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosen
    2.25/4.32/0.4444 and passes at 1/1.92/1. Raw photon/path counts stay on the GPU; only
    completion/error reaches the host. Hollow-shell later-split controls improve equal-time error,
    but shell-free and official-scene acceptance remain open. `medium_state.slang` adds a tested
-   two-level stack and relative-IOR exit primitive, including outer-state restoration and TIR;
-   renderer integration is not enabled yet. No default render path enables photons.
+   two-level stack and relative-IOR exit primitive, including outer-state restoration, instance-tagged
+   out-of-order removal and TIR. Hyperion uses the stack only for source-containment probes; multiple
+   containing media still reject. No default render path enables photons.
 2. **Explain Theia's remaining difference.** First reproduce with the classic shared estimator,
    then isolate ReSTIR firefly ownership and any persistent camera/visibility bias. A Theia-only
    RGB transparent-shadow approximation is permissible only as an explicitly measured real-time

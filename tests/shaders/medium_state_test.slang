@@ -10,7 +10,7 @@ struct MeasurePush { float4* outputs; };
 [numthreads(8, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode = id.x;
-    if (mode >= 6u) return;
+    if (mode >= 7u) return;
     MediumStack stack;
     clearMediumStack(stack);
     if (mode == 0u) {
@@ -39,6 +39,17 @@ void main(uint3 id : SV_DispatchThreadID) {
         bool outerPop = mediumStackPop(stack);
         pc.outputs[mode] = float4(depthAfterInner, restored,
             float(first && second && innerPop && outerPop && !mediumStackInside(stack)), 1);
+        return;
+    }
+    if (mode == 6u) {
+        bool first = mediumStackPushInstance(stack, outer, 10u);
+        bool second = mediumStackPushInstance(stack, inner, 20u);
+        bool removedOuter = mediumStackRemoveInstance(stack, 10u);
+        float depthAfterOuter = float(stack.depth);
+        float retainedInner = stack.current.sigmaT.x;
+        bool removedInner = mediumStackRemoveInstance(stack, 20u);
+        pc.outputs[mode] = float4(depthAfterOuter, retainedInner,
+            float(first && second && removedOuter && removedInner && !mediumStackInside(stack)), 1);
         return;
     }
     float angle = mode == 5u ? 1.308996939 : 0.0; // 75 degrees for nested TIR
