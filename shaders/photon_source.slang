@@ -70,7 +70,7 @@ bool sampleTrianglePhoton(GpuEmissiveTriangle triangle, float3 barycentric, floa
         triangle.edge2_emitG.xyz * barycentric.z;
     float3 local = sampleCosineHemisphere(directionSample);
     float3x3 frame = buildFrameFromZ(normal);
-    sample.origin = position + normal * kRayEpsilon;
+    sample.origin = numericalRayOrigin(position, normal, normal, kRayEpsilon);
     sample.direction = normalize(frame[0] * local.x + frame[1] * local.y + normal * local.z);
     sample.weight = radiance * (area * kPi / selectionPdf);
     return photonValidSource(sample);
@@ -87,7 +87,7 @@ bool sampleSpherePhoton(GpuEmissiveTriangle sphere, float2 positionSample, float
     float3 normal = photonUniformSphere(positionSample);
     float3 local = sampleCosineHemisphere(directionSample);
     float3x3 frame = buildFrameFromZ(normal);
-    sample.origin = sphere.v0_area.xyz + normal * (radius + kRayEpsilon);
+    sample.origin = numericalRayOrigin(sphere.v0_area.xyz + normal * radius, normal, normal, kRayEpsilon);
     sample.direction = normalize(frame[0] * local.x + frame[1] * local.y + normal * local.z);
     float area = 4.0 * kPi * radius * radius;
     sample.weight = radiance * (area * kPi / selectionPdf);
@@ -129,8 +129,9 @@ bool sampleAnalyticPhoton(GpuLight light, float2 positionSample, float2 directio
         float3 tangent = cos(roll) * tangent0 + sin(roll) * bitangent0;
         float3 bitangent = cross(normal, tangent);
         float2 disk = positionSample * 2.0 - 1.0;
-        sample.origin = light.position + tangent * (disk.x * light.halfWidth) +
-            bitangent * (disk.y * light.halfHeight) + normal * kRayEpsilon;
+        float3 surfacePosition = light.position + tangent * (disk.x * light.halfWidth) +
+            bitangent * (disk.y * light.halfHeight);
+        sample.origin = numericalRayOrigin(surfacePosition, normal, normal, kRayEpsilon);
         float3 local = sampleCosineHemisphere(directionSample);
         sample.direction = normalize(tangent * local.x + bitangent * local.y + normal * local.z);
         float area = 4.0 * light.halfWidth * light.halfHeight;

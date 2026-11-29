@@ -17,6 +17,17 @@ float safeSqrt(float x)
     return sqrt(max(x, 0.0));
 }
 
+/// One self-intersection offset with a local floor and PBRT-style absolute-coordinate error scale.
+/// Every continuation that uses a zero TMin must spawn through this helper (or an equivalent caller
+/// with an explicit nonzero near guard), so a small fixed offset cannot round away at large positions.
+float3 numericalRayOrigin(float3 position, float3 normal, float3 direction, float floorEpsilon)
+{
+    const float machineEpsilon = 1.1920928955078125e-7;
+    const float gamma3 = 3.0 * machineEpsilon / (1.0 - 3.0 * machineEpsilon);
+    const float distance = floorEpsilon + gamma3 * dot(abs(position), abs(normal));
+    return position + normal * (dot(direction, normal) >= 0.0 ? distance : -distance);
+}
+
 float2 sampleDisk(float2 xi)
 {
     float2 u = 2.0 * xi - 1.0;

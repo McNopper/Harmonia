@@ -29,9 +29,15 @@ std::uint32_t SceneBase::addTexture(Texture&& texture) {
     return idx;
 }
 
-std::uint32_t SceneBase::addInstance(std::uint32_t meshIndex, const Transform& transform, std::uint32_t materialIdx) {
+std::uint32_t SceneBase::addInstance(std::uint32_t meshIndex,
+                                     const Transform& transform,
+                                     std::uint32_t materialIdx,
+                                     bool matte) {
     const std::uint32_t idx = static_cast<std::uint32_t>(m_instances.size());
-    m_instances.push_back(InstanceRecord{.meshIndex = meshIndex, .transform = transform, .materialIndex = materialIdx});
+    m_instances.push_back(InstanceRecord{.meshIndex = meshIndex,
+                                         .transform = transform,
+                                         .materialIndex = materialIdx,
+                                         .flags = matte ? kInstanceFlagMatte : 0U});
     return idx;
 }
 

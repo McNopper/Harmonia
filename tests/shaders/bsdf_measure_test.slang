@@ -3,6 +3,7 @@ import math;
 import bsdf;
 import medium_walk;
 import path_integrator;
+import photon_source;
 
 struct MeasurePush { float4* outputs; };
 [[vk::push_constant]] MeasurePush pc;
@@ -10,7 +11,54 @@ struct MeasurePush { float4* outputs; };
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=62u) return;
+    if (mode>=64u) return;
+    if (mode==63u) {
+        SurfaceHit surface={};
+        surface.normal=float3(0,0,1);
+        surface.geoNormal=float3(0,0,1);
+        float3 front=surfaceShadowOrigin(surface,float3(0,0,1));
+        float3 transmitted=surfaceShadowOrigin(surface,float3(0,0,-1));
+        pc.outputs[mode]=float4(front.z,transmitted.z,
+            surfaceShadowTMax(surface,float3(0,0,1),10.0),
+            surfaceShadowTMax(surface,float3(0,0,-1),10.0));
+        return;
+    }
+    if (mode==62u) {
+        uint failures=0u,total=0u,entryCount=0u,exitCount=0u;
+        for (uint kind=0u;kind<3u;++kind) {
+            GpuMaterial probe={};
+            probe.baseColorWeight=1.0.xxxx;
+            probe.specularColorWeight=1.0.xxxx;
+            probe.specularRoughAnisoIor=float4(kind==1u ? .2 : 0,0,1.5,0);
+            probe.coatColorWeight=float4(1,1,1,0);
+            probe.coatRoughAnisoIorDark=float4(0,0,1.6,0);
+            probe.fuzzColorWeight=float4(1,1,1,0);
+            probe.fuzzRoughPad=float4(.5,0,0,0);
+            probe.textureIndices=probe.textureIndices2=probe.textureIndices3=probe.textureIndices4=kNoTexture.xxxx;
+            probe.opacityFlagsPad=float4(1,kind==0u ? 2 : 0,0,0);
+            if (kind<2u) {
+                probe.transmissionColorWeight=1.0.xxxx;
+                probe.transmissionParams=float4(1,probe.specularRoughAnisoIor.x,0,20);
+            } else {
+                probe.subsurfaceColorWeight=float4(.8,.8,.8,1);
+                probe.subsurfaceRadiusScale=1.0.xxxx;
+            }
+            for (uint side=0u;side<2u;++side) {
+                bool exiting=side!=0u;
+                float3 n=float3(0,0,exiting ? -1 : 1),t=float3(1,0,0),b=cross(n,t);
+                for (uint i=0u;i<64u;++i) {
+                    RngState rng=makeRngState(123u+i,kind*2u+side);
+                    BSDFSample sampled=sampleBSDF(probe,n,n,t,b,n,t,b,exiting,rng);
+                    if (sampled.pdf<=0.0 || dot(sampled.direction,n)>=0.0) continue;
+                    ++total;
+                    if (exiting) ++exitCount; else ++entryCount;
+                    if (sampled.entersMedium==exiting) ++failures;
+                }
+            }
+        }
+        pc.outputs[mode]=float4(float(failures),float(total),float(entryCount),float(exitCount));
+        return;
+    }
     if (mode==61u) {
         float3 sigmaT=float3(2,3,4),albedo=float3(.25,.5,.75);
         float3 freeWeight=mediumFreeFlightWeight(sigmaT,.2);
@@ -96,7 +144,22 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 n=float3(0,0,1);
         float3 ordinary=surfaceContinuationOrigin(0.0.xxx,n,float3(0,0,1),false);
         float3 medium=surfaceContinuationOrigin(0.0.xxx,n,float3(0,0,-1),true);
-        pc.outputs[mode]=float4(ordinary.z,medium.z,0,1);
+        float3 farPosition=float3(1e6,0,1e6);
+        float3 far=surfaceContinuationOrigin(farPosition,n,float3(0,0,1),false);
+        float3 farNull=numericalRayOrigin(farPosition,n,float3(0,0,1),kNullInteractionEpsilon);
+        float3 throughput=1.0.xxx;
+        RngState exitRng=makeRngState(123u,0u);
+        float3 exitOrigin,exitDirection;
+        mediumResolveExit(throughput,exitRng,1.5,normalize(float3(sqrt(.75),0,.5)),n,farPosition,exitOrigin,exitDirection);
+        GpuEmissiveTriangle emitter={};
+        emitter.v0_area=float4(farPosition,1);
+        emitter.edge1_emitR=float4(1,0,0,1);
+        emitter.edge2_emitG=float4(0,1,0,1);
+        emitter.normal_emitB=float4(0,0,1,1);
+        EnvironmentPhotonSample source;
+        bool sampled=sampleTrianglePhoton(emitter,photonTriangleBarycentric(float2(.25,.5)),float2(.25,.75),1.0.xxx,1.0,source);
+        bool extra=farNull.z!=farPosition.z && exitOrigin.z!=farPosition.z && sampled && source.origin.z!=farPosition.z;
+        pc.outputs[mode]=float4(ordinary.z,medium.z,far.z-1e6,extra ? 1 : 0);
         return;
     }
     if (mode==52u) {

@@ -35,6 +35,8 @@ namespace harmonia::scene {
 ///   - samples_per_pixel / max_depth        → SceneConfig::spp / maxDepth
 ///   - environment_map / environment_unit_nits → IBL panorama (EXR, converted to
 ///                                            the working color space on load)
+///   - environment_rotation                    → map-local-to-world direction rotation
+///                                            (inverse lookup/PDF; forward sampled direction)
 ///   - camera translate / rotate (or rotate_x/y/z) / vertical_field_of_view / ev100
 ///                                          → SceneConfig camera overrides (same TRS
 ///                                            shape as an instance; forward/up
@@ -75,6 +77,7 @@ class SceneLoader {
         std::optional<float> envUnitNits; ///< cd/m² per unit EXR value (physical unit multiplier)
         std::optional<std::filesystem::path>
             envMapFile; ///< equirect EXR IBL path, resolved (scene directory, then assets directory)
+        sm::quaternion environmentRotation{0.0F, 0.0F, 0.0F, 1.0F}; ///< map-local direction to world
         /// Distance haze of the scene (`[haze]`): the extinction per metre at height
         /// zero and the height in metres at which it has fallen to 1/e. Absent = no haze.
         std::optional<float> hazeDensity;

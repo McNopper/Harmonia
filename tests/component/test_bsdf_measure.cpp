@@ -156,14 +156,16 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_NestedMediumStackRestoresOuterAndUsesR
     EXPECT_FLOAT_EQ(values[6].z, 1.0F) << "out-of-order outer removal retains and then removes the inner medium";
 }
 
-TEST_F(ShaderDispatchFixture, BsdfMeasure_MediumEntryUsesMediumScaleOriginOffset) {
+TEST_F(ShaderDispatchFixture, BsdfMeasure_ContinuationOriginScalesWithFloatErrorWithoutMillimetreSkips) {
     const auto values = runShader("bsdf_measure_test.spv", 54U);
     ASSERT_EQ(values.size(), 54U);
-    // Ordinary surfaces retain the established 1 mm self-intersection guard. A bulk medium
-    // can have a mean free path far below that, so entry must use the shared 10 µm medium
-    // epsilon instead of teleporting the walk several scattering lengths beneath the surface.
-    EXPECT_NEAR(values[53].x, 1.0e-3F, 1.0e-8F);
+    // One 10um near-origin offset serves ordinary and medium continuations; the coordinate-aware
+    // term keeps the same guard effective when an absolute 10um offset would round away.
+    EXPECT_NEAR(values[53].x, 1.0e-5F, 1.0e-8F);
     EXPECT_NEAR(values[53].y, -1.0e-5F, 1.0e-9F);
+    EXPECT_GT(values[53].z, 0.0F) << "the offset must survive fp32 addition at coordinate 1e6";
+    EXPECT_LT(values[53].z, 1.0F) << "coordinate scaling must remain a numerical guard, not a scene-scale displacement";
+    EXPECT_EQ(values[53].w, 1.0F) << "null-scale, TIR-exit, and photon-source offsets must all survive at 1e6";
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutralTransmission) {
@@ -214,6 +216,24 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_HenyeyGreensteinEvaluationMatchesNorma
     EXPECT_NEAR(values[60].x, 1.0F / (4.0F * sm::pi<float>()), 1.0e-6F);
     EXPECT_NEAR(values[60].y, 1.5F / sm::pi<float>(), 1.0e-6F);
     EXPECT_NEAR(values[60].z, 1.0F / (18.0F * sm::pi<float>()), 1.0e-6F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_TransmittedVolumeEntryAndExitFollowRawSidedness) {
+    const auto values = runShader("bsdf_measure_test.spv", 63U);
+    ASSERT_EQ(values.size(), 63U);
+    EXPECT_EQ(values[62].x, 0.0F) << "smooth/rough transmission and bulk SSS exits must clear the medium";
+    EXPECT_GT(values[62].y, 0.0F);
+    EXPECT_GT(values[62].z, 0.0F) << "entry samples were not exercised";
+    EXPECT_GT(values[62].w, 0.0F) << "exit samples were not exercised";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_ShadowOriginFollowsReflectionOrTransmissionSide) {
+    const auto values = runShader("bsdf_measure_test.spv", 64U);
+    ASSERT_EQ(values.size(), 64U);
+    EXPECT_NEAR(values[63].x, 1.0e-3F, 1.0e-8F);
+    EXPECT_NEAR(values[63].y, -1.0e-3F, 1.0e-8F);
+    EXPECT_NEAR(values[63].z, 10.0F - 2.0e-3F, 1.0e-6F);
+    EXPECT_NEAR(values[63].w, values[63].z, 1.0e-7F);
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesAbsoluteInteriorIorForRefraction) {

@@ -451,6 +451,20 @@ void writeGray16Tiff(const std::filesystem::path& path, std::span<const std::uin
     ASSERT_TRUE(output->close()) << output->geterror();
 }
 
+void writeRgba16Png(const std::filesystem::path& path, std::span<const std::uint16_t> pixels) {
+    constexpr int kWidth = 4;
+    constexpr int kHeight = 4;
+    ASSERT_EQ(pixels.size(), static_cast<std::size_t>(kWidth * kHeight * 4));
+    auto output = OIIO::ImageOutput::create(path.string());
+    ASSERT_TRUE(output != nullptr) << OIIO::geterror();
+    OIIO::ImageSpec spec(kWidth, kHeight, 4, OIIO::TypeDesc::UINT16);
+    // The supplied test pixels are already unassociated; do not unpremultiply them on write.
+    spec.attribute("oiio:UnassociatedAlpha", 1);
+    ASSERT_TRUE(output->open(path.string(), spec)) << output->geterror();
+    ASSERT_TRUE(output->write_image(OIIO::TypeDesc::UINT16, pixels.data())) << output->geterror();
+    ASSERT_TRUE(output->close()) << output->geterror();
+}
+
 } // namespace
 
 // ── The compressed upload ──────────────────────────────────────────────────────
@@ -572,6 +586,37 @@ TEST_F(HostImageUploadDds, Unconverted16BitDataKeepsEverySourceCodeValue) {
     // The first two values are distinct here; both become zero in the former UINT8 path.
     EXPECT_NE(actual[0].x, actual[1].x);
     std::filesystem::remove(path);
+}
+
+TEST_F(HostImageUploadDds, Unconverted16BitRgbaPngDoesNotPremultiplyColorByAlpha) {
+    std::array<std::uint16_t, 64> source{};
+    for (std::size_t i = 0; i < 16; ++i) {
+        source[i * 4 + 0] = 16384;                                 // RGB .25
+        source[i * 4 + 1] = 32768;                                 // RGB .5
+        source[i * 4 + 2] = 49152;                                 // RGB .75
+        source[i * 4 + 3] = static_cast<std::uint16_t>(i * 4369U); // independent alpha ramp
+    }
+    const std::filesystem::path path = scratchFile("unassociated_rgba16.png");
+    writeRgba16Png(path, source);
+    auto texture = Texture::loadFromFile(deviceCtx(), commandPool(), path, TextureColorSpace::Data);
+    ASSERT_TRUE(texture.has_value()) << "VkResult " << static_cast<int>(texture.error());
+    EXPECT_EQ(texture->image().format(), VK_FORMAT_R16G16B16A16_UNORM);
+    const std::vector<sm::float4> actual = readLevel(*texture, 0U);
+    ASSERT_EQ(actual.size(), 16U);
+    for (std::size_t i = 0; i < 16; ++i) {
+        SCOPED_TRACE(::testing::Message() << "texel " << i);
+        const std::array<float, 4> expected{source[i * 4 + 0] / 65535.0F,
+                                            source[i * 4 + 1] / 65535.0F,
+                                            source[i * 4 + 2] / 65535.0F,
+                                            source[i * 4 + 3] / 65535.0F};
+        EXPECT_NEAR(actual[i].x, expected[0], 1.0e-7F);
+        EXPECT_NEAR(actual[i].y, expected[1], 1.0e-7F);
+        EXPECT_NEAR(actual[i].z, expected[2], 1.0e-7F);
+        EXPECT_NEAR(actual[i].w, expected[3], 1.0e-7F);
+    }
+    if (!::testing::Test::HasFailure()) {
+        std::filesystem::remove(path);
+    }
 }
 
 TEST_F(HostImageUploadDds, Converted16BitSrgbUsesLinearHalfWithoutAn8BitIntermediate) {

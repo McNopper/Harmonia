@@ -55,6 +55,9 @@ struct GpuEmissiveTriangle {
 static const uint kEmissiveTriangle = 0u;
 static const uint kEmissiveSphere   = 1u;
 
+/// Per-instance visibility behavior independent of TLAS masks and material opacity.
+static const uint kInstanceFlagMatte = 1u; ///< opaque primary-camera-ray black holdout
+
 /// GPU light descriptor.  intensity is the light's photometric value, unchanged from
 /// Light::toGpu(): rect / sky luminance [cd/m²], point / spot luminous intensity [cd],
 /// directional illuminance [lux] - the same scale as emissive materials and the environment.

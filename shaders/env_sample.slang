@@ -20,6 +20,20 @@ float2 dirToLatlong(float3 dir)
                   acos(clamp(d.y, -1.0, 1.0)) * kEnvSampleInvPi);
 }
 
+/// Rotate a map-local direction into world space by a normalized xyzw quaternion.
+/// The unit rotation preserves solid angle, so environment PDFs need no Jacobian correction.
+float3 environmentDirectionToWorld(float3 direction, float4 rotation)
+{
+    float3 d = normalize(direction);
+    return normalize(d + 2.0 * cross(rotation.xyz, cross(rotation.xyz, d) + rotation.w * d));
+}
+
+/// Inverse of environmentDirectionToWorld: convert a world direction to the map's local frame.
+float3 environmentDirectionFromWorld(float3 direction, float4 rotation)
+{
+    return environmentDirectionToWorld(direction, float4(-rotation.xyz, rotation.w));
+}
+
 float sanitizePdf(float pdf)
 {
     return (isfinite(pdf) && pdf > 0.0) ? pdf : 0.0;

@@ -280,6 +280,8 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     // actually selected below overwrites it, and delta interfaces zero it, so any
     // path that reaches an early return without touching it keeps prior behaviour.
     sample.lobeAlpha = saturate(mat.specularRoughAnisoIor.x);
+    // The field describes state AFTER the sampled transmission. Volume branches assign !exiting:
+    // a front-face crossing enters the interior, while a backface transmission leaves it (C7).
     sample.entersMedium = false;
     sample.mediumSigmaT = 0.0.xxx;
     sample.mediumAlbedo = 0.0.xxx;
@@ -413,7 +415,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             sample.pdf = 1.0;
             sample.isDelta = true;
             sample.lobeAlpha = 0.0;
-            sample.entersMedium = true;
+            sample.entersMedium = !exiting;
             float radius = max(mat.subsurfaceRadiusScale.w, 1.0e-4);
             sample.mediumSigmaT = sssExtinction(radius, saturate3(mat.subsurfaceRadiusScale.xyz));
             float gss = clamp(mat.opacityFlagsPad.z, -0.95, 0.95);
@@ -529,7 +531,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 transmissionVolumeCoeffs(mat.transmissionColorWeight.xyz, mat.transmissionScatter.xyz,
                                          mat.transmissionParams.x, volSigmaT, volAlbedo);
                 sample.weight = baseLayerScale * channelMask * (dispTransmission * dispTransport * deltaScale);
-                sample.entersMedium = true;
+                sample.entersMedium = !exiting;
                 sample.mediumSigmaT = volSigmaT;
                 sample.mediumAlbedo = volAlbedo;
                 sample.mediumG = clamp(mat.transmissionScatter.w, -0.95, 0.95);
@@ -580,7 +582,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 transmissionVolumeCoeffs(mat.transmissionColorWeight.xyz, mat.transmissionScatter.xyz,
                                          mat.transmissionParams.x, volSigmaT, volAlbedo);
                 sample.weight = baseLayerScale * (smoothTransmission * smoothTransport * deltaScale);
-                sample.entersMedium = true;
+                sample.entersMedium = !exiting;
                 sample.mediumSigmaT = volSigmaT;
                 sample.mediumAlbedo = volAlbedo;
                 sample.mediumG = clamp(mat.transmissionScatter.w, -0.95, 0.95);
@@ -616,7 +618,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             float3 volAlbedo;
             transmissionVolumeCoeffs(mat.transmissionColorWeight.xyz, mat.transmissionScatter.xyz,
                                      mat.transmissionParams.x, volSigmaT, volAlbedo);
-            sample.entersMedium = true;
+            sample.entersMedium = !exiting;
             sample.mediumSigmaT = volSigmaT;
             sample.mediumAlbedo = volAlbedo;
             sample.mediumG = clamp(mat.transmissionScatter.w, -0.95, 0.95);

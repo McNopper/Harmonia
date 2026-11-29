@@ -248,6 +248,7 @@ void applyRenderSettings(const aether::SceneDesc& desc, SceneConfig& cfg) {
     cfg.envUnitNits = desc.envUnitNits;
     if (desc.envMapFile)
         cfg.envMapFile = std::filesystem::path(*desc.envMapFile);
+    cfg.environmentRotation = desc.environmentRotation.value_or(sm::quaternion{0.0F, 0.0F, 0.0F, 1.0F});
     cfg.hazeDensity = desc.hazeDensity;
     cfg.hazeHeight = desc.hazeHeight;
 
@@ -605,12 +606,20 @@ std::expected<void, VkResult> placeInstances(SceneLoadContext& c, const aether::
 
         for (const LoadedSubmesh& sub : it->second) {
             const std::string matName = resolveSubmeshMaterial(inst, sub);
+            if (inst.matte && materialIsAlphaTested(c.lib, matName)) {
+                core::Logger::error(
+                    "SceneLoader: matte instance '{}' with material '{}' has partial opacity; only opaque holdouts are supported",
+                    inst.meshName,
+                    matName);
+                return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
+            }
 
             if (auto textures = loadMaterialTextures(c, matName); !textures) {
                 return std::unexpected(textures.error());
             }
             const std::uint32_t matIdx = c.scene.addMaterial(c.lib.getOrDefault(matName));
-            if (c.scene.addInstance(sub.meshIndex, transform, matIdx) == std::numeric_limits<std::uint32_t>::max()) {
+            if (c.scene.addInstance(sub.meshIndex, transform, matIdx, inst.matte) ==
+                std::numeric_limits<std::uint32_t>::max()) {
                 core::Logger::error("SceneLoader: failed to place instance of mesh '{}'", inst.meshName);
                 return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
             }

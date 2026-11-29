@@ -252,6 +252,10 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
     // chromaticity adaptation on EXR), corrupting our own primaries conversion.
     OIIO::ImageSpec openConfig;
     openConfig.attribute("raw_color", 1);
+    // Aether texture channels are unassociated data/color. OIIO otherwise premultiplies RGB by
+    // unassociated alpha while reading formats such as PNG, which corrupts masks and can square a
+    // luminance texture whose alpha repeats its scalar value. Preserve the authored channels.
+    openConfig.attribute("oiio:UnassociatedAlpha", 1);
 
     auto inp = OIIO::ImageInput::open(pathStr, &openConfig);
     if (!inp) {

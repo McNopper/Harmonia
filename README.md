@@ -327,6 +327,12 @@ be opened aborts the scene load; no partial scene or image is published. A rende
 `[render] reference` is read relative to the scene file's directory; when it is missing or malformed,
 a warning is logged and the inline keys are used.
 
+`[render] environment_rotation` is a normalized xyzw map-local-to-world quaternion. Environment
+radiance and PDF lookups use its inverse; CDF samples rotate forward to world space with unchanged
+solid-angle PDF. `matte = true` on an instance/node is an opaque primary-camera-ray black holdout:
+secondary and shadow rays still intersect it, and scalar or textured partial opacity is rejected.
+The holdout remains black through camera-haze composition and emits no SMS/ReSTIR contribution.
+
 ### Textures: decoded sources and block-compressed DDS
 
 `Texture::loadFromFile` (`src/harmonia/scene/Texture.cpp`) takes one of two paths,
@@ -339,7 +345,10 @@ is uploaded as `R16G16B16A16_UNORM`, retaining every source code value. A half/f
 as `R16G16B16A16_SFLOAT`; values outside finite half range are rejected, never clamped. The levels
 below the first are generated on the GPU when the format supports the blit chain. Synthetic GPU
 readback tests distinguish adjacent 16-bit values that collapse to one 8-bit value, check linear half
-sRGB decoding, and pin the unchanged RGBA8 path.
+sRGB decoding, and pin the unchanged RGBA8 path. Input channels are unassociated color/data:
+`oiio:UnassociatedAlpha=1` prevents OIIO from multiplying RGB by alpha while reading formats such as
+PNG. A hermetic RGBA16 test covers independent color and alpha values, including the scalar-map case
+where equal luminance/alpha would otherwise be squared.
 
 **A `.dds` file is never decoded.** Its blocks are uploaded as they are, and the image has
 the format of the file. Three pieces make the path:

@@ -161,7 +161,7 @@ void mediumScatterEvent(inout float3 throughput, inout RngState seed, inout bool
 
     float3 scatterPos = rayOrigin + rayDir * freeDist;
     outDir   = sampleHenyeyGreenstein(rayDir, g, randFloat2(seed));
-    outOrigin = scatterPos + outDir * kMediumEpsilon;
+    outOrigin = numericalRayOrigin(scatterPos, outDir, outDir, kMediumEpsilon);
 }
 
 /// Boundary transmittance for a segment that reached geometry at distance `dist`.
@@ -207,11 +207,11 @@ bool mediumResolveExit(inout float3 throughput, inout RngState seed, float eta, 
 
     if (tir || randFloat(seed) < F) {
         outDir    = reflect(d, outwardNormal);
-        outOrigin = hitPos - outwardNormal * kMediumEpsilon;
+        outOrigin = numericalRayOrigin(hitPos, outwardNormal, outDir, kMediumEpsilon);
         return false;
     }
     outDir    = normalize(refracted);
-    outOrigin = hitPos + outwardNormal * kMediumEpsilon;
+    outOrigin = numericalRayOrigin(hitPos, outwardNormal, outDir, kMediumEpsilon);
     throughput *= transmissionTransportScale(1.0 / max(relativeEta, 1.0e-4), importance);
     return true;
 }

@@ -65,6 +65,7 @@ struct SurfaceHit {
     float3   coatT, coatB;
     GpuMaterial mat;    ///< material with texture maps pre-applied
     float3   wo;        ///< outgoing direction (toward camera/previous vertex)
+    bool     matte;     ///< per-instance opaque primary-ray black holdout
 };
 
 /// Mutable path-walk state. `nextOrigin`/`nextDirection` are written by
@@ -102,6 +103,9 @@ struct PathState {
     /// makes a cutout render black wherever a ray grazes several cut-out
     /// crossings, which is a budget artifact, not light transport.
     bool    passedThrough;
+    /// Set when the primary camera path reached an opaque matte holdout, including after
+    /// opacity/null interactions. The caller uses it to suppress later camera-haze composition.
+    bool    matteHoldout;
     // Step 3 (bulk subsurface random walk): set true when this bounce enters a bulk
     // subsurface medium (BSDFSample.entersMedium). Renderers that implement the walk (see
     // Hyperion's raygen/miss/closesthit) read these back from the caller's payload and drive
@@ -234,16 +238,20 @@ ReconnectionCapture makeEmptyReconnectionCapture() {
 
 /// Equirectangular (lat-long) env-map lookup matching env.slang's sampleEnvMap convention.
 /// Passed-in texture/sampler keep this module free of renderer globals.
-float3 sampleEnvMapLatLong(Texture2D<float4> envMap, SamplerState envSampler, float3 dir)
+float3 sampleEnvMapLatLong(Texture2D<float4> envMap, SamplerState envSampler, float3 dir,
+                           float4 environmentRotation)
 {
-    return max(envMap.SampleLevel(envSampler, dirToLatlong(dir), 0).xyz, 0.0.xxx);
+    const float3 mapDirection = environmentDirectionFromWorld(dir, environmentRotation);
+    return max(envMap.SampleLevel(envSampler, dirToLatlong(mapDirection), 0).xyz, 0.0.xxx);
 }
 
 /// The same lookup at an explicit mip level: the haze reads its in-scattered sky
 /// from a strongly blurred level.
-float3 sampleEnvMapLatLongLevel(Texture2D<float4> envMap, SamplerState envSampler, float3 dir, float lod)
+float3 sampleEnvMapLatLongLevel(Texture2D<float4> envMap, SamplerState envSampler, float3 dir, float lod,
+                                float4 environmentRotation)
 {
-    return max(envMap.SampleLevel(envSampler, dirToLatlong(dir), lod).xyz, 0.0.xxx);
+    const float3 mapDirection = environmentDirectionFromWorld(dir, environmentRotation);
+    return max(envMap.SampleLevel(envSampler, dirToLatlong(mapDirection), lod).xyz, 0.0.xxx);
 }
 
 /// Detailed environment NEE sample payload so callers can reuse the exact shared
@@ -275,6 +283,21 @@ float3 evalEmissionGuarded(float3 emission, uint depth, bool specularBounce,
         return emission;
     }
     return 0.0.xxx;
+}
+
+/// Direction-side visibility origin (RTXPT PathTracerNEE.hlsli): the shading normal selects
+/// reflection versus transmission, then the viewer-facing geometric normal moves to that side.
+/// For an ordinary reflection this is exactly the legacy +geoNormal * kRayEpsilon expression.
+float3 surfaceShadowOrigin(SurfaceHit surf, float3 wi)
+{
+    const float side = dot(surf.normal, wi) >= 0.0 ? 1.0 : -1.0;
+    return surf.shadowPos + surf.geoNormal * (side * kRayEpsilon);
+}
+
+/// Light-end shortening is unchanged for front-side directions and symmetric for transmission.
+float surfaceShadowTMax(SurfaceHit surf, float3 wi, float distance)
+{
+    return max(distance - kRayEpsilon * (1.0 + abs(dot(surf.geoNormal, wi))), 0.0);
 }
 
 /// NEE against a single analytic sphere emitter via uniform solid-angle (cone) sampling.
@@ -353,7 +376,7 @@ float3 evalEmissiveSphereNEE<T : ITracer>(
     }
     float3 nLight = normalize((surf.position + wi * t) - center); // outward sphere normal
     float  cosL   = dot(-wi, nLight);        // > 0: ray meets the outward face
-    float  cosI   = dot(wi, surf.normal);    // cosine at the shading surface
+    float  cosI   = abs(dot(wi, surf.normal)); // BRDF and opposite-hemisphere BTDF share |cos|
 
     if (cosL <= 0.0 || cosI <= 0.0) {
         return 0.0.xxx;
@@ -368,9 +391,8 @@ float3 evalEmissiveSphereNEE<T : ITracer>(
     float g;
     float fTerm = shadowTerminatorFactor(surf.normal, surf.geoNormal, wi, g);
     if (fTerm > 0.0) {
-        float3 shadowOrigin = surf.shadowPos + surf.geoNormal * kRayEpsilon;
-        float  cosNgL       = dot(surf.geoNormal, wi);
-        float  shadowTMax   = max(t - kRayEpsilon * (1.0 + cosNgL), 0.0);
+        float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
+        float  shadowTMax   = surfaceShadowTMax(surf, wi, t);
         float visibility = tracer.traceTransmittance(shadowOrigin, wi, shadowTMax);
         if (visibility > 0.0) {
             float3 bsdfVal = evalBSDF(surf.mat, surf.wo, wi,
@@ -460,8 +482,8 @@ float3 evalEmissiveTriangleNEE<T : ITracer>(
     float  dist    = length(toLight);
     float3 wi      = toLight / max(dist, 1.0e-6);
 
-    float cosLight = dot(-wi, lNorm);     // positive when ray hits front face of emitter
-    float cosI     = dot(wi, surf.normal); // cosine at shading surface
+    float cosLight = dot(-wi, lNorm);       // positive when ray hits front face of emitter
+    float cosI     = abs(dot(wi, surf.normal)); // valid for reflection and transmission
 
     if (cosLight > 0.0 && cosI > 0.0) {
         // Power-weighted selection folds into the area PDF: pdf_area = triPdf / area
@@ -479,9 +501,8 @@ float3 evalEmissiveTriangleNEE<T : ITracer>(
         float g;
         float fTerm = shadowTerminatorFactor(surf.normal, surf.geoNormal, wi, g);
         if (fTerm > 0.0) {
-            float3 shadowOrigin = surf.shadowPos + surf.geoNormal * kRayEpsilon;
-            float  cosNgL       = dot(surf.geoNormal, wi);
-            float  shadowTMax   = max(dist - kRayEpsilon * (1.0 + cosNgL), 0.0);
+            float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
+            float  shadowTMax   = surfaceShadowTMax(surf, wi, dist);
             float visibility = tracer.traceTransmittance(shadowOrigin, wi, shadowTMax);
             if (visibility > 0.0) {
                 float3 bsdfVal = evalBSDF(surf.mat, surf.wo, wi,
@@ -531,9 +552,9 @@ float3 evalAnalyticLightNEE<T : ITracer>(
             const float distSq = max(dot(toLight, toLight), 1.0e-12);
             const float dist = sqrt(distSq);
             wi = toLight / dist;
-            NdotL = max(dot(surf.normal, wi), 0.0);
+            NdotL = dot(surf.normal, wi);
             cosL = max(dot(-wi, Ln), 0.0);
-            if (NdotL <= 0.0 || cosL <= 0.0) {
+            if (NdotL == 0.0 || cosL <= 0.0) {
                 continue;
             }
             Li = light.color * light.intensity;
@@ -556,16 +577,16 @@ float3 evalAnalyticLightNEE<T : ITracer>(
                 }
                 attenuation = spot;
             }
-            NdotL = max(dot(surf.normal, wi), 0.0);
-            if (NdotL <= 0.0) {
+            NdotL = dot(surf.normal, wi);
+            if (NdotL == 0.0) {
                 continue;
             }
             Li = light.color * (light.intensity * attenuation / distSq);
             tMax = dist;
         } else if (lt == kLightDirectional) {
             wi = -normalize(light.direction);
-            NdotL = max(dot(surf.normal, wi), 0.0);
-            if (NdotL <= 0.0) {
+            NdotL = dot(surf.normal, wi);
+            if (NdotL == 0.0) {
                 continue;
             }
             Li = light.color * light.intensity;
@@ -577,16 +598,15 @@ float3 evalAnalyticLightNEE<T : ITracer>(
         if (fTerm <= 0.0) {
             continue;
         }
-        const float3 shadowOrigin = surf.shadowPos + surf.geoNormal * kRayEpsilon;
-        const float cosNgL = dot(surf.geoNormal, wi);
-        const float shadowTMax = max(tMax - kRayEpsilon * (1.0 + cosNgL), 0.0);
+        const float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
+        const float shadowTMax = surfaceShadowTMax(surf, wi, tMax);
         const float visibility = tracer.traceTransmittance(shadowOrigin, wi, shadowTMax);
         if (visibility <= 0.0) {
             continue;
         }
         const float3 bsdfValue = evalBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
                                           surf.coatN, surf.coatT, surf.coatB, surf.backface);
-        result += bsdfValue * Li * NdotL * cosL * areaWeight * visibility * fTerm;
+        result += bsdfValue * Li * abs(NdotL) * cosL * areaWeight * visibility * fTerm;
     }
     return result;
 }
@@ -594,7 +614,7 @@ float3 evalAnalyticLightNEE<T : ITracer>(
 EnvNeeSample evalEnvNEESample<T : ITracer>(
     T tracer, SurfaceHit surf,
     StructuredBuffer<float> marginalCdf, StructuredBuffer<float> conditionalCdf,
-    uint envW, uint envH, bool hasEnvMap, float envLuminanceScale,
+    uint envW, uint envH, bool hasEnvMap, float envLuminanceScale, float4 environmentRotation,
     Texture2D<float4> envMap, SamplerState envSampler,
     inout RngState seed, out NeeEventCapture cap)
 {
@@ -616,8 +636,9 @@ EnvNeeSample evalEnvNEESample<T : ITracer>(
 
     float envPdf;
     float2 xi = float2(randFloat(seed), randFloat(seed));
-    float3 wi = sampleEnvImportanceDir(marginalCdf, conditionalCdf, envW, envH, xi, envPdf);
-    float cosI = dot(wi, surf.normal);
+    float3 mapWi = sampleEnvImportanceDir(marginalCdf, conditionalCdf, envW, envH, xi, envPdf);
+    float3 wi = environmentDirectionToWorld(mapWi, environmentRotation);
+    float cosI = abs(dot(wi, surf.normal)); // environment NEE covers both BSDF hemispheres
     sample.wi = wi;
     sample.envPdf = envPdf;
     if (cosI > 0.0 && envPdf > 0.0) {
@@ -626,10 +647,10 @@ EnvNeeSample evalEnvNEESample<T : ITracer>(
         float g;
         float fTerm = shadowTerminatorFactor(surf.normal, surf.geoNormal, wi, g);
         if (fTerm > 0.0) {
-            float3 shadowOrigin = surf.shadowPos + surf.geoNormal * kRayEpsilon;
+            float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
             float visibility = tracer.traceTransmittance(shadowOrigin, wi, kInf);
             if (visibility > 0.0) {
-                float3 Le      = sampleEnvMapLatLong(envMap, envSampler, wi) * envLuminanceScale;
+                float3 Le      = sampleEnvMapLatLong(envMap, envSampler, wi, environmentRotation) * envLuminanceScale;
                 float  bsdfPdf = pdfBSDF(surf.mat, surf.wo, wi,
                     surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface);
                 float  misW    = envPdf / (envPdf + bsdfPdf); // balance heuristic
@@ -654,22 +675,24 @@ EnvNeeSample evalEnvNEESample<T : ITracer>(
 float3 evalEnvNEE<T : ITracer>(
     T tracer, SurfaceHit surf,
     StructuredBuffer<float> marginalCdf, StructuredBuffer<float> conditionalCdf,
-    uint envW, uint envH, bool hasEnvMap, float envLuminanceScale,
+    uint envW, uint envH, bool hasEnvMap, float envLuminanceScale, float4 environmentRotation,
     Texture2D<float4> envMap, SamplerState envSampler,
     inout RngState seed, out NeeEventCapture cap)
 {
     return evalEnvNEESample(
         tracer, surf, marginalCdf, conditionalCdf, envW, envH, hasEnvMap, envLuminanceScale,
-        envMap, envSampler, seed, cap).contribution;
+        environmentRotation, envMap, envSampler, seed, cap).contribution;
 }
 
-/// Ordinary surfaces use the regular self-intersection guard. Entering a bulk medium uses the
-/// medium-scale guard: kRayEpsilon can span several mean free paths and skip the near-surface
-/// scattering that produces most of the visible subsurface response.
+/// Spawn exactly one position offset; continuation rays use TMin=0. The absolute-coordinate term
+/// follows PBRT's float-error-aware origin offsets (gamma(3) * |position|): a fixed world-space
+/// epsilon either skips nearby interfaces or disappears entirely at large coordinates. The 10um
+/// floor handles geometry near the origin and is shared with medium/null continuations. Entering a
+/// medium retains that scale because kRayEpsilon can span several mean free paths.
 float3 surfaceContinuationOrigin(float3 position, float3 geoNormal, float3 direction, bool entersMedium)
 {
-    const float epsilon = entersMedium ? kMediumEpsilon : kRayEpsilon;
-    return position + geoNormal * (dot(direction, geoNormal) >= 0.0 ? epsilon : -epsilon);
+    const float floorEpsilon = entersMedium ? kMediumEpsilon : kNullInteractionEpsilon;
+    return numericalRayOrigin(position, geoNormal, direction, floorEpsilon);
 }
 
 /// Estimate the outgoing radiance contribution at one surface vertex and advance the path.
@@ -681,7 +704,7 @@ void integrateSurface<T : ITracer>(
     uint emissiveTriangleCount, StructuredBuffer<GpuEmissiveTriangle> emissiveTriangles,
     StructuredBuffer<float> emissiveCdf,
     StructuredBuffer<float> marginalCdf, StructuredBuffer<float> conditionalCdf,
-    uint envW, uint envH, bool hasEnvMap, float envLuminanceScale,
+    uint envW, uint envH, bool hasEnvMap, float envLuminanceScale, float4 environmentRotation,
     Texture2D<float4> envMap, SamplerState envSampler,
     StructuredBuffer<GpuLight> lights, uint lightCount, bool analyticLightNee,
     inout PathState state)
@@ -696,11 +719,19 @@ void integrateSurface<T : ITracer>(
     float opacity = saturate(surf.mat.opacityFlagsPad.x);
     if (randFloat(state.seed) < (1.0 - opacity)) {
         float3 fwd = -surf.wo; // original forward (WorldRayDirection), already unit-length
-        state.nextOrigin    = surf.position
-            + surf.geoNormal * (dot(fwd, surf.geoNormal) >= 0.0 ? kNullInteractionEpsilon
-                                                                : -kNullInteractionEpsilon);
+        state.nextOrigin    = numericalRayOrigin(surf.position, surf.geoNormal, fwd, kNullInteractionEpsilon);
         state.nextDirection = fwd;
         state.passedThrough = true;
+        return;
+    }
+
+    // Arnold-compatible opaque matte: a primary hit is a black holdout, with no EDF/NEE/BSDF.
+    // Secondary rays and shadow visibility still see the instance; partial opacity is rejected
+    // by SceneLoader until its pass-through composition is implemented explicitly.
+    if (surf.matte && state.depth == 0u) {
+        state.radiance = 0.0.xxx;
+        state.terminated = true;
+        state.matteHoldout = true;
         return;
     }
 
@@ -749,7 +780,7 @@ void integrateSurface<T : ITracer>(
     NeeEventCapture capEnv;
     state.radiance += state.throughput * evalEnvNEE(
         tracer, surf, marginalCdf, conditionalCdf, envW, envH, hasEnvMap, envLuminanceScale,
-        envMap, envSampler, state.seed, capEnv);
+        environmentRotation, envMap, envSampler, state.seed, capEnv);
 
     // 5) BSDF continuation sample.
     BSDFSample bsdfSample = sampleBSDF(surf.mat, surf.wo,

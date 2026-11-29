@@ -19,6 +19,8 @@
 
 namespace harmonia::scene {
 
+inline constexpr std::uint32_t kInstanceFlagMatte = 1U; ///< opaque primary-camera-ray holdout
+
 /// Decomposed object→world transform (glTF T × R × S).
 ///
 /// A transform belongs to an *instance*, not a mesh: one mesh can be placed many
@@ -42,6 +44,7 @@ struct InstanceRecord {
     std::uint32_t meshIndex = 0;
     Transform transform{};
     std::uint32_t materialIndex = 0;
+    std::uint32_t flags = 0; ///< kInstanceFlag*; matte is per placement, never per mesh
 };
 
 /// A unique piece of geometry living in **object space**, owning one BLAS.

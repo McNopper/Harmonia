@@ -62,8 +62,10 @@ class RecordingSceneBuilder final : public harmonia::scene::ISceneBuilder {
 
     std::uint32_t addInstance(std::uint32_t meshIndex,
                               const harmonia::scene::Transform& /*transform*/,
-                              std::uint32_t materialIdx) override {
+                              std::uint32_t materialIdx,
+                              bool matte) override {
         placements.emplace_back(meshIndex, materialIdx);
+        matteFlags.push_back(matte);
         ++instanceCount;
         return static_cast<std::uint32_t>(instanceCount - 1);
     }
@@ -76,6 +78,7 @@ class RecordingSceneBuilder final : public harmonia::scene::ISceneBuilder {
     std::vector<aether::OpacityMicromapData> ommAssets;
     std::vector<sm::float3> materialColors;                          // per material index
     std::vector<std::pair<std::uint32_t, std::uint32_t>> placements; // (mesh index, material index)
+    std::vector<bool> matteFlags;
 };
 
 std::filesystem::path assetsDir() {
@@ -309,6 +312,8 @@ std::string classify(const sm::float3& c) {
     return "N";
 }
 
+void writeQuadObj(const std::filesystem::path& path);
+
 TEST(GroupMaterialLoader, ResolvesPerSubmeshByUsemtlLabelThenGroupName) {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "harmonia_group_materials";
@@ -363,6 +368,7 @@ TEST(GroupMaterialLoader, ResolvesPerSubmeshByUsemtlLabelThenGroupName) {
                "\n"
                "[[node]]\n"
                "id = \"by_group\"\n"
+                "matte = true\n"
                "mesh = \"part\"\n"
                "material = \"Fallback\"\n"
                "materials = { Part = \"Blue\" }\n"
@@ -397,6 +403,46 @@ TEST(GroupMaterialLoader, ResolvesPerSubmeshByUsemtlLabelThenGroupName) {
     }
     //                by_usemtl | by_group | usemtl_wins | unknown_key
     EXPECT_EQ(resolved, "RGBBBGNN");
+    ASSERT_EQ(scene.matteFlags.size(), 8U);
+    for (std::size_t i = 0; i < scene.matteFlags.size(); ++i) {
+        EXPECT_EQ(scene.matteFlags[i], i == 2U || i == 3U) << "submesh " << i;
+    }
+    fs::remove_all(dir);
+}
+
+TEST(SceneLoader, RejectsPartiallyOpaqueMatte) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "harmonia_matte_opacity";
+    fs::create_directories(dir);
+    writeQuadObj(dir / "q.obj");
+    {
+        std::ofstream lib(dir / "m.materials.toml");
+        lib << "model = \"openpbr\"\n"
+               "colorspace = \"lin_rec709_scene\"\n"
+               "[Cutout]\n"
+               "geometry_opacity = 0.5\n";
+    }
+    {
+        std::ofstream scene(dir / "s.scene.toml");
+        scene << "material_libraries = \"m.materials.toml\"\n"
+                 "[camera]\n"
+                 "translate = [0.0, 0.0, 4.0]\n"
+                 "rotate = [0.0, 0.0, 0.0, 1.0]\n"
+                 "[[mesh]]\n"
+                 "name = \"q\"\n"
+                 "path = \"q.obj\"\n"
+                 "[[node]]\n"
+                 "id = \"matte\"\n"
+                 "mesh = \"q\"\n"
+                 "material = \"Cutout\"\n"
+                 "matte = true\n";
+    }
+    RecordingSceneBuilder scene;
+    const harmonia::DeviceContext dummyCtx{};
+    const harmonia::core::CommandPool dummyPool{};
+    const auto cfg = harmonia::scene::SceneLoader::load(dir / "s.scene.toml", dir, scene, dummyCtx, dummyPool);
+    ASSERT_FALSE(cfg.has_value());
+    EXPECT_TRUE(scene.matteFlags.empty());
     fs::remove_all(dir);
 }
 

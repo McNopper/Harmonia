@@ -5,14 +5,16 @@ import env_sample;
 /// Sample the equirectangular IBL env map for the given direction (Rec.2020 linear).
 float3 sampleEnvMap(float3 dir)
 {
-    return max(envMap.SampleLevel(envSampler, dirToLatlong(dir), 0).xyz, 0.0.xxx);
+    const float3 mapDirection = environmentDirectionFromWorld(dir, pushConst.environmentRotation);
+    return max(envMap.SampleLevel(envSampler, dirToLatlong(mapDirection), 0).xyz, 0.0.xxx);
 }
 
 /// The same lookup at an explicit mip level: the haze reads its in-scattered
 /// sky from a strongly blurred level.
 float3 sampleEnvMapAtLevel(float3 dir, float lod)
 {
-    return max(envMap.SampleLevel(envSampler, dirToLatlong(dir), lod).xyz, 0.0.xxx);
+    const float3 mapDirection = environmentDirectionFromWorld(dir, pushConst.environmentRotation);
+    return max(envMap.SampleLevel(envSampler, dirToLatlong(mapDirection), lod).xyz, 0.0.xxx);
 }
 
 /// Evaluate environment radiance for a given direction (Rec.2020 linear, cd/m²).
@@ -36,11 +38,12 @@ float3 evalEnvironment(float3 direction, float envLuminanceScale)
 /// Returns the sampled world-space direction; pdfOmega is the solid-angle PDF.
 float3 sampleEnvImportance(inout RngState seed, out float pdfOmega)
 {
-    return sampleEnvImportanceDir(
+    const float3 mapDirection = sampleEnvImportanceDir(
         envMarginalCdf, envConditionalCdf,
         pushConst.envImportanceWidth, pushConst.envImportanceHeight,
         float2(randFloat(seed), randFloat(seed)),
         pdfOmega);
+    return environmentDirectionToWorld(mapDirection, pushConst.environmentRotation);
 }
 
 /// Evaluate the solid-angle PDF for a given direction under the env importance distribution.
@@ -50,5 +53,5 @@ float evalEnvImportancePdf(float3 dir)
     return evalEnvImportancePdfDir(
         envMarginalCdf, envConditionalCdf,
         pushConst.envImportanceWidth, pushConst.envImportanceHeight,
-        dir);
+        environmentDirectionFromWorld(dir, pushConst.environmentRotation));
 }
