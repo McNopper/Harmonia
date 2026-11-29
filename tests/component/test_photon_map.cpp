@@ -30,7 +30,8 @@ struct TestPhotonStatus {
     std::uint32_t counters[4];
     sm::float4 bounds;
     std::uint32_t pending;
-    std::uint32_t pad[3];
+    std::uint32_t sourceMediumFailures;
+    std::uint32_t pad[2];
     std::uint32_t status;
     std::uint32_t error;
     std::uint32_t pad2[2];
@@ -162,6 +163,9 @@ TEST_F(PhotonMapFixture, GpuPublishesCompletionAndErrorWithoutHostPathCounts) {
     EXPECT_EQ(blocks[20].result.y, 9.0F); // capacity | overflow
     EXPECT_EQ(blocks[21].result.x, 2.0F);
     EXPECT_EQ(blocks[21].result.y, 6.0F); // non-finite | invalid
+    EXPECT_EQ(blocks[63].publication.sourceMediumFailures, 1U);
+    EXPECT_EQ(blocks[63].result.x, 2.0F);  // failed
+    EXPECT_EQ(blocks[63].result.y, 16.0F); // source-medium containment, distinct from generic invalid
 }
 
 TEST_F(PhotonMapFixture, PhotonSourceSamplersCarryAreaDirectionAndSelectionPdfs) {

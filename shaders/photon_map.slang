@@ -140,6 +140,7 @@ void photonPublishFrame(PhotonStatus* status, uint capacity) {
     if (status->counters[kPhotonStatusOverflow] != 0u) error |= kPhotonErrorOverflow;
     if (status->counters[kPhotonStatusNonFinite] != 0u) error |= kPhotonErrorNonFinite;
     if (status->counters[kPhotonStatusInvalid] != 0u) error |= kPhotonErrorInvalid;
+    if (status->sourceMediumFailures != 0u) error |= kPhotonErrorSourceMedium;
     status->error = error;
     status->frameStatus = error != 0u ? kPhotonFrameFailed :
         (status->pendingPaths != 0u ? kPhotonFramePending : kPhotonFrameComplete);

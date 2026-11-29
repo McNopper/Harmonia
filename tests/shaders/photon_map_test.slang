@@ -68,7 +68,7 @@ float4 gather(PhotonTestBlock* block, float3 position, float radius, uint emitte
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode = id.x;
-    if (mode >= 32u) return;
+    if (mode >= 64u) return;
     PhotonTestBlock* block = &pc.blocks[mode];
     clear(block);
 
@@ -195,9 +195,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         block->result = valid ? float4(source.weight.x, source.origin.z, source.direction.z, 1) : 0.0.xxxx;
         return;
     }
-    if (mode >= 18u && mode <= 21u) {
+    if ((mode >= 18u && mode <= 21u) || mode == 63u) {
         block->publication = {};
         block->publication.pendingPaths = mode == 19u ? 3u : 0u;
+        block->publication.sourceMediumFailures = mode == 63u ? 1u : 0u;
         if (mode == 20u) {
             block->publication.counters[kPhotonStatusStored] = kPhotonTestCapacity + 1u;
             block->publication.counters[kPhotonStatusOverflow] = 1u;

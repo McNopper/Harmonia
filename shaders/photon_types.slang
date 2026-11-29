@@ -23,13 +23,15 @@ static const uint kPhotonErrorOverflow = 1u << 0u;
 static const uint kPhotonErrorNonFinite = 1u << 1u;
 static const uint kPhotonErrorInvalid = 1u << 2u;
 static const uint kPhotonErrorCapacity = 1u << 3u;
+static const uint kPhotonErrorSourceMedium = 1u << 4u;
 // The counters are per-iteration GPU state. Bounds are constant for a static scene and let the
 // existing push-constant block carry environment-source parameters without another descriptor.
 struct PhotonStatus {
     uint4 counters;
     float4 boundsCenterRadius;
     uint pendingPaths;
-    uint3 _pad;
+    uint sourceMediumFailures;
+    uint2 _pad;
     // Only this pair is read by the host. Raw path/record counts never leave the GPU.
     uint frameStatus;
     uint error;
