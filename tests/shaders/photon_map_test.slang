@@ -58,7 +58,7 @@ float4 gather(PhotonTestBlock* block, float3 position, float radius, uint emitte
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode = id.x;
-    if (mode >= 18u) return;
+    if (mode >= 22u) return;
     PhotonTestBlock* block = &pc.blocks[mode];
     clear(block);
 
@@ -183,6 +183,20 @@ void main(uint3 id : SV_DispatchThreadID) {
         bool valid = sampleEnvironmentPhoton(float3(1, 2, 3), 2.0, float3(0, 0, 1),
             1.0 / (4.0 * kPhotonPi), float3(2, 3, 4), float2(.5, .5), source);
         block->result = valid ? float4(source.weight.x, source.origin.z, source.direction.z, 1) : 0.0.xxxx;
+        return;
+    }
+    if (mode >= 18u) {
+        PhotonStatus published = {};
+        published.pendingPaths = mode == 19u ? 3u : 0u;
+        if (mode == 20u) {
+            published.counters[kPhotonStatusStored] = kPhotonTestCapacity + 1u;
+            published.counters[kPhotonStatusOverflow] = 1u;
+        } else if (mode == 21u) {
+            published.counters[kPhotonStatusNonFinite] = 1u;
+            published.counters[kPhotonStatusInvalid] = 1u;
+        }
+        photonPublishFrame(&published, kPhotonTestCapacity);
+        block->result = float4(float(published.frameStatus), float(published.error), 0, 1);
         return;
     }
     // Mode 10: negative positions and an exact boundary inclusion/exclusion check.

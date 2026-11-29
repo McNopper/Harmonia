@@ -135,4 +135,16 @@ TEST_F(PhotonMapFixture, EnvironmentSourceCarriesDiskAreaAndDirectionPdf) {
     EXPECT_FLOAT_EQ(blocks[17].result.z, -1.0F);
     EXPECT_FLOAT_EQ(blocks[17].result.w, 1.0F);
 }
+
+TEST_F(PhotonMapFixture, GpuPublishesCompletionAndErrorWithoutHostPathCounts) {
+    run();
+    EXPECT_EQ(blocks[18].result.x, 1.0F); // complete
+    EXPECT_EQ(blocks[18].result.y, 0.0F);
+    EXPECT_EQ(blocks[19].result.x, 0.0F); // pending
+    EXPECT_EQ(blocks[19].result.y, 0.0F);
+    EXPECT_EQ(blocks[20].result.x, 2.0F); // failed
+    EXPECT_EQ(blocks[20].result.y, 9.0F); // capacity | overflow
+    EXPECT_EQ(blocks[21].result.x, 2.0F);
+    EXPECT_EQ(blocks[21].result.y, 6.0F); // non-finite | invalid
+}
 } // namespace

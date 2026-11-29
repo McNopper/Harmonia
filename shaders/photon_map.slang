@@ -133,6 +133,18 @@ bool photonFailed(uint* status) {
         status[kPhotonStatusInvalid] != 0u;
 }
 
+/// Run as one GPU thread after a bounded trace chunk. The host reads only frameStatus/error.
+void photonPublishFrame(PhotonStatus* status, uint capacity) {
+    uint error = 0u;
+    if (status->counters[kPhotonStatusStored] > capacity) error |= kPhotonErrorCapacity;
+    if (status->counters[kPhotonStatusOverflow] != 0u) error |= kPhotonErrorOverflow;
+    if (status->counters[kPhotonStatusNonFinite] != 0u) error |= kPhotonErrorNonFinite;
+    if (status->counters[kPhotonStatusInvalid] != 0u) error |= kPhotonErrorInvalid;
+    status->error = error;
+    status->frameStatus = error != 0u ? kPhotonFrameFailed :
+        (status->pendingPaths != 0u ? kPhotonFramePending : kPhotonFrameComplete);
+}
+
 // Gather the constant 3D spherical-kernel density at position. The radius-sized grid searches
 // all 27 neighboring cells. Hash collisions never merge distant photons: both exact cell identity
 // and Euclidean distance are checked. The Monte Carlo denominator is the fixed emittedCount,

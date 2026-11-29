@@ -223,12 +223,12 @@ by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosen
    and focused GPU tests cover fixed-capacity storage, deterministic
    (cellHash, photonIndex, eventIndex) ordering, collision-safe gathering, HG evaluation, fixed
    emitted-count normalization, and PBRT's infinite-area `SampleLe` position/direction densities.
-   Hyperion's opt-in vertical slice performs real environment tracing, multi-scatter deposition,
+   Hyperion's `experimental/volume-photon` branch performs real environment tracing, multi-scatter deposition,
    first-camera-collision gathering, and bounded resumable medium chunks. PBRT's DielectricBxDF
    also corrected the initial importance-transport assumption: only radiance carries `1/etap²`;
    the adjoint has no eta factor. The new adjoint test failed on the old values 2.25/4.32/0.4444
-   and passes at 1/1.92/1. The final Harmonia build and 341/341 tests pass (one pre-existing
-   convergence skip). Acceptance is still open: the 4096-iteration hollow-shell capture is
+   and passes at 1/1.92/1. The final Harmonia build and 342/342 tests pass (one pre-existing
+   convergence skip). Raw photon/path counts stay on the GPU; only completion/error reaches the host. Acceptance is still open: the 4096-iteration hollow-shell capture is
    not converged to high-sample PT and is slower at equal error, and the deterministic photon-off
    comparison has a small unresolved few-ULP difference. No default render path enables photons.
 2. **Explain Theia's remaining difference.** First reproduce with the classic shared estimator,
