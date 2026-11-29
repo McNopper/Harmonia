@@ -344,6 +344,22 @@ float fresnelDielectric(float cosI, float eta)
     return 0.5 * (rs * rs + rp * rp);
 }
 
+/// Fresnel at an explicit etaI -> etaT boundary, for a ray arriving from the etaI side.
+/// The legacy fresnelDielectric wrapper above preserves its air-relative call convention; nested
+/// medium exits use this form with the actual inner and outer absolute IORs.
+float fresnelDielectricBetween(float cosI, float etaI, float etaT)
+{
+    cosI = abs(clamp(cosI, -1.0, 1.0));
+    float sinT2 = sqr(etaI / max(etaT, 1.0e-6)) * max(0.0, 1.0 - cosI * cosI);
+    if (sinT2 >= 1.0) {
+        return 1.0;
+    }
+    float cosT = safeSqrt(1.0 - sinT2);
+    float rs = (etaI * cosI - etaT * cosT) / max(etaI * cosI + etaT * cosT, 1.0e-8);
+    float rp = (etaT * cosI - etaI * cosT) / max(etaT * cosI + etaI * cosT, 1.0e-8);
+    return 0.5 * (rs * rs + rp * rp);
+}
+
 float3x3 buildTBN(float3 N)
 {
     float sign = N.z >= 0.0 ? 1.0 : -1.0;

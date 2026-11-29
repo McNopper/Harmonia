@@ -129,6 +129,30 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_MediumExitInvertsEntryRadianceTranspor
     EXPECT_NEAR(values[41].z, -0.5F, 1.0e-6F);
 }
 
+TEST_F(ShaderDispatchFixture, BsdfMeasure_NestedMediumStackRestoresOuterAndUsesRelativeIor) {
+    const auto values = runShader("medium_state_test.spv", 6U);
+    ASSERT_EQ(values.size(), 6U);
+    EXPECT_FLOAT_EQ(values[0].x, 0.0F);
+    EXPECT_FLOAT_EQ(values[0].y, 0.0F);
+    EXPECT_FLOAT_EQ(values[0].z, 0.0F);
+    EXPECT_FLOAT_EQ(values[1].x, 2.0F);
+    EXPECT_FLOAT_EQ(values[1].y, 2.0F);
+    EXPECT_FLOAT_EQ(values[1].z, 1.0F);
+    EXPECT_FLOAT_EQ(values[1].w, 1.0F) << "third level must fail without mutating the stack";
+    EXPECT_FLOAT_EQ(values[2].x, 1.0F);
+    EXPECT_FLOAT_EQ(values[2].y, 1.0F);
+    EXPECT_FLOAT_EQ(values[2].z, 1.0F) << "inner pop restores the outer medium, outer pop reaches air";
+    const float expectedRadiance = std::pow(1.52F / 1.33F, 2.0F);
+    EXPECT_FLOAT_EQ(values[3].y, 1.0F) << "glass-to-water normal exit was exercised";
+    EXPECT_NEAR(values[3].x, expectedRadiance, 1.0e-6F);
+    EXPECT_NEAR(values[3].z, 1.0F, 1.0e-6F);
+    EXPECT_FLOAT_EQ(values[4].y, 1.0F);
+    EXPECT_NEAR(values[4].x, 1.0F, 1.0e-6F) << "importance transport has no eta-squared multiplier";
+    EXPECT_FLOAT_EQ(values[5].y, 0.0F) << "75 degrees from IOR 1.5 to 1.4 must be TIR";
+    EXPECT_NEAR(values[5].x, 1.0F, 1.0e-6F);
+    EXPECT_NEAR(values[5].z, -std::cos(1.308996939F), 1.0e-6F);
+}
+
 TEST_F(ShaderDispatchFixture, BsdfMeasure_MediumEntryUsesMediumScaleOriginOffset) {
     const auto values = runShader("bsdf_measure_test.spv", 54U);
     ASSERT_EQ(values.size(), 54U);

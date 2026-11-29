@@ -117,6 +117,7 @@ set(COMPILE_SLANG_EXTRA_DEPENDS "${PROJECT_SOURCE_DIR}/shaders/bsdf.slang"
     "${PROJECT_SOURCE_DIR}/shaders/rng.slang" "${PROJECT_SOURCE_DIR}/shaders/aces.slang")
 compile_slang_shaders(harmonia_bsdf_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/medium_state_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/aces_test.slang")
 unset(COMPILE_SLANG_EXTRA_DEPENDS)
 unset(COMPILE_SLANG_EXTRA_INCLUDE_DIRS)

@@ -142,17 +142,22 @@ void mediumBoundaryTransmittance(inout float3 throughput, float3 sigmaT, bool pu
 /// (1-F) transmittance is carried by stochastic branch selection. A successful camera-radiance
 /// exit multiplies throughput by eta², the inverse of camera entry transport. Adjoint/importance
 /// transport has no eta factor (PBRT-v4 DielectricBxDF); reflection/TIR is unchanged in both modes.
-/// `eta` = interior IOR. Exit/reflect offsets use kMediumEpsilon.
+/// `eta` = interior IOR. `outerEta` defaults to air; a nested exit uses eta/outerEta for Snell and
+/// Fresnel and applies the corresponding radiance transport scale. Exit/reflect offsets use kMediumEpsilon.
 bool mediumResolveExit(inout float3 throughput, inout RngState seed, float eta, float3 rayDir, float3 outwardNormal,
-                       float3 hitPos, out float3 outOrigin, out float3 outDir, bool importance = false)
+                       float3 hitPos, out float3 outOrigin, out float3 outDir, bool importance = false,
+                       float outerEta = 1.0)
 {
     // The ray travels inside toward the boundary, so this is a medium→air crossing.
     // fresnelDielectric selects the medium→air branch (reports TIR past the critical angle) only
     // for a negative incidence cosine, so pass the negated cosine; refract() returns 0 on TIR.
     float3 d    = normalize(rayDir);
     float  cosI = abs(dot(d, outwardNormal));
-    float  F    = fresnelDielectric(-cosI, eta);
-    float3 refracted = refract(d, -outwardNormal, eta);
+    float relativeEta = eta / max(outerEta, 1.0e-4);
+    // The outer=air branch preserves the established arithmetic exactly. A nested exit instead
+    // uses inner/outer relative IOR for Fresnel, Snell refraction and radiance transport.
+    float  F    = outerEta == 1.0 ? fresnelDielectric(-cosI, eta) : fresnelDielectricBetween(cosI, eta, outerEta);
+    float3 refracted = outerEta == 1.0 ? refract(d, -outwardNormal, eta) : refract(d, -outwardNormal, relativeEta);
     bool   tir  = dot(refracted, refracted) < 1.0e-9;
 
     if (tir || randFloat(seed) < F) {
@@ -162,6 +167,6 @@ bool mediumResolveExit(inout float3 throughput, inout RngState seed, float eta, 
     }
     outDir    = normalize(refracted);
     outOrigin = hitPos + outwardNormal * kMediumEpsilon;
-    throughput *= transmissionTransportScale(1.0 / max(eta, 1.0e-4), importance);
+    throughput *= transmissionTransportScale(1.0 / max(relativeEta, 1.0e-4), importance);
     return true;
 }
