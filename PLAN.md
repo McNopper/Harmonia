@@ -219,6 +219,14 @@ by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosen
    double-counted PT/photon path class, and a hard frame error on photon-buffer overflow. The
    completed hollow-shell fixture is the first oracle; the generic submerged-object fixture is
    retained for nested-content checks.
+   **Storage increment:** `photon_types.slang` / `photon_map.slang` and
+   `tests/component/test_photon_map.cpp` implement fixed-capacity records, hard overflow/status
+   errors, deterministic (cellHash, photonIndex) bitonic ordering, and collision-safe 27-cell
+   gathering with emitted-count normalization. Four focused tests cover CPU-reference density,
+   negative/boundary coordinates, collisions, clear/rebuild, deterministic insertion order,
+   overflow/non-finite rejection, and survivor-independent normalization. This increment does not
+   change any renderer image. Next are importance-aware BSDF transport, a split medium-scatter
+   event plus Henyey-Greenstein evaluation, and source/path storage before camera gathering.
 2. **Explain Theia's remaining difference.** First reproduce with the classic shared estimator,
    then isolate ReSTIR firefly ownership and any persistent camera/visibility bias. A Theia-only
    RGB transparent-shadow approximation is permissible only as an explicitly measured real-time

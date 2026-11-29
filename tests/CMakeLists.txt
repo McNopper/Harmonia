@@ -59,6 +59,7 @@ add_executable(harmonia_component_tests
     component/test_sms_queue.cpp
     component/test_frame_completion.cpp
     component/test_bsdf_measure.cpp
+    component/test_photon_map.cpp
     component/test_aces_gpu.cpp
     component/test_surface_frame.cpp
     component/test_extra_maps.cpp
@@ -78,7 +79,8 @@ set(COMPILE_SLANG_SHADER_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 set(COMPILE_SLANG_EXTRA_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/shaders")
 set(COMPILE_SLANG_EXTRA_DEPENDS "${PROJECT_SOURCE_DIR}/shaders/sms.slang"
     "${PROJECT_SOURCE_DIR}/shaders/sms_geometry.slang" "${PROJECT_SOURCE_DIR}/shaders/sms_solver.slang"
-    "${PROJECT_SOURCE_DIR}/shaders/sms_queue.slang")
+    "${PROJECT_SOURCE_DIR}/shaders/sms_queue.slang"
+    "${PROJECT_SOURCE_DIR}/shaders/photon_map.slang" "${PROJECT_SOURCE_DIR}/shaders/photon_types.slang")
 compile_slang_shaders(harmonia_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders"
     sms_test.slang sms_reciprocal_test.slang sms_trial_test.slang sms_geometry_test.slang
     sms_projected_test.slang sms_root_test.slang sms_measure_test.slang sms_queue_test.slang sms_queue_grid_test.slang
@@ -89,7 +91,8 @@ compile_slang_shaders(harmonia_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders
     sms_queue_prior_test.slang
     "${PROJECT_SOURCE_DIR}/shaders/sms_queue_control.slang"
     "${PROJECT_SOURCE_DIR}/shaders/sms_queue_validate.slang"
-    texture_level_readback_test.slang)
+    texture_level_readback_test.slang
+    photon_map_test.slang)
 unset(COMPILE_SLANG_EXTRA_DEPENDS)
 unset(COMPILE_SLANG_SHADER_ROOT)
 unset(COMPILE_SLANG_EXTRA_INCLUDE_DIRS)
