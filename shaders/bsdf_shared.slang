@@ -210,13 +210,23 @@ void computeAlpha(float roughness, float anisotropy, out float alphaX, out float
 // Exact ports of the scalar coupling formulas the MaterialX nodegraph applies between layers,
 // replacing earlier approximations. See files/openpbr-1.1.1-gap-audit.md (G1-G4,G7).
 
-/// G4: coat roughens the specular base. Spec: effective_specular_roughness =
-/// mix(specular_roughness, (2·coat_r⁴ + spec_r⁴)^¼, coat_weight). Feed the RESULT to computeAlpha
-/// (do NOT combine in alpha-space). Ref: open_pbr_surface.mtlx `effective_specular_roughness`.
+/// G4: official OpenPBR 1.1.2 specification, Roughening equation (local spec lines
+/// 1031-1037), and v1.1.2/reference/open_pbr_surface.mtlx `effective_specular_roughness`.
 float openpbrEffectiveSpecularRoughness(float specularRoughness, float coatRoughness, float coatWeight)
 {
     float combined = pow(min(1.0, 2.0 * pow(coatRoughness, 4.0) + pow(specularRoughness, 4.0)), 0.25);
     return lerp(specularRoughness, combined, saturate(coatWeight));
+}
+
+/// Official graph's unmodulated, coat-aware relative base IOR (`eta_s`), including its
+/// coat-TIR inversion. This is the eta_s used by the spec's unmodulated_fresnel equation.
+float openpbrCoatAwareBaseIor(float specularIor, float coatIor, float coatWeight)
+{
+    float ratio = specularIor / max(coatIor, 1.0e-4);
+    if (ratio < 1.0) {
+        ratio = coatIor / max(specularIor, 1.0e-4);
+    }
+    return lerp(specularIor, ratio, saturate(coatWeight));
 }
 
 /// G3: the dielectric base F0/eta modulated by specular_weight, and — when a coat is present —
@@ -229,11 +239,7 @@ float openpbrEffectiveSpecularRoughness(float specularRoughness, float coatRough
 /// Returns the effective relative IOR.
 float openpbrModulatedEta(float specularIor, float specularWeight, float coatIor, float coatWeight)
 {
-    float ratio = specularIor / max(coatIor, 1.0e-4);
-    if (ratio < 1.0) {
-        ratio = coatIor / max(specularIor, 1.0e-4); // invert to avoid TIR artifact (spec Coat-TIR fix)
-    }
-    float etaS = lerp(specularIor, ratio, saturate(coatWeight));
+    float etaS = openpbrCoatAwareBaseIor(specularIor, coatIor, coatWeight);
     float f0sqrt = (etaS - 1.0) / (etaS + 1.0);
     float f0 = f0sqrt * f0sqrt;
     float scaledF0 = clamp(max(specularWeight, 0.0) * f0, 0.0, 0.99999);
@@ -268,29 +274,118 @@ float3 openpbrBaseAlbedoEstimate(GpuMaterial mat)
     float3 Emetal = baseColor * saturate(mat.specularColorWeight.w);
     float3 EopaqueDielectric = lerp(baseColor, saturate3(mat.subsurfaceColorWeight.xyz), saturate(mat.subsurfaceColorWeight.w));
     // The translucent slab carries no diffuse base_color albedo. Its neutral contribution
-    // keeps clear coated glass energy-preserving and follows Adobe Eclair's E_b estimate.
+    // follows the spec's entire-base Eb definition (line 1011) and keeps clear coated glass
+    // energy-preserving. This is not Adobe's more elaborate component-specularity estimate.
+    // Known simplification: the opaque glossy-diffuse color currently omits the possible
+    // E_glossy+(1-E_glossy)*base_color redistribution. Cycles clean-room commit
+    // 1db8da84a861fa12b27fb9449eb7418ab82e2f60 independently motivates auditing that term.
+    // Changing it needs independent colored-specular/SSS/metal controls, not case13 tuning;
+    // Cycles' already-modulated-IOR rd convention is separate from this repository's Fs chain.
     float3 Edielectric = lerp(EopaqueDielectric, 1.0.xxx, saturate(mat.transmissionColorWeight.w));
     return lerp(Edielectric, Emetal, saturate(mat.baseMetalnessDiffRough.x));
 }
 
-/// G1: physical coat darkening factor applied to the whole base substrate (a per-channel MULTIPLY,
-/// NOT a view-dependent attenuation). Spec: base_darkening = (1-Kcoat)/(1-Ebase·Kcoat), with
-/// Kcoat = 1-(1-coat_F0)/coat_ior², modulated toward white by coat_weight·coat_darkening. `Ebase`
-/// is the whole-base estimate from openpbrBaseAlbedoEstimate. Ref: `base_darkening`.
-float3 openpbrCoatDarkening(float3 Ebase, float coatIor, float coatWeight, float coatDarkening)
+/// The specification's printed analytical approximation for hemispherical Fresnel
+/// albedo EF (local OpenPBR 1.1.2 spec lines 1681-1689), including its eta<1 symmetry.
+/// This deliberately is not Adobe openpbr-bsdf's different polynomial average.
+float openpbrSpecAverageFresnelAboveOne(float eta)
 {
-    float coatF0sqrt = (coatIor - 1.0) / (coatIor + 1.0);
-    float coatF0 = coatF0sqrt * coatF0sqrt;
-    float Kcoat = 1.0 - (1.0 - coatF0) / max(coatIor * coatIor, 1.0e-4);
-    float3 darkening = (1.0 - Kcoat).xxx / max(1.0.xxx - saturate3(Ebase) * Kcoat, 1.0e-4.xxx);
-    return lerp(1.0.xxx, darkening, saturate(coatWeight * coatDarkening));
+    return log((10893.0 * eta - 1438.2) / (-774.4 * sqr(eta) + 10212.0 * eta + 1.0));
 }
 
-/// G2: coat_color acts as an absorption tint on everything beneath the coat. Spec:
-/// coat_attenuation = mix(1, coat_color, coat_weight), multiplied into the base substrate.
-float3 openpbrCoatColorAttenuation(float3 coatColor, float coatWeight)
+float openpbrSpecAverageFresnel(float eta)
 {
-    return lerp(1.0.xxx, saturate3(coatColor), saturate(coatWeight));
+    return eta < 1.0
+        ? 1.0 - sqr(eta) * (1.0 - openpbrSpecAverageFresnelAboveOne(1.0 / eta))
+        : openpbrSpecAverageFresnelAboveOne(eta);
+}
+
+struct OpenPbrCoatDarkening {
+    float3 Ebase;
+    float3 value;
+    float EF;
+    float Ks;
+    float Kr;
+    float K;
+    float rd;
+    float rb;
+};
+
+/// Darkening equation kernel with a separately computed effective base roughness.
+/// Official OpenPBR 1.1.2 lines 975-1009: directional Ks=F(wo,eta_c), Kr from EF,
+/// K=lerp(Ks,Kr,rb), Delta=(1-K)/(1-Eb*K), then coat weight/darkening modulation.
+OpenPbrCoatDarkening openpbrEvaluateCoatDarkening(float3 Ebase, float coatIor, float cosTheta, float rb)
+{
+    OpenPbrCoatDarkening result;
+    result.Ebase = Ebase;
+    result.EF = openpbrSpecAverageFresnel(coatIor);
+    result.Ks = fresnelDielectric(cosTheta, coatIor);
+    result.Kr = 1.0 - (1.0 - result.EF) / sqr(coatIor);
+    result.K = lerp(result.Ks, result.Kr, rb);
+    result.rd = rb;
+    result.rb = rb;
+    const float3 delta = (1.0 - result.K).xxx / (1.0.xxx - Ebase * result.K);
+    // This kernel is also the endpoint oracle; the material wrapper applies presence below.
+    result.value = delta;
+    return result;
+}
+
+/// Material-level spec chain. Fs is the UNMODULATED normal-incidence Fresnel factor of
+/// the official graph's coat-aware eta_s (spec lines 502-509), not an average Fresnel.
+/// rd/rm/rb follow lines 995-1003 exactly; Ebase remains the separately tested component-
+/// slab estimate above (line 1011). Adobe's adjusted roughness and component-specularity
+/// weighting are intentionally not used.
+OpenPbrCoatDarkening openpbrCoatDarkening(GpuMaterial mat, float coatIor, float cosTheta)
+{
+    const uint flags = (uint)mat.opacityFlagsPad.y;
+    const float metalness = flags == 1u ? 1.0 : saturate(mat.baseMetalnessDiffRough.x);
+    const float specularRoughness = saturate(mat.specularRoughAnisoIor.x);
+    const float specularWeight = max(mat.specularColorWeight.w, 0.0);
+    const float relativeBaseIor = openpbrCoatAwareBaseIor(
+        max(mat.specularRoughAnisoIor.z, 1.01), coatIor, saturate(mat.coatColorWeight.w));
+    const float f0sqrt = (1.0 - relativeBaseIor) / (1.0 + relativeBaseIor);
+    const float Fs = sqr(f0sqrt);
+    const float rd = lerp(1.0, specularRoughness, clamp(specularWeight * Fs, 0.0, 1.0));
+    const float rb = lerp(rd, specularRoughness, metalness);
+    OpenPbrCoatDarkening result = openpbrEvaluateCoatDarkening(
+        openpbrBaseAlbedoEstimate(mat), coatIor, cosTheta, rb);
+    result.rd = rd;
+    result.value = lerp(1.0.xxx, result.value,
+        saturate(mat.coatColorWeight.w) * saturate(mat.coatRoughAnisoIorDark.w));
+    return result;
+}
+
+/// Passage exponent evaluator for a cosine already measured in the transmitted medium.
+/// Callers derive that cosine from the raw exterior/transmitted direction exactly once.
+float3 openpbrCoatTransmittedPassageColorMultiplier(float3 coatColor, float coatWeight, float muTransmitted)
+{
+    if (muTransmitted < 0.0) {
+        return 1.0.xxx;
+    }
+    const float3 effectiveColor = lerp(1.0.xxx, saturate3(coatColor), saturate(coatWeight));
+    const float3 transmissionAtNormal = sqrt(effectiveColor);
+    return pow(transmissionAtNormal, (1.0 / max(muTransmitted, 1.0e-6)).xxx);
+}
+
+/// One passage through an absorbing coat. Official OpenPBR 1.1.2 lines 1014-1024:
+/// Tcoat²=coat_color, so Tcoat=sqrt(coat_color), and a refracted path contributes
+/// exponent 1/mu_t. Nonpositive cosines do not make an exterior-coat passage.
+float3 openpbrCoatPassageColorMultiplier(float3 coatColor, float coatWeight, float coatIor, float cosTheta)
+{
+    if (cosTheta <= 0.0) {
+        return 1.0.xxx;
+    }
+    const float muTransmitted = sqrt(max(0.0, 1.0 - (1.0 - sqr(cosTheta)) / sqr(coatIor)));
+    return openpbrCoatTransmittedPassageColorMultiplier(coatColor, coatWeight, muTransmitted);
+}
+
+/// Spec view-dependent absorption for the input and output passages. The official
+/// reference graph's simple coat_color mix is a normal-incidence simplification.
+float3 openpbrCoatColorAttenuation(
+    float3 coatColor, float coatWeight, float coatIor, float cosInput, float cosOutput)
+{
+    return openpbrCoatPassageColorMultiplier(coatColor, coatWeight, coatIor, cosInput)
+         * openpbrCoatPassageColorMultiplier(coatColor, coatWeight, coatIor, cosOutput);
 }
 
 // ─── OpenPBR 1.1.2 thin-film iridescence — faithful MaterialX mx_fresnel_airy port ───
@@ -848,6 +943,33 @@ float fresnelGgxDirAlbedo(float NdotV, float f0, float alpha)
 {
     float2 ab = mx_ggx_dir_albedo_ab(NdotV, alpha);
     return saturate(f0 * ab.x + saturate(50.0 * f0) * ab.y);   // F0*A + F90*B
+}
+
+/// Official OpenPBR 1.1.2 spec lines 187-194 define 1-Ecoat(wo). Following MaterialX
+/// mx_dielectric_bsdf, directional albedo is the analytic single-scatter fit multiplied by
+/// the lobe's compensation, and layer throughput is 1-dirAlbedo*weight. Alpha zero is exact.
+/// The measured actual-lobe furnace approximation remains documented separately; it is not
+/// hidden by a tolerance or replaced with a LUT/per-evaluation integration loop.
+/// This helper has no thin-film input although evalReflectionMicrofacetThinFilm does. It is
+/// therefore not an unconditional actual-lobe match; the film furnace discrepancy remains a
+/// diagnostic under spec lines 1452-1457, not an exactness assertion.
+float openpbrCoatDirectionalTransmittance(float coatIor, float coatWeight, float coatAlpha, float cosTheta)
+{
+    // Negative means no exterior passage. At cos=0 the analytic/ smooth limits are evaluated,
+    // not skipped: exact smooth Fresnel is one, while the rough model evaluates its horizon value.
+    if (cosTheta < 0.0) {
+        return 1.0;
+    }
+    const float coatF0 = iorToF0(coatIor).x;
+    const float2 ab = mx_ggx_dir_albedo_ab(cosTheta, coatAlpha);
+    const float single = saturate(coatF0 * ab.x + ab.y);
+    const float ess = saturate(ab.x + ab.y);
+    const float fss = coatF0 + (1.0 - coatF0) / 21.0;
+    const float compensation = 1.0 + fss * (1.0 - ess) / max(ess, 1.0e-3);
+    const float reflected = coatAlpha == 0.0
+        ? fresnelDielectric(cosTheta, coatIor)
+        : single * compensation;
+    return 1.0 - saturate(coatWeight) * reflected;
 }
 
 /// Microfacet reflection with the OpenPBR thin-film lobe. The dielectric base uses exact

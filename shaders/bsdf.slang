@@ -44,17 +44,19 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     float coatRough = mat.coatRoughAnisoIorDark.x;
     float coatAniso = mat.coatRoughAnisoIorDark.y;
     float coatEta = max(mat.coatRoughAnisoIorDark.z, 1.01);
+    const bool thinWalledMat = mat.opacityFlagsPad.w > 0.5;
+    const bool solidExiting = exiting && !thinWalledMat;
     // G3: the base sees the dielectric F0/eta modulated by specular_weight (scaled_F0 =
     // specular_weight·F0, re-derived to a modulated eta), and — when coated — the IOR ratio
     // through the coat medium (specular_ior/coat_ior, TIR-safe). Uncoated + specular_weight=1
     // → eta = specular_ior unchanged. (Metal takes specular_weight as its lobe weight instead.)
-    float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), coatEta, saturate(mat.coatColorWeight.w));
+    float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), coatEta,
+        solidExiting ? 0.0 : saturate(mat.coatColorWeight.w));
     // C7 thin-wall exception: geometry_thin_walled collapses the film to a single surface —
     // there is NO bulk interior (a hollow shell's inside is air), so every crossing is a full
     // air→film→air transmission: side-independent, never TIR-capable. Inverting eta on the
     // mesh back side would wrongly enable TIR at the back film and trap rays inside the shell.
-    const bool thinWalledMat = mat.opacityFlagsPad.w > 0.5;
-    if (exiting && !thinWalledMat) {
+    if (solidExiting) {
         eta = 1.0 / eta; // C7: interior side — exit branch (Fresnel/etap side-correct, TIR-capable)
     }
     const float coatWeightForIor = saturate(mat.coatColorWeight.w);
@@ -63,15 +65,20 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         thinWalledMat ? coatWeightForIor : (exiting ? 0.0 : coatWeightForIor));
     float transmissionEta = (exiting && !thinWalledMat) ? (1.0 / transmissionEtaS) : transmissionEtaS;
     float diffuseRough = saturate(mat.baseMetalnessDiffRough.y);
-    float coatDark = saturate(mat.coatRoughAnisoIorDark.w);
 
     float effSpecRough = openpbrEffectiveSpecularRoughness(baseRough, coatRough, saturate(mat.coatColorWeight.w));
     float alphaX;
     float alphaY;
-    computeAlpha(effSpecRough, baseAniso, alphaX, alphaY);
+    computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
+    float transmissionAlphaX;
+    float transmissionAlphaY;
+    computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
     float coatAlphaX;
     float coatAlphaY;
     computeAlpha(coatRough, coatAniso, coatAlphaX, coatAlphaY);
+    const float coatDirectionalAlpha = coatRough <= 0.0
+        ? 0.0
+        : sqrt(max(coatAlphaX * coatAlphaY, 1.0e-8));
 
     float diffuseWeight;
     float subsurfaceWeight;
@@ -84,21 +91,38 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     bool mirrorMode;
     bool glassMode;
     computeLobeWeights(mat, diffuseWeight, subsurfaceWeight, specularWeight, metalWeight, transmissionWeight, coatWeight, fuzzWeight, diffuseTransWeight, mirrorMode, glassMode);
+    const float coatLobeWeight = solidExiting ? 0.0 : coatWeight;
 
     if (mirrorMode) return 0.0.xxx; // the sampler's entire mirror event is discrete
 
-    // OpenPBR coat darkening (G1, spec `base_darkening`) + coat_color absorption (G2,
-    // `coat_attenuation`) applied to the whole base substrate — both are per-channel MULTIPLIES
-    // (view-independent → inherently reciprocal), replacing the old view-dependent
-    // coatBaseTransmittance. Ebase includes the neutral translucent-slab estimate. Fuzz (topmost)
-    // then attenuates the base by its directional albedo.
-    float3 Ebase = openpbrBaseAlbedoEstimate(mat);
-    // G8: fuzz is the TOPMOST layer, so its directional albedo attenuates BOTH the base substrate
-    // and the coat reflection lobe below it.
-    float fuzzAtten = 1.0 - mx_zeltner_sheen_dir_albedo(woL.z, saturate(mat.fuzzRoughPad.x)) * fuzzWeight;
-    float3 baseLayerScale = openpbrCoatDarkening(Ebase, coatEta, coatWeight, coatDark)
-                          * openpbrCoatColorAttenuation(coatColor, coatWeight)
-                          * fuzzAtten;
+    // Official OpenPBR 1.1.2 albedo scaling (spec lines 187-194) attenuates the base by
+    // 1-Ecoat(wo). The official graph connects geometry_coat_normal to coat_bsdf, so the
+    // same coat frame owns this directional integral. The analytic approximation uses the
+    // same averaged alpha as the actual anisotropic coat evaluation and its compensation.
+    // A solid interior hit does not cross the exterior coat; a thin-wall backface still does.
+    float3 cNs, cTs, cBs;
+    orientFrame(wo, cN, cT, cB, cNs, cTs, cBs);
+    const float3 woC = toLocal(wo, cTs, cBs, cNs);
+    const float3 wiC = toLocal(wi, cTs, cBs, cNs);
+    const OpenPbrCoatDarkening coatDarkening = openpbrCoatDarkening(mat, coatEta, woC.z);
+    const float coatBaseTransmittance = (!exiting || thinWalledMat)
+        ? openpbrCoatDirectionalTransmittance(coatEta, coatWeight, coatDirectionalAlpha, woC.z)
+        : 1.0;
+    // Fuzz is topmost and attenuates both the base substrate and coat reflection below it.
+    const float fuzzAtten = 1.0 - mx_zeltner_sheen_dir_albedo(woL.z, saturate(mat.fuzzRoughPad.x)) * fuzzWeight;
+    const float3 baseLayerScale = coatDarkening.value
+                                * openpbrCoatColorAttenuation(coatColor, coatWeight, coatEta, woC.z, wiC.z)
+                                * fuzzAtten * coatBaseTransmittance;
+    // Spec lines 1421-1433: a solid-exiting dielectric reflection owns only its internal
+    // Fresnel response. Coat/fuzz darkening belongs to transmission, not that reflection.
+    const float3 reflectionLayerScale = solidExiting ? 1.0.xxx : baseLayerScale;
+    float3 transmissionLayerScale = baseLayerScale;
+    if (solidExiting) {
+        // Adobe's inside branch tints transmission with passage(-odotn); use the raw
+        // transmitted side, never the face-forwarded exterior incoming passage.
+        transmissionLayerScale = coatDarkening.value * fuzzAtten
+                               * openpbrCoatPassageColorMultiplier(coatColor, coatWeight, coatEta, -wiC.z);
+    }
 
     float3 result = 0.0.xxx;
     if (wiL.z > 0.0 && woL.z > 0.0) {
@@ -112,7 +136,7 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
                                  saturate(1.0 - fresnelGgxDirAlbedo(wiL.z, specF0, specAlphaAvg));
 
         if (diffuseWeight > 0.0) {
-            result += baseLayerScale * diffuseUnderSpec * diffuseWeight * evalDiffuse(baseColor, diffuseRough, woL, wiL);
+            result += reflectionLayerScale * diffuseUnderSpec * diffuseWeight * evalDiffuse(baseColor, diffuseRough, woL, wiL);
         }
         if (subsurfaceWeight > 0.0 && mat.opacityFlagsPad.w > 0.5) {
             // Thin-walled subsurface only: a local diffuse reflection approximation (the sheet
@@ -127,36 +151,35 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
             // BRDF value here and contributes nothing to eval/NEE (evaluating the old
             // tinted-diffuse term for it would double-count and bias direct lighting against
             // the sampled walk).
-            result += baseLayerScale * diffuseUnderSpec * subsurfaceWeight * evalDiffuse(subsurfaceColor, diffuseRough, woL, wiL);
+            result += reflectionLayerScale * diffuseUnderSpec * subsurfaceWeight * evalDiffuse(subsurfaceColor, diffuseRough, woL, wiL);
         }
         // MaterialX mixes the dielectric and conductor CLOSURES. Evaluate them separately:
         // base_weight lives only in metalWeight; using one internally metalness-blended eval
         // multiplied by (specularWeight + metalWeight) would leak base_weight into the dielectric.
         if (specularWeight > 0.0) {
-            result += baseLayerScale * specularWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 0.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z,
+            result += reflectionLayerScale * specularWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 0.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z,
                 thinWalledMat ? saturate(mat.transmissionColorWeight.w) : 0.0);
         }
         if (metalWeight > 0.0) {
-            result += baseLayerScale * metalWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 1.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z);
+            result += reflectionLayerScale * metalWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 1.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z);
         }
         if (fuzzWeight > 0.0) {
-            result += fuzzWeight * evalSheen(fuzzColor, saturate(mat.fuzzRoughPad.x), woL, wiL);
+            float3 fuzzValue = fuzzWeight * evalSheen(fuzzColor, saturate(mat.fuzzRoughPad.x), woL, wiL);
+            if (solidExiting) {
+                // Spec line 1429: fuzz reflection viewed from inside is tinted by coat absorption.
+                fuzzValue *= openpbrCoatPassageColorMultiplier(coatColor, coatWeight, coatEta, woC.z);
+            }
+            result += fuzzValue;
         }
     }
 
     // Coat reflection lobe — evaluated in its own frame so geometry_coat_normal /
     // geometry_coat_tangent can orient the clear-coat independently of the base.
-    if (coatWeight > 0.0 && woL.z > 0.0 && wiL.z > 0.0) {
-        float3 cNs;
-        float3 cTs;
-        float3 cBs;
-        orientFrame(wo, cN, cT, cB, cNs, cTs, cBs);
-        float3 woC = toLocal(wo, cTs, cBs, cNs);
-        float3 wiC = toLocal(wi, cTs, cBs, cNs);
+    if (coatLobeWeight > 0.0 && woL.z > 0.0 && wiL.z > 0.0) {
         if (woC.z > 0.0 && wiC.z > 0.0) {
             // coat_color is absorption through the coat (applied in baseLayerScale), not a
             // tint of the coat interface's own dielectric Fresnel reflection.
-            result += fuzzAtten * coatWeight * evalReflectionMicrofacetThinFilm(coatEta, 1.0.xxx, 1.0.xxx, 1.0.xxx, 0.0, woC, wiC, coatAlphaX, coatAlphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z);
+            result += fuzzAtten * coatLobeWeight * evalReflectionMicrofacetThinFilm(coatEta, 1.0.xxx, 1.0.xxx, 1.0.xxx, 0.0, woC, wiC, coatAlphaX, coatAlphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z);
         }
     }
 
@@ -169,12 +192,12 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
             const float windowT = openpbrThinWallTransmittance(transmissionEtaS, woL.z);
             const float3 tint = openpbrThinWallTransmissionTint(transColor, woL.z, transmissionEtaS);
             const float3 coefficient = tint * windowT;
-            result += baseLayerScale * transmissionWeight * evalReflectionMicrofacetWithFresnel(
-                coefficient, coefficient, woL, wiReflected, alphaX, alphaY);
+            result += transmissionLayerScale * transmissionWeight * evalReflectionMicrofacetWithFresnel(
+                coefficient, coefficient, woL, wiReflected, transmissionAlphaX, transmissionAlphaY);
         } else {
             // A2: Use the OpenPBR-correct specular microfacet BTDF (GGX VNDF), including its
             // refraction Jacobian and radiance/importance transport factor.
-            result += baseLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, eta, alphaX, alphaY, woL, wiL, importance);
+            result += transmissionLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, eta, transmissionAlphaX, transmissionAlphaY, woL, wiL, importance);
         }
     }
 
@@ -182,7 +205,7 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     // back hemisphere, tinted by subsurface_color.
     if (diffuseTransWeight > 0.0 && woL.z > 0.0 && wiL.z < 0.0) {
         float3 wiR = float3(wiL.x, wiL.y, -wiL.z);
-        result += baseLayerScale * diffuseTransWeight * evalDiffuse(subsurfaceColor, diffuseRough, woL, wiR);
+        result += transmissionLayerScale * diffuseTransWeight * evalDiffuse(subsurfaceColor, diffuseRough, woL, wiR);
     }
 
     return max(result, 0.0.xxx);
@@ -211,6 +234,8 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
     bool mirrorMode;
     bool glassMode;
     computeLobeWeights(mat, diffuseWeight, subsurfaceWeight, specularWeight, metalWeight, transmissionWeight, coatWeight, fuzzWeight, diffuseTransWeight, mirrorMode, glassMode);
+    const bool solidExiting = exiting && mat.opacityFlagsPad.w <= 0.5;
+    const float coatLobeWeight = solidExiting ? 0.0 : coatWeight;
 
     if (mirrorMode) {
         return 0.0; // continuous density only; sampleBSDF carries delta event mass
@@ -223,12 +248,15 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
     float effSpecRough = openpbrEffectiveSpecularRoughness(baseRough, coatRough, saturate(mat.coatColorWeight.w));
     float alphaX;
     float alphaY;
-    computeAlpha(effSpecRough, baseAniso, alphaX, alphaY);
+    computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
+    float transmissionAlphaX;
+    float transmissionAlphaY;
+    computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
     float coatAlphaX;
     float coatAlphaY;
     computeAlpha(coatRough, coatAniso, coatAlphaX, coatAlphaY);
 
-    float sum = diffuseWeight + subsurfaceWeight + specularWeight + metalWeight + transmissionWeight + coatWeight + fuzzWeight + diffuseTransWeight;
+    float sum = diffuseWeight + subsurfaceWeight + specularWeight + metalWeight + transmissionWeight + coatLobeWeight + fuzzWeight + diffuseTransWeight;
     if (sum <= 0.0) {
         return 0.0;
     }
@@ -249,14 +277,14 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
             if (mat.opacityFlagsPad.w > 0.5) {
                 // Mirroring across the sheet is orthogonal: its solid-angle Jacobian is one.
                 const float3 wiReflected = float3(wiL.x, wiL.y, -wiL.z);
-                pdf += transmissionWeight * reflectionPdf(woL, wiReflected, alphaX, alphaY);
+                pdf += transmissionWeight * reflectionPdf(woL, wiReflected, transmissionAlphaX, transmissionAlphaY);
             } else {
                 // A3: OpenPBR/PBRT-v4 transmission PDF (generalized half-vector + refraction Jacobian).
                 float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
                     max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
                     exiting ? 0.0 : saturate(mat.coatColorWeight.w));
                 float transmissionEta = exiting ? (1.0 / transmissionEtaS) : transmissionEtaS;
-                pdf += transmissionWeight * transmissionPdf(transmissionEta, alphaX, alphaY, woL, wiL);
+                pdf += transmissionWeight * transmissionPdf(transmissionEta, transmissionAlphaX, transmissionAlphaY, woL, wiL);
             }
         }
         // Thin-walled diffuse transmission
@@ -264,7 +292,7 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
     }
 
     // Coat reflection pdf in the (possibly independent) coat frame.
-    if (coatWeight > 0.0 && woL.z > 0.0 && wiL.z > 0.0) {
+    if (coatLobeWeight > 0.0 && woL.z > 0.0 && wiL.z > 0.0) {
         float3 cNs;
         float3 cTs;
         float3 cBs;
@@ -272,7 +300,7 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
         float3 woC = toLocal(wo, cTs, cBs, cNs);
         float3 wiC = toLocal(wi, cTs, cBs, cNs);
         if (woC.z > 0.0 && wiC.z > 0.0) {
-            pdf += coatWeight * reflectionPdf(woC, wiC, coatAlphaX, coatAlphaY);
+            pdf += coatLobeWeight * reflectionPdf(woC, wiC, coatAlphaX, coatAlphaY);
         }
     }
 
@@ -297,6 +325,33 @@ BSDFSample resolveContinuousSample(GpuMaterial mat, float3 wo, BSDFSample sample
     sample.weight = f * (cosTheta / sample.pdf);
     sample.weight = all(isfinite(sample.weight)) ? max(sample.weight, 0.0.xxx) : 0.0.xxx;
     return sample;
+}
+
+/// Delta base events bypass resolveContinuousSample/evalBSDF, so apply the outgoing
+/// absorption passage explicitly after their direction is known. The incoming passage
+/// is already present in baseLayerScale; continuous events get both passages from eval.
+float3 applyCoatOutgoingAbsorption(float3 weight, GpuMaterial mat, float3 direction, float3 coatNormal)
+{
+    return weight * openpbrCoatPassageColorMultiplier(
+        saturate3(mat.coatColorWeight.xyz), saturate(mat.coatColorWeight.w),
+        max(mat.coatRoughAnisoIorDark.z, 1.01), dot(direction, coatNormal));
+}
+
+/// Delta-event absorption with explicit solid-interior ownership. Internal reflection has
+/// no coat tint. Interior transmission derives the coat-refracted cosine once from the raw
+/// outgoing direction, matching Adobe's inside branch without an exterior incoming passage.
+float3 applyCoatDeltaAbsorption(float3 weight, GpuMaterial mat, float3 direction, float3 coatNormal,
+    bool solidExiting, bool transmission)
+{
+    if (solidExiting) {
+        if (!transmission) {
+            return weight;
+        }
+        return weight * openpbrCoatPassageColorMultiplier(
+            saturate3(mat.coatColorWeight.xyz), saturate(mat.coatColorWeight.w),
+            max(mat.coatRoughAnisoIorDark.z, 1.01), -dot(direction, coatNormal));
+    }
+    return applyCoatOutgoingAbsorption(weight, mat, direction, coatNormal);
 }
 
 BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting, inout RngState seed, bool importance = false)
@@ -339,21 +394,22 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     bool mirrorMode;
     bool glassMode;
     computeLobeWeights(mat, diffuseWeight, subsurfaceWeight, specularWeight, metalWeight, transmissionWeight, coatWeight, fuzzWeight, diffuseTransWeight, mirrorMode, glassMode);
+    const bool thinWalledMat = mat.opacityFlagsPad.w > 0.5;
+    const bool solidExiting = exiting && !thinWalledMat;
+    const float coatLobeWeight = solidExiting ? 0.0 : coatWeight;
 
-    // The coat/fuzz attenuate the entire base substrate, including every transmission and
-    // bulk-subsurface event below. Keep this identical to evalBSDF's baseLayerScale.
+    // Entering events share evalBSDF's baseLayerScale. A solid exit separates unaffected
+    // reflection from coat/fuzz-dimmed transmission; the latter gets its raw passage below.
     const float3 baseColor = saturate3(mat.baseColorWeight.xyz);
     const float3 subsurfaceColor = saturate3(mat.subsurfaceColorWeight.xyz);
     const float3 coatColor = saturate3(mat.coatColorWeight.xyz);
     const float coatEta = max(mat.coatRoughAnisoIorDark.z, 1.01);
-    const float3 Ebase = openpbrBaseAlbedoEstimate(mat);
     const float fuzzAtten = 1.0 - mx_zeltner_sheen_dir_albedo(woL.z, saturate(mat.fuzzRoughPad.x)) * fuzzWeight;
-    const float3 baseLayerScale = openpbrCoatDarkening(Ebase, coatEta, coatWeight, saturate(mat.coatRoughAnisoIorDark.w))
-                                * openpbrCoatColorAttenuation(coatColor, coatWeight) * fuzzAtten;
 
     // Reflection uses the relative base/coat IOR; refraction uses the separate absolute
     // interior IOR. Both are side-corrected for this hit, and thin walls never invert eta.
-    float reflectionEtaS = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), coatEta, coatWeight);
+    float reflectionEtaS = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), coatEta,
+        solidExiting ? 0.0 : coatWeight);
     float eta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / reflectionEtaS) : reflectionEtaS;
     float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
         max(mat.specularColorWeight.w, 0.0), coatEta,
@@ -366,10 +422,30 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     float effSpecRough = openpbrEffectiveSpecularRoughness(baseRough, coatRough, saturate(mat.coatColorWeight.w));
     float alphaX;
     float alphaY;
-    computeAlpha(effSpecRough, baseAniso, alphaX, alphaY);
+    computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
+    float transmissionAlphaX;
+    float transmissionAlphaY;
+    computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
     float coatAlphaX;
     float coatAlphaY;
     computeAlpha(coatRough, coatAniso, coatAlphaX, coatAlphaY);
+    const float coatDirectionalAlpha = coatRough <= 0.0
+        ? 0.0
+        : sqrt(max(coatAlphaX * coatAlphaY, 1.0e-8));
+    float3 cNs, cTs, cBs;
+    orientFrame(wo, cN, cT, cB, cNs, cTs, cBs);
+    const float3 woC = toLocal(wo, cTs, cBs, cNs);
+    const OpenPbrCoatDarkening coatDarkening = openpbrCoatDarkening(mat, coatEta, woC.z);
+    const float coatBaseTransmittance = (!exiting || mat.opacityFlagsPad.w > 0.5)
+        ? openpbrCoatDirectionalTransmittance(coatEta, coatWeight, coatDirectionalAlpha, woC.z)
+        : 1.0;
+    const float3 baseLayerScale = coatDarkening.value
+                                * openpbrCoatPassageColorMultiplier(coatColor, coatWeight, coatEta, woC.z)
+                                * fuzzAtten * coatBaseTransmittance;
+    const float3 reflectionLayerScale = solidExiting ? 1.0.xxx : baseLayerScale;
+    const float3 transmissionLayerScale = solidExiting
+        ? coatDarkening.value * fuzzAtten
+        : baseLayerScale;
 
     if (mirrorMode) {
         float3 wiMirror = reflect(-woL, float3(0.0, 0.0, 1.0));
@@ -381,7 +457,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         return sample;
     }
 
-    float total = diffuseWeight + subsurfaceWeight + specularWeight + metalWeight + transmissionWeight + coatWeight + fuzzWeight + diffuseTransWeight;
+    float total = diffuseWeight + subsurfaceWeight + specularWeight + metalWeight + transmissionWeight + coatLobeWeight + fuzzWeight + diffuseTransWeight;
     if (total <= 0.0) {
         float3 wi = sampleCosineHemisphere(randFloat2(seed));
         sample.direction = toWorld(wi, Ts, Bs, Ns);
@@ -396,14 +472,14 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     if (xi >= accum) { accum += subsurfaceWeight; lobe = 1u; }
     if (xi >= accum) { accum += specularWeight + metalWeight; lobe = 2u; }
     if (xi >= accum) { accum += transmissionWeight; lobe = 3u; }
-    if (xi >= accum) { accum += coatWeight; lobe = 4u; }
+    if (xi >= accum) { accum += coatLobeWeight; lobe = 4u; }
     if (xi >= accum) { accum += fuzzWeight; lobe = 5u; }
     if (xi >= accum) { lobe = 6u; }
 
     // Gap B: alpha of the SELECTED lobe (Foundations 7.6). Linear roughness, so the
     // units match the existing kAlphaMin = 0.2 gate exactly - no threshold change.
     if (lobe == 2u || lobe == 3u) {
-        sample.lobeAlpha = saturate(effSpecRough); // base specular / rough transmission
+        sample.lobeAlpha = saturate(lobe == 3u || !solidExiting ? effSpecRough : baseRough);
     } else if (lobe == 4u) {
         sample.lobeAlpha = saturate(coatRough);    // coat GGX, its own roughness
     } else {
@@ -448,7 +524,10 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 return sample;
             }
             sample.direction = normalize(toWorld(wiEnter, Ts, Bs, Ns));
-            sample.weight = baseLayerScale * (invPLobeSS * (1.0 - Fss) * transmissionTransportScale(transmissionEta, importance));
+            sample.weight = applyCoatDeltaAbsorption(
+                (solidExiting ? transmissionLayerScale : baseLayerScale)
+                    * (invPLobeSS * (1.0 - Fss) * transmissionTransportScale(transmissionEta, importance)),
+                mat, sample.direction, cNs, solidExiting, true);
             sample.pdf = 1.0;
             sample.isDelta = true;
             sample.lobeAlpha = 0.0;
@@ -467,11 +546,6 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         wiLocal = float3(wh.x, wh.y, -wh.z);
     } else if (lobe == 4u) {
         // Coat reflection sampled in its own (possibly independent) frame.
-        float3 cNs;
-        float3 cTs;
-        float3 cBs;
-        orientFrame(wo, cN, cT, cB, cNs, cTs, cBs);
-        float3 woC = toLocal(wo, cTs, cBs, cNs);
         if (woC.z <= 0.0) {
             return sample;
         }
@@ -503,7 +577,9 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             // reflectance is F, so the importance weight is F/F = 1 (energy-conserving).
             float3 wiReflect = reflect(-woL, float3(0.0, 0.0, 1.0));
             sample.direction = toWorld(wiReflect, Ts, Bs, Ns);
-            sample.weight = baseLayerScale * deltaScale.xxx;
+            sample.weight = applyCoatDeltaAbsorption(
+                (solidExiting ? reflectionLayerScale : baseLayerScale) * deltaScale.xxx,
+                mat, sample.direction, cNs, solidExiting, false);
             sample.pdf = 1.0;
             sample.isDelta = true;
             sample.lobeAlpha = 0.0;
@@ -515,7 +591,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 // Rough thin-wall transmission: Adobe's flipped GGX lobe. Reflection sampling
                 // followed by an orthogonal mirror across the sheet keeps the direction
                 // distribution and solid-angle PDF matched to the eval query above.
-                const float3 m = sampleGGX_VNDF(woL, alphaX, alphaY, randFloat2(seed));
+                const float3 m = sampleGGX_VNDF(woL, transmissionAlphaX, transmissionAlphaY, randFloat2(seed));
                 const float3 wiReflected = reflect(-woL, m);
                 if (wiReflected.z <= 0.0) {
                     return sample;
@@ -544,7 +620,9 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 : windowT;
             const float3 tint = openpbrThinWallTransmissionTint(
                 mat.transmissionColorWeight.xyz, woL.z, transmissionEtaS);
-            sample.weight = baseLayerScale * tint * (thinTransmission * deltaScale);
+            sample.weight = applyCoatDeltaAbsorption(
+                (solidExiting ? transmissionLayerScale : baseLayerScale) * tint * (thinTransmission * deltaScale),
+                mat, sample.direction, cNs, solidExiting, true);
             sample.pdf = 1.0;
             sample.isDelta = true;
             sample.lobeAlpha = 0.0;
@@ -563,7 +641,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             float etaC = max(transmissionEtaS + spread * (float(ch) - 1.0), 1.001);
             float etaCEff = exiting ? (1.0 / etaC) : etaC;
             float etaRatioC = 1.0 / etaCEff;
-            float3 m = sampleGGX_VNDF(float3(woL.x, woL.y, abs(woL.z)), alphaX, alphaY, randFloat2(seed));
+            float3 m = sampleGGX_VNDF(float3(woL.x, woL.y, abs(woL.z)), transmissionAlphaX, transmissionAlphaY, randFloat2(seed));
             if (dot(woL, m) < 0.0) {
                 m = -m;
             }
@@ -594,7 +672,10 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 float3 volAlbedo;
                 transmissionVolumeCoeffs(mat.transmissionColorWeight.xyz, mat.transmissionScatter.xyz,
                                          mat.transmissionParams.x, volSigmaT, volAlbedo);
-                sample.weight = baseLayerScale * channelMask * (dispTransmission * dispTransport * deltaScale);
+                sample.weight = applyCoatDeltaAbsorption(
+                    (solidExiting ? transmissionLayerScale : baseLayerScale)
+                        * channelMask * (dispTransmission * dispTransport * deltaScale),
+                    mat, sample.direction, cNs, solidExiting, true);
                 sample.entersMedium = !exiting;
                 sample.mediumSigmaT = volSigmaT;
                 sample.mediumAlbedo = volAlbedo;
@@ -602,7 +683,10 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 sample.mediumEta = etaC; // material-side IOR (>1) for the walk boundary
                 return sample;
             }
-            sample.weight = baseLayerScale * saturate3(mat.transmissionColorWeight.xyz) * channelMask * (dispTransmission * dispTransport * deltaScale);
+            sample.weight = applyCoatDeltaAbsorption(
+                (solidExiting ? transmissionLayerScale : baseLayerScale)
+                    * saturate3(mat.transmissionColorWeight.xyz) * channelMask * (dispTransmission * dispTransport * deltaScale),
+                mat, sample.direction, cNs, solidExiting, true);
             return sample;
         }
 
@@ -619,7 +703,9 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 // C5: a TIR ray never crosses the interface, so no transmission tint applies.
                 wiRefract = reflect(-woL, mD);
                 sample.direction = normalize(toWorld(wiRefract, Ts, Bs, Ns));
-                sample.weight = baseLayerScale * deltaScale.xxx;
+                sample.weight = applyCoatDeltaAbsorption(
+                    (solidExiting ? reflectionLayerScale : baseLayerScale) * deltaScale.xxx,
+                    mat, sample.direction, cNs, solidExiting, false);
                 sample.pdf = 1.0;
                 sample.isDelta = true;
                 sample.lobeAlpha = 0.0;
@@ -645,7 +731,9 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 float3 volAlbedo;
                 transmissionVolumeCoeffs(mat.transmissionColorWeight.xyz, mat.transmissionScatter.xyz,
                                          mat.transmissionParams.x, volSigmaT, volAlbedo);
-                sample.weight = baseLayerScale * (smoothTransmission * smoothTransport * deltaScale);
+                sample.weight = applyCoatDeltaAbsorption(
+                    (solidExiting ? transmissionLayerScale : baseLayerScale) * (smoothTransmission * smoothTransport * deltaScale),
+                    mat, sample.direction, cNs, solidExiting, true);
                 sample.entersMedium = !exiting;
                 sample.mediumSigmaT = volSigmaT;
                 sample.mediumAlbedo = volAlbedo;
@@ -653,12 +741,15 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 sample.mediumEta = transmissionEtaS; // walk boundary handler expects the medium's IOR (>1)
                 return sample;
             }
-            sample.weight = baseLayerScale * saturate3(mat.transmissionColorWeight.xyz) * (smoothTransmission * smoothTransport * deltaScale);
+            sample.weight = applyCoatDeltaAbsorption(
+                (solidExiting ? transmissionLayerScale : baseLayerScale)
+                    * saturate3(mat.transmissionColorWeight.xyz) * (smoothTransmission * smoothTransport * deltaScale),
+                mat, sample.direction, cNs, solidExiting, true);
             return sample;
         }
 
         float etaRatio = 1.0 / transmissionEta; // frames face wo; TIR-capable on exit
-        float3 m = sampleGGX_VNDF(float3(woL.x, woL.y, abs(woL.z)), alphaX, alphaY, randFloat2(seed));
+        float3 m = sampleGGX_VNDF(float3(woL.x, woL.y, abs(woL.z)), transmissionAlphaX, transmissionAlphaY, randFloat2(seed));
         if (dot(woL, m) < 0.0) {
             m = -m;
         }

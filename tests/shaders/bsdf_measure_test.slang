@@ -22,11 +22,473 @@ GpuMaterial makeThinProbe(float roughness, float transmission, float specularWei
     return probe;
 }
 
+GpuMaterial makeCoatRatioProbe(float roughness, float anisotropy, float coatIor) {
+    GpuMaterial probe={};
+    probe.baseColorWeight=float4(.8,.8,.8,1);
+    probe.specularColorWeight=float4(1,1,1,0);
+    probe.specularRoughAnisoIor=float4(.3,0,1.5,0);
+    probe.coatColorWeight=float4(1,1,1,1);
+    probe.coatRoughAnisoIorDark=float4(roughness,anisotropy,coatIor,0);
+    probe.fuzzColorWeight=float4(1,1,1,0);
+    probe.textureIndices=probe.textureIndices2=probe.textureIndices3=probe.textureIndices4=kNoTexture.xxxx;
+    probe.opacityFlagsPad=float4(1,0,0,0);
+    return probe;
+}
+
+GpuMaterial makeSolidInteriorProbe() {
+    GpuMaterial probe=makeThinProbe(.2,.5,1,1.0.xxx);
+    probe.opacityFlagsPad.w=0;
+    probe.coatColorWeight=float4(.25,.5,.75,1);
+    probe.coatRoughAnisoIorDark=float4(.1,0,1.7,1);
+    probe.fuzzColorWeight=float4(.45,.45,.45,.4);
+    probe.fuzzRoughPad=float4(.8,0,0,0);
+    return probe;
+}
+
+GpuMaterial makeAdobeCase13() {
+    GpuMaterial probe={};
+    probe.baseColorWeight=float4(.2,.5,.1,1);
+    probe.specularColorWeight=float4(.521,.521,.521,.5);
+    probe.specularRoughAnisoIor=float4(.3,0,1.1,0);
+    probe.coatColorWeight=float4(.46778,1,.46778,1);
+    probe.coatRoughAnisoIorDark=float4(.1,0,1.7,1);
+    probe.fuzzColorWeight=float4(.45,.45,.45,.4);
+    probe.fuzzRoughPad=float4(.8,0,0,0);
+    probe.textureIndices=probe.textureIndices2=probe.textureIndices3=probe.textureIndices4=kNoTexture.xxxx;
+    probe.opacityFlagsPad=float4(1,0,0,0);
+    return probe;
+}
+
+float evalCoatBaseRatio(GpuMaterial full, float3 wo, float3 wi,
+    float3 n, float3 t, float3 b, float3 coatN, float3 coatT, float3 coatB, bool exiting) {
+    GpuMaterial coatOnly=full;
+    coatOnly.baseColorWeight.w=0;
+    GpuMaterial uncoated=full;
+    uncoated.coatColorWeight.w=0;
+    const float combined=evalBSDF(full,wo,wi,n,t,b,coatN,coatT,coatB,exiting).x;
+    const float coat=evalBSDF(coatOnly,wo,wi,n,t,b,coatN,coatT,coatB,exiting).x;
+    const float base=evalBSDF(uncoated,wo,wi,n,t,b,coatN,coatT,coatB,exiting).x;
+    return (combined-coat)/base;
+}
+
+float transmittedMean(GpuMaterial probe, float3 wo,
+    float3 n, float3 t, float3 b, float3 coatN, float3 coatT, float3 coatB, bool exiting) {
+    float sum=0;
+    uint count=0;
+    for(uint attempt=0;attempt<256u;++attempt) {
+        RngState rng=makeRngState(123u,attempt);
+        BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,coatN,coatT,coatB,exiting,rng);
+        if(dot(sampled.direction,n)<0 && sampled.weight.x>0) { sum+=sampled.weight.x; ++count; }
+    }
+    return count != 0u ? sum/count : 0;
+}
+
+float2 transmittedMeanAndCos(GpuMaterial probe, float3 wo,
+    float3 n, float3 t, float3 b, float3 coatN, float3 coatT, float3 coatB, bool exiting) {
+    float sum=0,cosSum=0;
+    uint count=0;
+    for(uint attempt=0;attempt<256u;++attempt) {
+        RngState rng=makeRngState(123u,attempt);
+        BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,coatN,coatT,coatB,exiting,rng);
+        if(dot(sampled.direction,n)<0 && sampled.weight.x>0) {
+            sum+=sampled.weight.x;
+            cosSum+=abs(dot(sampled.direction,coatN));
+            ++count;
+        }
+    }
+    return count != 0u ? float2(sum,cosSum)/float(count) : 0.0.xx;
+}
+
+float2 coatedWhiteFurnace(float coatRoughness, float anisotropy, bool tiltedCoat, bool coatEnabled = true, bool thinFilm = false) {
+    GpuMaterial probe=makeCoatRatioProbe(coatRoughness,anisotropy,1.7);
+    probe.coatColorWeight.w=coatEnabled ? 1 : 0;
+    if (thinFilm) {
+        probe.thinFilmParams=float4(500,1.4,1,0);
+    }
+    probe.baseColorWeight.xyz=1.0.xxx;
+    probe.coatRoughAnisoIorDark.w=1;
+    const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+    const float3 wo=normalize(float3(1,0,1));
+    const float3 coatN=tiltedCoat ? normalize(float3(.25,0,1)) : n;
+    const float3 coatT=tiltedCoat ? normalize(float3(coatN.z,0,-coatN.x)) : t;
+    const float3 coatB=cross(coatN,coatT);
+    GpuMaterial coatOnly=probe;
+    coatOnly.baseColorWeight.w=0;
+    float2 sums=0.0.xx;
+    const uint sampleCount=4096u;
+    for(uint attempt=0;attempt<sampleCount;++attempt) {
+        RngState rng=makeRngState(991u,attempt);
+        const float3 wi=toWorld(sampleCosineHemisphere(randFloat2(rng)),t,b,n);
+        sums.x+=evalBSDF(probe,wo,wi,n,t,b,coatN,coatT,coatB,false).x*kPi;
+        sums.y+=evalBSDF(coatOnly,wo,wi,n,t,b,coatN,coatT,coatB,false).x*kPi;
+    }
+    return sums/float(sampleCount);
+}
+
+float deltaReflectionMean(GpuMaterial probe, float3 wo,
+    float3 n, float3 t, float3 b, float3 coatN, float3 coatT, float3 coatB, bool exiting) {
+    float sum=0;
+    uint count=0;
+    for(uint attempt=0;attempt<256u;++attempt) {
+        RngState rng=makeRngState(123u,attempt);
+        BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,coatN,coatT,coatB,exiting,rng);
+        if(sampled.isDelta && dot(sampled.direction,n)>0 && sampled.weight.x>0) { sum+=sampled.weight.x; ++count; }
+    }
+    return count != 0u ? sum/count : 0;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=74u) return;
+    if (mode>=102u) return;
+    if (mode==101u) {
+        GpuMaterial coated=makeSolidInteriorProbe();
+        coated.specularRoughAnisoIor.z=1.5;
+        coated.transmissionColorWeight.w=1;
+        coated.coatRoughAnisoIorDark.z=1.5;
+        coated.fuzzColorWeight.w=0;
+        GpuMaterial reference=coated;
+        reference.coatColorWeight.w=0;
+        // Give the reference the same transmission alpha, isolating absorption from roughness.
+        reference.specularRoughAnisoIor.x=openpbrEffectiveSpecularRoughness(.2,.1,1);
+        reference.transmissionParams.y=reference.specularRoughAnisoIor.x;
+        const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
+        const float3 wo=float3(.5,0,-sqrt(.75));
+        float3 ns,ts,bs;
+        orientFrame(wo,n,t,b,ns,ts,bs);
+        const float3 woL=toLocal(wo,ts,bs,ns);
+        const float3 wiLocal=refract(-woL,float3(0,0,1),1.5);
+        const float3 wi=toWorld(wiLocal,ts,bs,ns);
+        const float actual=evalBSDF(coated,wo,wi,n,t,b,n,t,b,true).x;
+        const float uncoated=evalBSDF(reference,wo,wi,n,t,b,n,t,b,true).x;
+        pc.outputs[mode]=float4(actual/uncoated,actual,uncoated,-wiLocal.z);
+        return;
+    }
+    if (mode==100u) {
+        // Thin-film diagnostic only: the analytic directional helper currently has no film input.
+        const float2 energy=coatedWhiteFurnace(.2,0,false,true,true);
+        const float transmittance=openpbrCoatDirectionalTransmittance(1.7,1,.04,sqrt(.5));
+        pc.outputs[mode]=float4(energy,transmittance,0);
+        return;
+    }
+    if (mode==99u) {
+        pc.outputs[mode]=float4(
+            openpbrCoatDirectionalTransmittance(1.5,1,.04,0),
+            openpbrCoatDirectionalTransmittance(1.5,1,.04,-.5),
+            openpbrCoatDirectionalTransmittance(1.5,1,0,0),
+            openpbrCoatDirectionalTransmittance(1.5,1,0,-.5));
+        return;
+    }
+    if (mode==98u) {
+        GpuMaterial coated=makeSolidInteriorProbe();
+        coated.specularRoughAnisoIor=float4(0,0,1.5,0);
+        coated.transmissionParams=float4(0,0,0,20);
+        coated.transmissionColorWeight.w=1;
+        coated.coatRoughAnisoIorDark.z=1.5;
+        coated.fuzzColorWeight.w=0;
+        GpuMaterial uncoated=coated;
+        uncoated.coatColorWeight.w=0;
+        const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
+        const float3 wo=float3(.5,0,-sqrt(.75));
+        const float2 coatedMeasure=transmittedMeanAndCos(coated,wo,n,t,b,n,t,b,true);
+        const float2 uncoatedMeasure=transmittedMeanAndCos(uncoated,wo,n,t,b,n,t,b,true);
+        pc.outputs[mode]=float4(coatedMeasure.x/uncoatedMeasure.x,coatedMeasure.x,uncoatedMeasure.x,coatedMeasure.y);
+        return;
+    }
+    if (mode==97u) {
+        GpuMaterial coated=makeSolidInteriorProbe();
+        coated.specularRoughAnisoIor.x=0;
+        coated.transmissionParams.y=0;
+        coated.transmissionColorWeight.w=1;
+        coated.fuzzColorWeight.w=0;
+        GpuMaterial uncoated=coated;
+        uncoated.coatColorWeight.w=0;
+        const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
+        const float3 wo=normalize(float3(1,0,-1));
+        uint directionMismatch=0,pdfMismatch=0,reflectionMismatch=0;
+        int validDifference=0;
+        for(uint attempt=0;attempt<1024u;++attempt) {
+            RngState rngA=makeRngState(7719u,attempt),rngB=makeRngState(7719u,attempt);
+            const BSDFSample a=sampleBSDF(coated,wo,n,t,b,n,t,b,true,rngA);
+            const BSDFSample bSample=sampleBSDF(uncoated,wo,n,t,b,n,t,b,true,rngB);
+            if(!all(abs(a.direction-bSample.direction)<=1e-5.xxx)) ++directionMismatch;
+            if(abs(a.pdf-bSample.pdf)>1e-6) ++pdfMismatch;
+            if((dot(a.direction,n)>0 || dot(bSample.direction,n)>0) && maxComp(abs(a.weight-bSample.weight))>1e-5)
+                ++reflectionMismatch;
+            validDifference+=int(a.pdf>0)-int(bSample.pdf>0);
+        }
+        pc.outputs[mode]=float4(float(directionMismatch),float(pdfMismatch),float(reflectionMismatch),float(validDifference));
+        return;
+    }
+    if (mode==96u) {
+        GpuMaterial coated=makeSolidInteriorProbe();
+        GpuMaterial uncoated=coated;
+        uncoated.coatColorWeight.w=0;
+        const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
+        const float3 wo=normalize(float3(1,0,-1));
+        const float3 wi=reflect(-wo,n);
+        const float actual=evalBSDF(coated,wo,wi,n,t,b,n,t,b,true).x;
+        const float reference=evalBSDF(uncoated,wo,wi,n,t,b,n,t,b,true).x;
+        float3 ns,ts,bs;
+        orientFrame(wo,n,t,b,ns,ts,bs);
+        const float3 woL=toLocal(wo,ts,bs,ns),wiL=toLocal(wi,ts,bs,ns);
+        const float passage=openpbrCoatPassageColorMultiplier(coated.coatColorWeight.xyz,1,1.7,woL.z).x;
+        const float expected=reference+(passage-1)*.4*evalSheen(.45.xxx,.8,woL,wiL).x;
+        const float pdf=pdfBSDF(coated,wo,wi,n,t,b,n,t,b,true);
+        const float pdfReference=pdfBSDF(uncoated,wo,wi,n,t,b,n,t,b,true);
+        pc.outputs[mode]=float4(actual,expected,pdf,pdfReference);
+        return;
+    }
+    if (mode==95u) {
+        GpuMaterial coated=makeCoatRatioProbe(.2,0,1.7);
+        coated.coatColorWeight.xyz=.25.xxx;
+        GpuMaterial coatOnly=coated;
+        coatOnly.baseColorWeight.w=0;
+        GpuMaterial uncoated=coated;
+        uncoated.coatColorWeight.w=0;
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        const float combined=evalBSDF(coated,wo,wo,n,t,b,n,t,b,false).x;
+        const float coat=evalBSDF(coatOnly,wo,wo,n,t,b,n,t,b,false).x;
+        const float base=evalBSDF(uncoated,wo,wo,n,t,b,n,t,b,false).x;
+        const float direct=openpbrCoatColorAttenuation(.25.xxx,1,1.7,wo.z,wo.z).x
+            *openpbrCoatDirectionalTransmittance(1.7,1,.04,wo.z);
+        pc.outputs[mode]=float4(combined,coat,base,direct);
+        return;
+    }
+    if (mode==94u) {
+        const float2 energy=coatedWhiteFurnace(.2,0,true);
+        const float tiltedCos=dot(normalize(float3(1,0,1)),normalize(float3(.25,0,1)));
+        const float transmittance=openpbrCoatDirectionalTransmittance(1.7,1,.04,tiltedCos);
+        pc.outputs[mode]=float4(energy,transmittance,0);
+        return;
+    }
+    if (mode==93u) {
+        const float2 energy=coatedWhiteFurnace(.2,.8,false);
+        const float transmittance=openpbrCoatDirectionalTransmittance(1.7,1,.04,sqrt(.5));
+        pc.outputs[mode]=float4(energy,transmittance,0);
+        return;
+    }
+    if (mode==92u) {
+        const float2 energy=coatedWhiteFurnace(.2,0,false);
+        const float transmittance=openpbrCoatDirectionalTransmittance(1.7,1,.04,sqrt(.5));
+        pc.outputs[mode]=float4(energy,transmittance,coatedWhiteFurnace(.2,0,false,false).x);
+        return;
+    }
+    if (mode==91u) {
+        GpuMaterial coated=makeThinProbe(0,1,1,1.0.xxx);
+        // Base IOR 3 gives this normal-incidence delta-reflection probe ample events;
+        // the coat-absorption expectation is independent of that fixture choice.
+        coated.specularRoughAnisoIor.z=3;
+        coated.opacityFlagsPad.w=0;
+        coated.coatColorWeight=float4(.25,.25,.25,1);
+        coated.coatRoughAnisoIorDark=float4(0,0,1.7,0);
+        GpuMaterial uncoated=coated;
+        uncoated.coatColorWeight.w=0;
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float coatedMean=deltaReflectionMean(coated,n,n,t,b,n,t,b,false);
+        const float uncoatedMean=deltaReflectionMean(uncoated,n,n,t,b,n,t,b,false);
+        pc.outputs[mode]=float4((coatedMean/uncoatedMean)/2,coatedMean,uncoatedMean,0);
+        return;
+    }
+    if (mode==90u) {
+        GpuMaterial coated=makeCoatRatioProbe(.2,0,1.7);
+        coated.coatColorWeight.xyz=.25.xxx;
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        const float active=evalCoatBaseRatio(coated,wo,wo,n,t,b,n,t,b,false);
+        GpuMaterial off=coated;
+        off.coatColorWeight.w=0;
+        const float inactive=evalCoatBaseRatio(off,wo,wo,n,t,b,n,t,b,false);
+        pc.outputs[mode]=float4(active,inactive,0,0);
+        return;
+    }
+    if (mode==89u) {
+        const float cos45=sqrt(.5);
+        pc.outputs[mode]=float4(
+            openpbrCoatColorAttenuation(.25.xxx,1,1.5,cos45,cos45).x,
+            openpbrCoatColorAttenuation(.25.xxx,1,1.5,1,1).x,
+            openpbrCoatPassageColorMultiplier(.25.xxx,1,1.5,1).x,
+            openpbrCoatColorAttenuation(.25.xxx,0,1.5,cos45,cos45).x);
+        return;
+    }
+    if (mode==88u) {
+        const GpuMaterial probe=makeAdobeCase13();
+        const OpenPbrCoatDarkening darkening=openpbrCoatDarkening(probe,1.7,sqrt(.5));
+        pc.outputs[mode]=float4(darkening.Ks,darkening.K,0,0);
+        return;
+    }
+    if (mode==87u) {
+        const GpuMaterial probe=makeAdobeCase13();
+        const OpenPbrCoatDarkening darkening=openpbrCoatDarkening(probe,1.7,1);
+        pc.outputs[mode]=float4(darkening.EF,darkening.Kr,darkening.Ks,darkening.K);
+        return;
+    }
+    if (mode==86u) {
+        const GpuMaterial probe=makeAdobeCase13();
+        const float relativeBase=openpbrCoatAwareBaseIor(1.1,1.7,1);
+        const float f0sqrt=(1-relativeBase)/(1+relativeBase);
+        const float Fs=f0sqrt*f0sqrt;
+        const OpenPbrCoatDarkening darkening=openpbrCoatDarkening(probe,1.7,1);
+        pc.outputs[mode]=float4(Fs,.5*Fs,darkening.rd,darkening.rb);
+        return;
+    }
+    if (mode==85u) {
+        // Stipulated rb=0 smooth equation-kernel endpoint, independent of material rd activation.
+        const OpenPbrCoatDarkening darkening=openpbrEvaluateCoatDarkening(0.0.xxx,1.5,1,0);
+        pc.outputs[mode]=float4(darkening.rb,darkening.Ks,darkening.K,darkening.value.x);
+        return;
+    }
+    if (mode==84u) {
+        GpuMaterial rough={};
+        rough.baseColorWeight=float4(.5,.5,.5,1);
+        rough.specularColorWeight=float4(1,1,1,0);
+        rough.specularRoughAnisoIor=float4(.3,0,1.5,0);
+        rough.coatColorWeight=float4(1,1,1,1);
+        rough.coatRoughAnisoIorDark=float4(0,0,1.5,1);
+        rough.opacityFlagsPad=float4(1,0,0,0);
+        const OpenPbrCoatDarkening darkening=openpbrCoatDarkening(rough,1.5,1);
+        pc.outputs[mode]=float4(darkening.EF,darkening.Kr,darkening.value.x,darkening.rb);
+        return;
+    }
+    if (mode==83u) {
+        const float cos45=sqrt(.5);
+        pc.outputs[mode]=float4(
+            openpbrCoatDirectionalTransmittance(1.5,1,0,.5),
+            openpbrCoatDirectionalTransmittance(1.5,1,0,0),
+            openpbrCoatDirectionalTransmittance(1.5,1,.04,-1),
+            openpbrCoatDirectionalTransmittance(1.7,0,.04,cos45));
+        return;
+    }
+    if (mode==82u) {
+        GpuMaterial coated=makeThinProbe(0,.5,1,1.0.xxx);
+        coated.coatColorWeight=float4(1,1,1,1);
+        coated.coatRoughAnisoIorDark=float4(.2,0,1.7,0);
+        GpuMaterial uncoated=coated;
+        uncoated.coatColorWeight.w=0;
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        const float3 coatN=wo,coatT=normalize(float3(wo.z,0,-wo.x)),coatB=float3(0,1,0);
+        const float coatedMean=transmittedMean(coated,wo,n,t,b,coatN,coatT,coatB,false);
+        const float uncoatedMean=transmittedMean(uncoated,wo,n,t,b,coatN,coatT,coatB,false);
+        pc.outputs[mode]=float4((coatedMean/uncoatedMean)/(2.5/1.5),coatedMean,uncoatedMean,0);
+        return;
+    }
+    if (mode==81u) {
+        GpuMaterial coated=makeThinProbe(0,.5,0,1.0.xxx);
+        coated.opacityFlagsPad.w=0;
+        coated.coatColorWeight=float4(1,1,1,1);
+        coated.coatRoughAnisoIorDark=float4(0,0,1.6,0);
+        GpuMaterial uncoated=coated;
+        uncoated.coatColorWeight.w=0;
+        const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
+        const float3 wo=float3(0,0,-1);
+        const float coatedMean=transmittedMean(coated,wo,n,t,b,n,t,b,true);
+        const float uncoatedMean=transmittedMean(uncoated,wo,n,t,b,n,t,b,true);
+        // Solid interior selection owns no coat event, so coated and uncoated totals are both
+        // 1.5. Compare the raw transmission values; no former coat-inclusive 2.5/1.5 normalization.
+        pc.outputs[mode]=float4(coatedMean/uncoatedMean,coatedMean,uncoatedMean,0);
+        return;
+    }
+    if (mode==80u) {
+        GpuMaterial front=makeCoatRatioProbe(.2,0,1.7);
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        const float3 coatN=wo,coatT=normalize(float3(wo.z,0,-wo.x)),coatB=float3(0,1,0);
+        const float ordinary=evalCoatBaseRatio(front,wo,n,n,t,b,n,t,b,false);
+        const float tilted=evalCoatBaseRatio(front,wo,n,n,t,b,coatN,coatT,coatB,false);
+        const float3 backN=-n,backT=t,backB=cross(backN,t);
+        const float3 backWo=float3(wo.x,0,-wo.z);
+        const float solid=evalCoatBaseRatio(front,backWo,backN,backN,backT,backB,backN,backT,backB,true);
+        GpuMaterial thin=front;
+        thin.opacityFlagsPad.w=1;
+        const float thinBack=evalCoatBaseRatio(thin,backWo,backN,backN,backT,backB,backN,backT,backB,true);
+        pc.outputs[mode]=float4(ordinary,tilted,solid,thinBack);
+        return;
+    }
+    if (mode==79u) {
+        GpuMaterial isotropic=makeCoatRatioProbe(.2,0,1.7);
+        GpuMaterial anisotropic=makeCoatRatioProbe(.2,.8,1.7);
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        const float iso=evalCoatBaseRatio(isotropic,wo,n,n,t,b,n,t,b,false);
+        const float aniso=evalCoatBaseRatio(anisotropic,wo,n,n,t,b,n,t,b,false);
+        float alphaX,alphaY;
+        computeAlpha(.2,.8,alphaX,alphaY);
+        const float anisoAlpha=sqrt(max(alphaX*alphaY,1.0e-8));
+        pc.outputs[mode]=float4(iso,aniso,
+            openpbrCoatDirectionalTransmittance(1.7,1,.04,wo.z),
+            openpbrCoatDirectionalTransmittance(1.7,1,anisoAlpha,wo.z));
+        return;
+    }
+    if (mode==78u) {
+        const float cos45=sqrt(.5);
+        const float transmitted=openpbrCoatDirectionalTransmittance(1.7,1,.04,cos45);
+        pc.outputs[mode]=float4(transmitted,
+            openpbrCoatDirectionalTransmittance(1.1,1,.09,.5),
+            openpbrCoatDirectionalTransmittance(1.01,1,.25,.2),
+            openpbrCoatDirectionalTransmittance(1.7,.5,.04,cos45));
+        return;
+    }
+    if (mode>=75u) {
+        const uint channel=mode-75u;
+        GpuMaterial full=makeAdobeCase13();
+        GpuMaterial base=full;
+        base.coatColorWeight.w=0;
+        base.fuzzColorWeight.w=0;
+        // Isolate the substrate while retaining the full material's coat-adjusted base
+        // roughness and coat-relative dielectric IOR. Otherwise this assembly oracle would
+        // incorrectly compare against a differently roughened and uncoated-IOR substrate.
+        base.specularRoughAnisoIor.x=openpbrEffectiveSpecularRoughness(.3,.1,1);
+        base.specularRoughAnisoIor.z=openpbrCoatAwareBaseIor(1.1,1.7,1);
+        GpuMaterial coat=full;
+        coat.baseColorWeight.w=0;
+        coat.specularColorWeight.w=0;
+        coat.fuzzColorWeight.w=0;
+        GpuMaterial fuzz=full;
+        fuzz.baseColorWeight.w=0;
+        fuzz.specularColorWeight.w=0;
+        fuzz.coatColorWeight.w=0;
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        float values[4]={
+            evalBSDF(full,wo,n,n,t,b,n,t,b,false)[channel],
+            evalBSDF(base,wo,n,n,t,b,n,t,b,false)[channel],
+            evalBSDF(coat,wo,n,n,t,b,n,t,b,false)[channel],
+            evalBSDF(fuzz,wo,n,n,t,b,n,t,b,false)[channel]};
+        const float fuzzAtten=1-mx_zeltner_sheen_dir_albedo(wo.z,.8)*.4;
+        const OpenPbrCoatDarkening darkening=openpbrCoatDarkening(full,1.7,wo.z);
+        const float absorption=openpbrCoatColorAttenuation(full.coatColorWeight.xyz,1,1.7,wo.z,1)[channel];
+        const float directional=openpbrCoatDirectionalTransmittance(1.7,1,.1*.1,wo.z);
+        const float expected=values[1]*darkening.value[channel]*absorption*directional*fuzzAtten
+            +values[2]*fuzzAtten+values[3];
+        pc.outputs[mode]=float4(values[0],expected,fuzzAtten,darkening.value[channel]);
+        return;
+    }
+    if (mode==74u) {
+        GpuMaterial full={};
+        full.baseColorWeight=float4(.8,.8,.8,1);
+        full.specularColorWeight=float4(1,1,1,0);
+        full.specularRoughAnisoIor=float4(.3,0,1.5,0);
+        full.transmissionColorWeight=float4(1,1,1,0);
+        full.coatColorWeight=float4(1,1,1,1);
+        full.coatRoughAnisoIorDark=float4(.1,0,1.47,1);
+        full.fuzzColorWeight=float4(1,1,1,0);
+        full.textureIndices=full.textureIndices2=full.textureIndices3=full.textureIndices4=kNoTexture.xxxx;
+        full.opacityFlagsPad=float4(1,0,0,0);
+        GpuMaterial coatOnly=full;
+        coatOnly.baseColorWeight.w=0;
+        GpuMaterial uncoated=full;
+        uncoated.coatColorWeight.w=0;
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=normalize(float3(1,0,1));
+        float combined=evalBSDF(full,wo,n,n,t,b,n,t,b,false).x;
+        float coat=evalBSDF(coatOnly,wo,n,n,t,b,n,t,b,false).x;
+        float base=evalBSDF(uncoated,wo,n,n,t,b,n,t,b,false).x;
+        pc.outputs[mode]=float4((combined-coat)/base,combined,coat,base);
+        return;
+    }
     if (mode==73u) {
         GpuMaterial thin=makeThinProbe(0,.5,1,1.0.xxx);
         GpuMaterial solid=thin;

@@ -596,14 +596,64 @@ its transmission conditional by `1-R` so those distinct IORs do not change energ
 The Fresnel-series reflection correction applies only to the translucent fraction of a
 partially transmitting sheet and is added after any thin-film reflection mix.
 
-**Layer stacking** follows OpenPBR's directional-albedo coupling rather than a linear
-blend: each lower layer is attenuated by the directional albedo of the layer above it
-(`R_out = R_top + (1 − E_top)·R_base`). The coat darkens the substrate by
-`1 − coat·E_coat` and the dielectric diffuse/subsurface base sits under the specular
-layer (`1 − E_spec`); both are applied symmetrically in view/light so the stack stays
-reciprocal and energy-conserving. The eight lobe weights (diffuse, subsurface,
-specular, metal, transmission, coat, fuzz, diffuse transmission) are computed in
-`computeLobeWeights`.
+**Layer stacking** follows the official OpenPBR 1.1.2 albedo-scaling equation rather than
+a linear blend: `R_out = R_top + (1 − E_top(ωo))·R_base` (specification lines 187–194).
+The coat integral uses the `geometry_coat_normal` frame, as required by the official graph's
+`coat_bsdf` connection. Solid interior hits do not cross the exterior coat; thin-wall
+backfaces retain the term. This view-side convention is intentionally non-reciprocal.
+
+`E_coat` is evaluated with MaterialX's analytic GGX directional-albedo approximation, which
+the specification permits as an implementation of the directional integral. Because Harmonia's
+actual coat lobe includes multiple-scattering compensation, the same compensation is included
+in its directional reflectance. The coat uses exact dielectric Fresnel (`F90=1`), not the
+base-specular low-F0 `F90` fade. Nonzero anisotropic roughness uses the same averaged alpha as
+coat evaluation; the authored smooth limit uses exact dielectric Fresnel. MaterialX also offers
+table and Monte Carlo directional-albedo implementations; neither is required for semantic
+parity, and no Adobe table data is embedded. At the horizon, only a negative coat cosine
+suppresses the exterior passage; smooth `cos=0` evaluates exact Fresnel and therefore has zero
+base transmittance, while rough zero uses the analytic model rather than an added clamp.
+
+The analytic approximation is not claimed to match the compensated actual lobe exactly. The
+4096-sample focused furnace probe retains the existing 0.005 limit; the earlier 65536-sample
+run still left roughly a 1% residual. The helper also has no thin-film input, although the
+actual coat uses `evalReflectionMicrofacetThinFilm`. A separate diagnostic reports that film
+discrepancy without asserting exact conformance; spec lines 1452–1457 require nonabsorptive
+thin-film furnace invariance, so this remains a known approximation rather than hidden evidence.
+
+**Coat darkening** implements the specification's recommended general model (lines 975–1011):
+`Ks` is directional `F(ωo, eta_c)`; `Kr` uses the printed hemispherical-Fresnel approximation
+from lines 1681–1689; `K = lerp(Ks, Kr, rb)`; `rb` follows the `rd/rm` equations using the
+coat-aware unmodulated normal-incidence `Fs`; and `Delta=(1-K)/(1-Eb*K)` is modulated by
+`coat_weight*coat_darkening`. `Eb` is the component-slab estimate in
+`openpbrBaseAlbedoEstimate`, including neutral nonabsorbing transmission. The official
+reference graph's Kr-only darkening is a simplification of this recommendation. Adobe's
+average-Fresnel `Ks`, component-specularity-weighted roughness, adjusted roughness, and
+particular `Eb` are different production heuristics, not substitutes for these equations.
+The current component-color estimate deliberately remains a documented simplification: it omits
+an opaque glossy-diffuse `E_glossy + (1-E_glossy)*base_color` redistribution independently
+suggested by clean-room Cycles commit `1db8da84a861fa12b27fb9449eb7418ab82e2f60`.
+Correcting it requires independent colored-specular/SSS/metal known answers and is not part of
+this interior fix; neither case 13 nor Cycles' different already-modulated-IOR `rd` convention
+is used as a tuning input.
+
+**Coat absorption** uses the specification's view-dependent two-pass factor (lines 1014–1024).
+Since `Tcoat²=coat_color`, the implementation takes `Tcoat=sqrt(coat_color)` and applies the
+refracted input/output path exponents in the coat frame. The official graph's simple
+`coat_color` mix is a normal-incidence simplification. Sampling applies the incoming passage
+before selection and the outgoing passage to delta base events; continuous events obtain both
+through `evalBSDF`.
+
+For a **solid exiting** hit (spec lines 1421–1433), only dielectric transmission is dimmed and
+roughened by coat/fuzz. Base reflection uses raw base roughness and the uncoated internal Fresnel
+ratio; it receives no coat darkening, directional attenuation, or fuzz attenuation. The exterior
+coat contributes no eval/PDF/selection event. Interior transmission receives one absorption
+passage at `-dot(transmitted_direction, coat_normal)`, matching Adobe's inside-branch oracle,
+never an exterior incoming passage. The inside fuzz reflection receives one coat-absorption
+passage, following the spec's tint statement. Thin-walled materials stay on their existing path.
+
+The dielectric diffuse/subsurface base sits under the specular layer (`1 − E_spec`), applied
+symmetrically in view/light. The eight lobe weights (diffuse, subsurface, specular, metal,
+transmission, coat, fuzz, diffuse transmission) are computed in `computeLobeWeights`.
 
 **Thin-film iridescence** is the spec model — a faithful port of MaterialX
 `mx_fresnel_airy` (Belcour & Barla 2017): a full s/p-polarized Airy summation with the
@@ -677,8 +727,14 @@ walked. Its transmittance is the exact Beer–Lambert factor applied at the boun
 with no sampling and no variance. Scattering media use the chromatic hero-wavelength
 estimator.
 
-MaterialX (`mx_*` functions) is the reference implementation of OpenPBR: parameter
-names follow OpenPBR, and formulas are cross-checked against MaterialX.
+The acceptance hierarchy is explicit: the [OpenPBR 1.1.2 specification](https://github.com/AcademySoftwareFoundation/OpenPBR/blob/v1.1.2/index.html)
+and its [official `reference/open_pbr_surface.mtlx`](https://github.com/AcademySoftwareFoundation/OpenPBR/blob/v1.1.2/reference/open_pbr_surface.mtlx)
+are normative. [MaterialX](https://github.com/AcademySoftwareFoundation/MaterialX) is checked
+separately for graph interpretation and shader generation; its separately maintained
+`libraries/bxdf/open_pbr_surface.mtlx` copy is not conflated with the official graph. Adobe
+`openpbr-bsdf` identifies its parameter set as OpenPBR 1.1.1 and is used only for implementation
+comparisons and explicitly named differential diagnostics. Parameter names follow OpenPBR and
+`mx_*` names are retained where MaterialX supplies the relevant implementation technique.
 
 ## Shared shaders
 
@@ -1254,8 +1310,9 @@ color management, and tonemapping stages are based on:
 
 | Resource | Relevance |
 |----------|-----------|
-| [OpenPBR Surface Specification v1.1.2](https://academysoftwarefoundation.github.io/OpenPBR/) | Authoritative layer stack, parameter names, and closure algebra — the ground-truth `bsdf_shared.slang` targets |
-| [MaterialX `open_pbr_surface` / `mx_fresnel_airy`](https://github.com/AcademySoftwareFoundation/MaterialX) | Reference node graph and shader implementations; `mx_*` function/parameter naming is used verbatim (no aliasing) |
+| [OpenPBR Surface Specification v1.1.2](https://github.com/AcademySoftwareFoundation/OpenPBR/blob/v1.1.2/index.html) and [official reference graph](https://github.com/AcademySoftwareFoundation/OpenPBR/blob/v1.1.2/reference/open_pbr_surface.mtlx) | Normative layer stack, parameter names, and closure algebra — the acceptance contract for `bsdf_shared.slang` |
+| [MaterialX](https://github.com/AcademySoftwareFoundation/MaterialX) | Independent implementation techniques and shader-generation checks; its graph copy is not the official OpenPBR reference. `mx_*` names are used without aliasing |
+| [Adobe `openpbr-bsdf` @ `c91aad1d1ce1693e803f039d7c92c2965c4eb013`](https://github.com/adobe/openpbr-bsdf/tree/c91aad1d1ce1693e803f039d7c92c2965c4eb013) | Independent OpenPBR-1.1.1 production implementation used for implementation comparisons and explicitly named differential diagnostics, not normative acceptance |
 
 ### Surface BSDF closures
 

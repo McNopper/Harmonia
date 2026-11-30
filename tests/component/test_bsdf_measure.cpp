@@ -128,12 +128,14 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
 
     // Full coat, base IOR 1.5 / coat IOR 1.6. Reflection uses 16/15 (F0=1/961),
     // while transmission uses 1.5. Fractional transmission carries total*Twindow.
+    // The exact smooth-coat Fresnel limit gives base transmittance .9467459917 at
+    // normal incidence and .89476180802 at 60 degrees.
     ASSERT_GT(values[70].y, 0.0F);
-    EXPECT_NEAR(values[70].x, 2.5F * 0.96F / 1.04F, 1.0e-5F);
+    EXPECT_NEAR(values[70].x, 2.5F * 0.96F / 1.04F * 0.94674556213F, 1.0e-5F);
     // In the optimized full-glass split, the transmission conditional is
     // Twindow/(1-Rwindow)=12/13 divided by 480/481, with total=2.
     ASSERT_GT(values[71].y, 0.0F);
-    EXPECT_NEAR(values[71].x, 1.85F, 1.0e-5F);
+    EXPECT_NEAR(values[71].x, 1.85F * 0.94674556213F, 1.0e-5F);
 
     // Thin walls have identical absorption from either side, including under a coat.
     const float coatedCosT = std::sqrt(1.0F - 0.75F / (1.6F * 1.6F));
@@ -143,8 +145,8 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
     const float coatedF = 0.5F * (coatedRs + coatedRp);
     const float coatedWindowT = (1.0F - coatedF) / (1.0F + coatedF);
     const float expectedCoatedTint = 2.0F * std::pow(0.64F, coatedPath) * coatedWindowT;
-    EXPECT_NEAR(values[72].x, expectedCoatedTint, 1.0e-5F);
-    EXPECT_NEAR(values[72].y, expectedCoatedTint, 1.0e-5F);
+    EXPECT_NEAR(values[72].x, expectedCoatedTint * 0.89476180802F, 1.0e-5F);
+    EXPECT_NEAR(values[72].y, expectedCoatedTint * 0.89476180802F, 1.0e-5F);
 
     // At full thin-film weight the reference is (1-t)Ftf + t*Rwindow. The shader
     // recovers their shared microfacet scale from the solid no-film query and compares
@@ -250,6 +252,206 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutral
     EXPECT_NEAR(values[55].x, 0.54F, 1.0e-6F);
     EXPECT_NEAR(values[55].y, 0.65F, 1.0e-6F);
     EXPECT_NEAR(values[55].z, 0.525F, 1.0e-6F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuatesBaseByDirectionalAlbedo) {
+    const auto values = runShader("bsdf_measure_test.spv", 75U);
+    ASSERT_EQ(values.size(), 75U);
+    ASSERT_GT(values[74].w, 0.0F);
+    // The original no-attenuation result was .80101495. With specular_weight=0 the spec
+    // gives rb=1, hence K=Kr; printed EF(1.47) yields darkening=.7848216254. Independently
+    // evaluating MaterialX's analytic fit plus Harmonia's actual coat compensation gives
+    // transmittance=.9629133044 at alpha=.01, cos 45, so their product is .7557151847.
+    EXPECT_NEAR(values[74].x, 0.75571518F, 1.0e-5F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDirectionalTransmittanceMatchesAnalyticCompensatedAlbedo) {
+    const auto values = runShader("bsdf_measure_test.spv", 101U);
+    ASSERT_EQ(values.size(), 101U);
+    // OpenPBR 1.1.2 spec lines 187-194 define (1-Ecoat). Independently evaluate MaterialX's
+    // analytic F0*A+F90*B fit with F90=1, then multiply by the same Turquin compensation used
+    // by evalReflectionMicrofacetWithFresnel. These are not Adobe LUT expectations.
+    EXPECT_NEAR(values[78].x, 0.931163330864F, 2.0e-7F) << "IOR 1.7, alpha .04, cos 45";
+    EXPECT_NEAR(values[78].y, 0.963461070713F, 2.0e-7F) << "low-IOR rough coat";
+    EXPECT_NEAR(values[78].z, 0.901939679424F, 2.0e-7F)
+        << "the exact-Fresnel coat does not inherit the base-specular F90 fade";
+    EXPECT_NEAR(values[78].w, 0.965581665432F, 2.0e-7F) << "partial coat weights reflected energy";
+
+    // The authored smooth limit uses exact dielectric Fresnel.
+    constexpr float eta = 1.5F;
+    constexpr float cosI = 0.5F;
+    const float cosT = std::sqrt(1.0F - (1.0F - cosI * cosI) / (eta * eta));
+    const float rs = std::pow((cosI - eta * cosT) / (cosI + eta * cosT), 2.0F);
+    const float rp = std::pow((cosT - eta * cosI) / (cosT + eta * cosI), 2.0F);
+    EXPECT_NEAR(values[83].x, 1.0F - 0.5F * (rs + rp), 2.0e-7F);
+    EXPECT_NEAR(values[83].y, 0.0F, 2.0e-7F) << "at smooth cos=0, F=1 so base transmittance is zero";
+    EXPECT_NEAR(values[83].z, 1.0F, 2.0e-7F) << "a negative coat cosine has no exterior passage";
+    EXPECT_NEAR(values[83].w, 1.0F, 2.0e-7F) << "zero coat presence is an exact no-op";
+    // The rough horizon follows the existing analytic fit/compensation, with no new clamp.
+    EXPECT_NEAR(values[99].x, 0.383291046430F, 2.0e-7F);
+    EXPECT_NEAR(values[99].y, 1.0F, 2.0e-7F);
+    EXPECT_NEAR(values[99].z, 0.0F, 2.0e-7F);
+    EXPECT_NEAR(values[99].w, 1.0F, 2.0e-7F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningMatchesSpecRecommendedModel) {
+    const auto values = runShader("bsdf_measure_test.spv", 89U);
+    ASSERT_EQ(values.size(), 89U);
+    // Official OpenPBR 1.1.2 spec lines 975-1009 and 1681-1689. These expectations are
+    // independently computed from the printed equations, not from Adobe's darkening details.
+    EXPECT_NEAR(values[84].x, 0.093100734873F, 2.0e-7F) << "printed EF(1.5)";
+    EXPECT_NEAR(values[84].y, 0.596933659944F, 2.0e-7F) << "rough Lambert Kr";
+    EXPECT_NEAR(values[84].z, 0.574550651739F, 2.0e-7F) << "rough Lambert Delta at Eb=.5";
+    EXPECT_NEAR(values[84].w, 1.0F, 2.0e-7F) << "specular_weight=0 gives rd=rb=1";
+    EXPECT_NEAR(values[85].x, 0.0F, 2.0e-7F) << "stipulated smooth-kernel rb=0";
+    EXPECT_NEAR(values[85].y, 0.04F, 2.0e-7F) << "smooth Ks=F0";
+    EXPECT_NEAR(values[85].z, 0.04F, 2.0e-7F) << "K=Ks at rb=0";
+    EXPECT_NEAR(values[85].w, 0.96F, 2.0e-7F) << "smooth Delta at Eb=0";
+
+    // Case-13 material parameters are reused only to activate the spec equations. Fs comes
+    // from the official coat-aware, unmodulated relative IOR 1.7/1.1, not Adobe's adjusted IOR.
+    EXPECT_NEAR(values[86].x, 0.045918367347F, 2.0e-7F) << "unmodulated normal-incidence Fs";
+    EXPECT_NEAR(values[86].y, 0.022959183673F, 2.0e-7F) << "specular_weight*Fs";
+    EXPECT_NEAR(values[86].z, 0.983928571429F, 2.0e-7F) << "rd";
+    EXPECT_NEAR(values[86].w, 0.983928571429F, 2.0e-7F) << "rb=rd at metalness=0";
+    EXPECT_NEAR(values[87].x, 0.121660178309F, 2.0e-7F) << "printed EF(1.7), distinct from Adobe";
+    EXPECT_NEAR(values[87].y, 0.696076186266F, 2.0e-7F) << "Kr from printed EF";
+    EXPECT_NEAR(values[87].z, 0.067215363512F, 2.0e-7F) << "normal directional Ks=F0";
+    EXPECT_NEAR(values[87].w, 0.685969494472F, 2.0e-7F) << "normal K=lerp(Ks,Kr,rb)";
+    EXPECT_NEAR(values[88].x, 0.078917658690F, 2.0e-7F) << "45-degree directional Ks";
+    EXPECT_NEAR(values[88].y, 0.686157567073F, 2.0e-7F) << "45-degree K";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAbsorptionUsesSpecTwoPassTransport) {
+    const auto values = runShader("bsdf_measure_test.spv", 96U);
+    ASSERT_EQ(values.size(), 96U);
+    // OpenPBR 1.1.2 spec lines 1014-1024: coat_color=.25 means Tcoat=.5.
+    // At eta=1.5 and equal 45-degree directions, mu_t=.881917103688 and
+    // Tcoat^(2/mu_t)=.5^(2/mu_t)=.207648184316. At normal incidence two passages give .25.
+    EXPECT_NEAR(values[89].x, 0.207648184316F, 2.0e-7F);
+    EXPECT_NEAR(values[89].y, 0.25F, 2.0e-7F);
+    EXPECT_NEAR(values[89].z, 0.5F, 2.0e-7F) << "one normal passage is Tcoat, not coat_color";
+    EXPECT_NEAR(values[89].w, 1.0F, 2.0e-7F) << "zero coat weight is an exact no-op";
+
+    // Actual eval activation uses coat IOR 1.7 (distinct from the IOR-1.5 known answer
+    // above): two-pass absorption=.217746710152 and analytic-plus-compensation
+    // transmittance=.931163330864, giving .202757751910.
+    EXPECT_NEAR(values[95].w, 0.202757751910F, 2.0e-7F) << "direct activation factor";
+    ASSERT_GT(values[95].z, 0.0F);
+    EXPECT_NEAR(values[90].x, 0.202757751910F, 2.0e-5F)
+        << "raw combined=" << values[95].x << ", coat=" << values[95].y << ", base=" << values[95].z;
+    EXPECT_NEAR((values[95].x - values[95].y) / values[95].z, values[90].x, 1.0e-6F);
+    EXPECT_NEAR(values[90].y, 1.0F, 2.0e-5F) << "authored nonzero absorption with zero coat weight stays disabled";
+    // Actual delta-sample activation: full smooth glass reflection has deltaScale=2. Both
+    // normal passages are required; omitting the outgoing passage would double this ratio.
+    ASSERT_GT(values[91].y, 0.0F);
+    ASSERT_GT(values[91].z, 0.0F);
+    EXPECT_NEAR(values[91].x, 0.233196159122F, 2.0e-5F);
+    EXPECT_NEAR(values[91].z, 1.0F, 2.0e-5F) << "uncoated full-glass delta reflection control";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_SolidInteriorCoatOwnsOnlyTransmission) {
+    const auto values = runShader("bsdf_measure_test.spv", 102U);
+    ASSERT_EQ(values.size(), 102U);
+    // OpenPBR 1.1.2 lines 1421-1433: on a solid exit, base reflection uses internal Fresnel
+    // but no exterior-coat/fuzz attenuation; only transmission is dimmed/roughened. The fuzz
+    // reflection itself receives one coat-absorption passage. Nonwhite coat and darkening are active.
+    EXPECT_NEAR(values[96].x, values[96].y, 2.0e-5F) << "solid-backface reflection plus tinted inside fuzz";
+    EXPECT_NEAR(values[96].z, values[96].w, 1.0e-6F) << "no coat PDF and raw base reflection roughness";
+    // Identical RNG streams must never select a coat event on a solid interior hit. Directions,
+    // PDFs, event counts, and reflection weights match the uncoated control; transmission tint differs.
+    EXPECT_EQ(values[97].x, 0.0F) << "direction mismatches";
+    EXPECT_EQ(values[97].y, 0.0F) << "PDF mismatches";
+    EXPECT_EQ(values[97].z, 0.0F) << "reflection-weight mismatches";
+    EXPECT_EQ(values[97].w, 0.0F) << "valid-event count difference";
+    ASSERT_GT(values[98].y, 0.0F);
+    ASSERT_GT(values[98].z, 0.0F);
+    // Ebase=1 for this nonabsorbing full-transmission fixture, so darkening is exactly one.
+    // At 30 degrees inside IOR 1.5, the exterior cos is sqrt(.4375)=.6614378. Snell's law
+    // gives the coat-internal cos sqrt(.75)=.8660254; the sole raw outgoing passage is
+    // Tcoat^(1/mu_t)=.5^(1/.8660254)=.449159409224, not the exterior-cosine shortcut.
+    EXPECT_NEAR(values[98].x, 0.449159409224F, 2.0e-5F)
+        << "measured transmitted |dot(direction,coatNormal)|=" << values[98].w;
+    ASSERT_GT(values[101].y, 0.0F);
+    ASSERT_GT(values[101].z, 0.0F);
+    EXPECT_NEAR(values[101].w, 0.661437827766F, 2.0e-7F);
+    EXPECT_NEAR(values[101].x, 0.449159409224F, 2.0e-5F)
+        << "rough eval uses the same raw transmitted passage as delta sampling";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatThinFilmDirectionalApproximationDiagnostic) {
+    const auto values = runShader("bsdf_measure_test.spv", 101U);
+    ASSERT_EQ(values.size(), 101U);
+    // The analytic directional helper has no thin-film input, while the actual coat lobe does.
+    // Report the local approximation residual without claiming the spec's furnace invariant.
+    EXPECT_TRUE(std::isfinite(values[100].x) && std::isfinite(values[100].y) && std::isfinite(values[100].z));
+    RecordProperty("coat_plus_substrate", values[100].x);
+    RecordProperty("residual_from_one", values[100].x - 1.0F);
+    RecordProperty("measured_coat_energy", values[100].y);
+    RecordProperty("analytic_coat_reflectance", 1.0F - values[100].z);
+    std::cout << "thin-film directional approximation: total=" << values[100].x
+              << ", measured coat=" << values[100].y
+              << ", analytic coat=" << 1.0F - values[100].z << '\n';
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayeringWhiteFurnaceUsesActualCompensatedLobe) {
+    const auto values = runShader("bsdf_measure_test.spv", 95U);
+    ASSERT_EQ(values.size(), 95U);
+    // OpenPBR 1.1.2 spec lines 187-196: with Esub=1, Elayer=Ecoat+(1-Ecoat)=1.
+    // Ebase=1 also makes spec darkening exactly one. Cosine-weighted integration therefore
+    // checks the analytic reflectance against Harmonia's actual compensated coat lobe.
+    // The focused loop uses 4096 outer samples; the earlier 65536-sample run still left about
+    // a 1% residual. Both budgets remain visible as approximation evidence, not exactness proof.
+    for (uint32_t mode : {92U, 93U, 94U}) {
+        SCOPED_TRACE(mode);
+        EXPECT_NEAR(values[mode].x, 1.0F, 5.0e-3F) << "coat + unit-energy substrate";
+        EXPECT_NEAR(values[mode].y, 1.0F - values[mode].z, 5.0e-3F)
+            << "measured compensated coat energy must match the analytic reflectance";
+    }
+    EXPECT_NEAR(values[92].w, 1.0F, 2.0e-5F) << "feature-off unit-energy substrate control";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationUsesCoatFrameAndConsistentAnisotropicAlpha) {
+    const auto values = runShader("bsdf_measure_test.spv", 84U);
+    ASSERT_EQ(values.size(), 84U);
+    // Darkening is disabled so the transport ratio isolates 1-Ecoat. The isotropic and
+    // anisotropic expectations independently include Harmonia's actual compensation and
+    // averaged anisotropic alpha, rather than adopting Adobe's isotropic-table convention.
+    EXPECT_NEAR(values[79].x, 0.931163330864F, 2.0e-5F);
+    EXPECT_NEAR(values[79].y, 0.931384401434F, 2.0e-5F);
+    EXPECT_NEAR(values[79].z, values[79].x, 2.0e-7F);
+    EXPECT_NEAR(values[79].w, values[79].y, 2.0e-7F);
+    // The official graph gives coat_bsdf its own normal: aligned coat => cosine 1, base => cos 45.
+    EXPECT_NEAR(values[80].x, 0.931163330864F, 2.0e-5F);
+    EXPECT_NEAR(values[80].y, 0.930639658082F, 2.0e-5F);
+    EXPECT_NEAR(values[80].z, 1.0F, 2.0e-5F) << "solid interior hits do not cross the exterior coat";
+    EXPECT_NEAR(values[80].w, values[80].x, 2.0e-5F) << "thin-wall backfaces retain coat attenuation";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationSamplingMatchesSidednessAndCoatFrame) {
+    const auto values = runShader("bsdf_measure_test.spv", 84U);
+    ASSERT_EQ(values.size(), 84U);
+    ASSERT_GT(values[81].y, 0.0F);
+    ASSERT_GT(values[81].z, 0.0F);
+    EXPECT_NEAR(values[81].x, 1.0F, 2.0e-5F) << "sampled solid-interior transmission has no exterior-coat attenuation";
+    ASSERT_GT(values[82].y, 0.0F);
+    ASSERT_GT(values[82].z, 0.0F);
+    EXPECT_NEAR(values[82].x, 0.930639658082F, 2.0e-5F)
+        << "sampled thin-wall transmission uses the view-aligned coat normal, not the 45-degree base normal";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayerAssemblyMatchesOwnedFactors) {
+    const auto values = runShader("bsdf_measure_test.spv", 78U);
+    ASSERT_EQ(values.size(), 78U);
+    for (uint32_t channel = 0; channel < 3U; ++channel) {
+        const auto& v = values[75U + channel];
+        SCOPED_TRACE(channel);
+        EXPECT_TRUE(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w));
+        EXPECT_NEAR(v.x, v.y, 2.0e-5F)
+            << "full = attenuated substrate + attenuated coat + fuzz";
+        EXPECT_GT(v.z, 0.0F);
+        EXPECT_GT(v.w, 0.0F);
+    }
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_PhotonFreeFlightWeightSeparatesScatteringAlbedo) {
