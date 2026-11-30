@@ -157,8 +157,21 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         // base_weight lives only in metalWeight; using one internally metalness-blended eval
         // multiplied by (specularWeight + metalWeight) would leak base_weight into the dielectric.
         if (specularWeight > 0.0) {
-            result += reflectionLayerScale * specularWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 0.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z,
-                thinWalledMat ? saturate(mat.transmissionColorWeight.w) : 0.0);
+            // OpenPBR specular_color tints the initial reflection from above, not
+            // reflection from the translucent/SSS interior on a solid exit. Evaluate
+            // the physical Fresnel/thin-film response once, then tint only the opaque
+            // allocation outside it. This preserves the same Airy response in every
+            // fraction and matches Adobe's reflectance_dielectric allocation model.
+            if (solidExiting && any(specColor < 1.0.xxx)) {
+                const float internalTransFraction = saturate((transmissionWeight + subsurfaceWeight) / specularWeight);
+                const float3 physicalReflection = evalReflectionMicrofacetThinFilm(eta, 1.0.xxx, baseColor, 1.0.xxx, 0.0,
+                    woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z, 0.0);
+                result += reflectionLayerScale * specularWeight *
+                          (internalTransFraction + (1.0 - internalTransFraction) * specColor) * physicalReflection;
+            } else {
+                result += reflectionLayerScale * specularWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 0.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z,
+                    thinWalledMat ? saturate(mat.transmissionColorWeight.w) : 0.0);
+            }
         }
         if (metalWeight > 0.0) {
             result += reflectionLayerScale * metalWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 1.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z);
@@ -700,8 +713,19 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             float3 mD = float3(0.0, 0.0, woL.z > 0.0 ? 1.0 : -1.0);
             float3 wiRefract = refract(-woL, mD, etaRatioD);
             if (all(abs(wiRefract) < 1.0e-6.xxx)) {
-                // Total internal reflection -> specular reflect (still a delta event).
-                // C5: a TIR ray never crosses the interface, so no transmission tint applies.
+                if (!glassMode) {
+                    // Fractional materials already have a separate continuous dielectric
+                    // reflection lobe. Reject failed transmission exactly as the rough branch
+                    // does: returning reflection here would double-own TIR and mislabel a
+                    // direction with continuous reflection density as a discrete event.
+                    sample.weight = 0.0.xxx;
+                    sample.pdf = 0.0;
+                    sample.isDelta = false;
+                    return sample;
+                }
+                // Full glass already selected reflection through its Fresnel split, whose
+                // probability is one under TIR. Retain a delta fallback for numerical limits.
+                // A TIR ray never crosses the interface, so no transmission tint applies.
                 wiRefract = reflect(-woL, mD);
                 sample.direction = normalize(toWorld(wiRefract, Ts, Bs, Ns));
                 sample.weight = applyCoatDeltaAbsorption(

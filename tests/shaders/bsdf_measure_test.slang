@@ -35,6 +35,12 @@ GpuMaterial makeCoatRatioProbe(float roughness, float anisotropy, float coatIor)
     return probe;
 }
 
+GpuMaterial makeSmoothTirProbe(float transmission) {
+    GpuMaterial probe=makeThinProbe(0,transmission,1,1.0.xxx);
+    probe.opacityFlagsPad.w=0;
+    return probe;
+}
+
 GpuMaterial makeSolidInteriorProbe() {
     GpuMaterial probe=makeThinProbe(.2,.5,1,1.0.xxx);
     probe.opacityFlagsPad.w=0;
@@ -145,7 +151,118 @@ float deltaReflectionMean(GpuMaterial probe, float3 wo,
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=102u) return;
+    if (mode>=109u) return;
+    if (mode==102u) {
+        // Fractional smooth material at 60 degrees from IOR 1.5 to air: every
+        // transmission-branch result is TIR and must not become a delta reflection.
+        GpuMaterial probe=makeSmoothTirProbe(.75);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=float3(sqrt(.75),0,.5);
+        uint deltaCount=0u,rejectedTransmissionCount=0u,validCount=0u,nonFiniteCount=0u;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(938u,attempt);
+            BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,true,rng);
+            if(sampled.isDelta && sampled.direction.z>0 && sampled.weight.x>0) ++deltaCount;
+            // A rejected smooth transmission consumes only its lobe-selection draw.
+            // This distinguishes the branch from a mutant that simply skips transmission.
+            if(rng.dim==1u && sampled.pdf==0 && maxComp(sampled.weight)==0 && !sampled.isDelta)
+                ++rejectedTransmissionCount;
+            if(sampled.pdf>0 && maxComp(sampled.weight)>0) ++validCount;
+            if(!all(isfinite(sampled.weight)) || !isfinite(sampled.pdf)) ++nonFiniteCount;
+        }
+        pc.outputs[mode]=float4(deltaCount,rejectedTransmissionCount,validCount,nonFiniteCount);
+        return;
+    }
+    if (mode==103u) {
+        // The separate continuous dielectric reflection owns the TIR direction and
+        // therefore has nonzero value and density there even when transmission fails.
+        GpuMaterial probe=makeSmoothTirProbe(.75);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=float3(sqrt(.75),0,.5);
+        float3 wi=reflect(-wo,n);
+        float value=evalBSDF(probe,wo,wi,n,t,b,n,t,b,true).x;
+        float pdf=pdfBSDF(probe,wo,wi,n,t,b,n,t,b,true);
+        pc.outputs[mode]=float4(value,pdf,wi.z,1);
+        return;
+    }
+    if (mode==106u) {
+        // Same black-tint counterexample with an active physical thin film. The
+        // opaque zero-tint fraction must not evaluate a different Airy film.
+        GpuMaterial probe=makeSmoothTirProbe(.75);
+        probe.specularColorWeight.xyz=0.0.xxx;
+        probe.thinFilmParams=float4(500,1.5,1,0);
+        GpuMaterial white=makeSmoothTirProbe(.75);
+        white.thinFilmParams=probe.thinFilmParams;
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=float3(sqrt(.75),0,.5);
+        float3 wi=reflect(-wo,n);
+        float actual=evalBSDF(probe,wo,wi,n,t,b,n,t,b,true).x;
+        float expectedWhite=evalBSDF(white,wo,wi,n,t,b,n,t,b,true).x;
+        float pdf=pdfBSDF(probe,wo,wi,n,t,b,n,t,b,true);
+        pc.outputs[mode]=float4(actual,expectedWhite,pdf,1);
+        return;
+    }
+    if (mode==107u || mode==108u) {
+        // Partial nonwhite tint with a physical thin film: record actual and white
+        // RGB separately so the host checks q+(1-q)*specColor independently.
+        GpuMaterial probe=makeSmoothTirProbe(.75);
+        probe.specularColorWeight.xyz=float3(.2,.4,.6);
+        probe.thinFilmParams=float4(500,1.5,1,0);
+        GpuMaterial white=makeSmoothTirProbe(.75);
+        white.thinFilmParams=probe.thinFilmParams;
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=float3(sqrt(.75),0,.5);
+        float3 wi=reflect(-wo,n);
+        GpuMaterial subject=mode==107u ? probe : white;
+        float3 value=evalBSDF(subject,wo,wi,n,t,b,n,t,b,true);
+        float pdf=pdfBSDF(subject,wo,wi,n,t,b,n,t,b,true);
+        pc.outputs[mode]=float4(value,pdf);
+        return;
+    }
+    if (mode==105u) {
+        // OpenPBR specular_color tints only initial reflection from above. On a
+        // solid exit the translucent fraction remains untinted, even at zero
+        // specular_color; the opaque fraction retains the authored tint.
+        GpuMaterial probe=makeSmoothTirProbe(.75);
+        probe.specularColorWeight.xyz=0.0.xxx;
+        GpuMaterial white=makeSmoothTirProbe(.75);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=float3(sqrt(.75),0,.5);
+        float3 wi=reflect(-wo,n);
+        float actual=evalBSDF(probe,wo,wi,n,t,b,n,t,b,true).x;
+        float expectedWhite=evalBSDF(white,wo,wi,n,t,b,n,t,b,true).x;
+        float pdf=pdfBSDF(probe,wo,wi,n,t,b,n,t,b,true);
+        uint validCount=0u;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(938u,attempt);
+            BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,true,rng);
+            if(!sampled.isDelta && maxComp(sampled.weight)>0) ++validCount;
+        }
+        pc.outputs[mode]=float4(actual,expectedWhite,pdf,validCount);
+        return;
+    }
+    if (mode==104u) {
+        // Full glass keeps its Fresnel-split TIR reflection. It has no separate
+        // fractional specular/transmission ownership overlap and must not change.
+        GpuMaterial probe=makeSmoothTirProbe(1);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=float3(sqrt(.75),0,.5);
+        uint deltaCount=0u,reflectionCount=0u,nonFiniteCount=0u;
+        float reflectionWeightSum=0;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(938u,attempt);
+            BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,true,rng);
+            if(sampled.isDelta) ++deltaCount;
+            if(sampled.direction.z>0 && sampled.weight.x>0) {
+                ++reflectionCount;
+                reflectionWeightSum+=sampled.weight.x;
+            }
+            if(!all(isfinite(sampled.weight)) || !isfinite(sampled.pdf)) ++nonFiniteCount;
+        }
+        pc.outputs[mode]=float4(deltaCount,reflectionCount,
+            reflectionCount!=0u ? reflectionWeightSum/reflectionCount : 0,nonFiniteCount);
+        return;
+    }
     if (mode==101u) {
         GpuMaterial coated=makeSolidInteriorProbe();
         coated.specularRoughAnisoIor.z=1.5;

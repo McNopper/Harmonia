@@ -177,6 +177,43 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_BulkSubsurfaceColorMapsToSingleScatter
     EXPECT_NEAR(values[47].z, 0.86824083F, 2.0e-6F);
 }
 
+TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalSmoothTirRejectsTransmissionBranch) {
+    const auto values = runShader("bsdf_measure_test.spv", 109U);
+    ASSERT_EQ(values.size(), 109U);
+    ASSERT_GT(values[102].z, 0.0F) << "the fractional exiting sampler was not exercised";
+    EXPECT_EQ(values[102].w, 0.0F) << "fractional TIR produced non-finite output";
+    EXPECT_EQ(values[102].x, 0.0F)
+        << "failed fractional transmission must not reflect as a delta event owned by the continuous reflection lobe";
+    EXPECT_EQ(values[102].y, 110.0F)
+        << "the exact known transmission selections must return null with isDelta=false; skipping the lobe is detected";
+    ASSERT_GT(values[103].x, 0.0F) << "continuous dielectric reflection has zero value at the TIR direction";
+    ASSERT_GT(values[103].y, 0.0F) << "continuous dielectric reflection has zero PDF at the TIR direction";
+    EXPECT_GT(values[103].z, 0.0F) << "TIR remains in the incident hemisphere";
+    EXPECT_EQ(values[104].x, 256.0F);
+    EXPECT_EQ(values[104].y, 256.0F) << "full-glass Fresnel-split TIR reflection changed";
+    EXPECT_NEAR(values[104].z, 1.0F, 1.0e-6F);
+    EXPECT_EQ(values[104].w, 0.0F);
+    ASSERT_GT(values[105].y, 0.0F) << "white TIR reference was not evaluated";
+    EXPECT_NEAR(values[105].x, 0.75F * values[105].y, std::abs(values[105].y) * 1.0e-6F)
+        << "the untinted translucent fraction must survive specular_color=0";
+    EXPECT_GT(values[105].z, 0.0F) << "nonwhite continuous reflection lost its TIR density";
+    EXPECT_GT(values[105].w, 0.0F) << "continuous nonwhite TIR sampling produced no positive-energy result";
+    ASSERT_GT(values[106].y, 0.0F) << "thin-film white TIR reference was not evaluated";
+    EXPECT_NEAR(values[106].x, 0.75F * values[106].y, std::abs(values[106].y) * 1.0e-6F)
+        << "zero opaque tint must not evaluate a second physical Airy film";
+    EXPECT_GT(values[106].z, 0.0F);
+    const std::array<float, 3> tint{0.2F, 0.4F, 0.6F};
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        const float white = values[108][static_cast<int>(channel)];
+        ASSERT_GT(white, 0.0F);
+        const float actual = values[107][static_cast<int>(channel)];
+        EXPECT_NEAR(actual, (0.75F + 0.25F * tint[channel]) * white, std::abs(white) * 1.0e-6F)
+            << "partial tint with thin film, channel " << channel;
+    }
+    EXPECT_GT(values[107].w, 0.0F);
+    EXPECT_GT(values[108].w, 0.0F);
+}
+
 TEST_F(ShaderDispatchFixture, BsdfMeasure_RoughTransmissionTirIsNotADeltaEvent) {
     const auto values = runShader("bsdf_measure_test.spv", 43U);
     ASSERT_EQ(values.size(), 43U);

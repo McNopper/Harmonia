@@ -57,6 +57,13 @@ The plans of the sibling repositories are `slang-math/PLAN.md`, `Aether/PLAN.md`
   and front Scotch-tape materials; reproduce the specification page's four images (title,
   MeetMAT, top-down, and scissors/mug) with native Hyperion/Theia comparisons. Continue to use
   OpenPBR 1.1.2, MaterialX, and Adobe Eclair as references; no per-object appearance workarounds.
+- **Current consolidation checkpoint:** fractional smooth TIR rejects failed transmission while
+  full glass keeps its Fresnel split. Solid-exit reflection evaluates the physical Fresnel/Airy
+  response once with untinted optical parameters, then applies `specular_color` only to the opaque
+  allocation. Exact branch, black/partial-tint and thin-film tests pass; fresh manifest parity is
+  15/15 with unchanged limits. The four native comparisons and both 30-scene galleries are clean.
+  The analytic coat-furnace and Adobe case-13 diagnostics remain explicit, and official-scene
+  alignment is still open rather than claimed complete.
 - **Implementation work:** two animation-scaling investigations from the dense-scene stress
   test are approved (section 5.1). Other work arrives as defects, as parity failures or from the
   external waits below.
@@ -190,10 +197,10 @@ view; SSIM decreases at the current noise level and is retained rather than hidd
 
 | View | Native size | SSIM | MAE (1/255) |
 |------|-------------|------|-------------|
-| Title | 1820×1024 | 0.534049 | 22.638 |
-| MeetMAT | 2880×1620 | 0.417082 | 25.043 |
-| Top-down | 2880×1620 | 0.510880 | 29.712 |
-| Scissors/mug | 2880×1620 | 0.604259 | 24.396 |
+| Title | 1820×1024 | 0.533562 | 22.713 |
+| MeetMAT | 2880×1620 | 0.428180 | 23.733 |
+| Top-down | 2880×1620 | 0.500002 | 29.474 |
+| Scissors/mug | 2880×1620 | 0.598235 | 24.562 |
 
 Theia/Hyperion parity is **not accepted** for this external scene at 320×240 and 256
 samples/frames. Title passes mean/Rel-MSE/histogram but has SSIM 0.568611. MeetMAT fails
@@ -225,7 +232,7 @@ by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosen
    emitted-count normalization, and PBRT's infinite-area `SampleLe` position/direction densities.
    Generic source tests also cover area-emitting triangles/spheres, point/spot/rolled-rect/
    directional lights, explicit CDF probabilities, and the shared textured OpenPBR EDF. Hyperion's
-   `experimental/volume-photon` branch performs real mixed-source tracing, multi-scatter deposition,
+   opt-in slice on Hyperion main performs real mixed-source tracing, multi-scatter deposition,
    selectable unique-camera-collision gathering, and bounded resumable medium chunks. PBRT's
    DielectricBxDF also corrected the initial importance-transport assumption: only radiance carries
    `1/etap²`; the adjoint has no eta factor. The new adjoint test failed on the old values
@@ -698,7 +705,9 @@ produces no validation message.
   clang-tidy, cppcheck), the parity comparison over the manifest
   (`tools/render_and_validate.py` with `tools/validation_manifest.toml`),
   `tools/check_vulkan_validation.py` over both renderers' complete galleries, and
-  regenerated screenshots.
+  regenerated screenshots. Before the release push, reproduce the CI build and lint legs
+  locally on Windows and Linux (WSL is the local Linux path); a Windows-only result does not
+  prove the Linux CI leg. Fix any failure locally instead of using CI as the first build check.
 
 **Screenshot gallery** (the PNGs in each renderer's README): 1280 × 720, Hyperion with
 64 samples per pixel (fireflies accepted; 256 is too slow for the full set), Theia with
