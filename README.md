@@ -1016,7 +1016,7 @@ checked by comparing captures of both renderers.
 ### Budget and limits
 
 The comparison runs at 320 × 240 pixels with 256 samples per pixel (Hyperion)
-against 256 accumulated frames (Theia), over the 14 manifest scenes. All four limits
+against 256 accumulated frames (Theia), over the 15 manifest scenes. All four limits
 must hold for every scene (a strict AND):
 
 | Metric | Catches | Computed on | Limit |

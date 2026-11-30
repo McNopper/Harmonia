@@ -368,7 +368,7 @@ TEST(GroupMaterialLoader, ResolvesPerSubmeshByUsemtlLabelThenGroupName) {
                "\n"
                "[[node]]\n"
                "id = \"by_group\"\n"
-                "matte = true\n"
+               "matte = true\n"
                "mesh = \"part\"\n"
                "material = \"Fallback\"\n"
                "materials = { Part = \"Blue\" }\n"

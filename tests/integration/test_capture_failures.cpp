@@ -26,7 +26,9 @@ class EmptyScene final : public harmonia::scene::ISceneBuilder {
                                 std::string_view) override {
         return 0;
     }
-    std::uint32_t addInstance(std::uint32_t, const harmonia::scene::Transform&, std::uint32_t, bool) override { return 0; }
+    std::uint32_t addInstance(std::uint32_t, const harmonia::scene::Transform&, std::uint32_t, bool) override {
+        return 0;
+    }
     const aether::OpacityMicromapData& addOpacityMicromap(aether::OpacityMicromapData&&) override { return m_omm; }
 
   private:

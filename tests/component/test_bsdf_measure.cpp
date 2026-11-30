@@ -423,8 +423,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatThinFilmDoesNotModifySeparateCoat)
     // not coat_bsdf. The coat-only control contains no base closures and is bit-identical
     // with film on/off, while the full response still proves that the base film is active.
     EXPECT_EQ(values[100].y, values[100].w) << "the coat itself must not depend on coat film";
-    EXPECT_GT(std::abs(values[100].x - values[100].z), 1.0e-5F)
-        << "the same film must still activate on the base";
+    EXPECT_GT(std::abs(values[100].x - values[100].z), 1.0e-5F) << "the same film must still activate on the base";
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayeringWhiteFurnaceUsesActualCompensatedLobe) {
@@ -480,8 +479,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayerAssemblyMatchesOwnedFactors) 
         const auto& v = values[75U + channel];
         SCOPED_TRACE(channel);
         EXPECT_TRUE(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w));
-        EXPECT_NEAR(v.x, v.y, 2.0e-5F)
-            << "full = attenuated substrate + attenuated coat + fuzz";
+        EXPECT_NEAR(v.x, v.y, 2.0e-5F) << "full = attenuated substrate + attenuated coat + fuzz";
         EXPECT_GT(v.z, 0.0F);
         EXPECT_GT(v.w, 0.0F);
     }

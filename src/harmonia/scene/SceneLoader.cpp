@@ -607,10 +607,10 @@ std::expected<void, VkResult> placeInstances(SceneLoadContext& c, const aether::
         for (const LoadedSubmesh& sub : it->second) {
             const std::string matName = resolveSubmeshMaterial(inst, sub);
             if (inst.matte && materialIsAlphaTested(c.lib, matName)) {
-                core::Logger::error(
-                    "SceneLoader: matte instance '{}' with material '{}' has partial opacity; only opaque holdouts are supported",
-                    inst.meshName,
-                    matName);
+                core::Logger::error("SceneLoader: matte instance '{}' with material '{}' has partial opacity; only "
+                                    "opaque holdouts are supported",
+                                    inst.meshName,
+                                    matName);
                 return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
             }
 

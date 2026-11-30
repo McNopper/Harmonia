@@ -69,10 +69,7 @@ class ISceneBuilder {
     /// Place an instance of mesh @p meshIndex with @p transform and @p materialIdx.
     /// Returns the instance index, or uint32_max on failure.
     [[nodiscard]] virtual std::uint32_t
-    addInstance(std::uint32_t meshIndex,
-                const Transform& transform,
-                std::uint32_t materialIdx,
-                bool matte = false) = 0;
+    addInstance(std::uint32_t meshIndex, const Transform& transform, std::uint32_t materialIdx, bool matte = false) = 0;
 
     /// Appends @p light and returns its index, or uint32_max when the builder
     /// has no light storage (the default: a builder that never declares lights

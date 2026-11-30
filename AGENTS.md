@@ -143,7 +143,7 @@ Reference: Hyperion EXR. Candidate: Theia EXR. Both scene-referred linear, same
 resolution, same working color space, captured with `--output`. Budget: 320 × 240,
 Hyperion 256 samples per pixel, Theia 256 frames. Limits (all must hold): `mean_diff`
 ≤ 120 (1/255 units), Rel-MSE ≤ 250, SSIM ≥ 0.6, luminance-histogram correlation ≥ 0.8
-over the 14 manifest scenes. Render the Hyperion reference with enough samples
+over the 15 manifest scenes. Render the Hyperion reference with enough samples
 (`--spp 256`): a noisy reference measures noise, not a difference.
 
 ```text
