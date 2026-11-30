@@ -151,7 +151,25 @@ float deltaReflectionMean(GpuMaterial probe, float3 wo,
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=109u) return;
+    if (mode>=113u) return;
+    if (mode>=109u) {
+        GpuMaterial probe=makeAdobeCase13();
+        if(mode==110u) {
+            // A white base channel stays white; a black base channel exposes the colored glossy term.
+            probe.baseColorWeight=float4(1,0,0,1);
+            probe.specularColorWeight=float4(1,.5,0,1);
+            probe.specularRoughAnisoIor=float4(.3,0,1.5,0);
+            probe.coatColorWeight.w=0;
+        } else if(mode==111u) {
+            probe.subsurfaceColorWeight=float4(.8,.6,.4,.25);
+        } else if(mode==112u) {
+            probe.baseMetalnessDiffRough.x=1;
+        }
+        const float3 Ebase=openpbrBaseAlbedoEstimate(probe);
+        const float darkening=mode==109u ? openpbrCoatDarkening(probe,1.7,1).value.y : 1;
+        pc.outputs[mode]=float4(Ebase,darkening);
+        return;
+    }
     if (mode==102u) {
         // Fractional smooth material at 60 degrees from IOR 1.5 to air: every
         // transmission-branch result is TIR and must not become a delta reflection.

@@ -628,12 +628,15 @@ coat-aware unmodulated normal-incidence `Fs`; and `Delta=(1-K)/(1-Eb*K)` is modu
 reference graph's Kr-only darkening is a simplification of this recommendation. Adobe's
 average-Fresnel `Ks`, component-specularity-weighted roughness, adjusted roughness, and
 particular `Eb` are different production heuristics, not substitutes for these equations.
-The current component-color estimate deliberately remains a documented simplification: it omits
-an opaque glossy-diffuse `E_glossy + (1-E_glossy)*base_color` redistribution independently
-suggested by clean-room Cycles commit `1db8da84a861fa12b27fb9449eb7418ab82e2f60`.
-Correcting it requires independent colored-specular/SSS/metal known answers and is not part of
-this interior fix; neither case 13 nor Cycles' different already-modulated-IOR `rd` convention
-is used as a tuning input.
+The opaque glossy-diffuse estimate includes the specification's
+`E_glossy + (1-E_glossy)*base_color` redistribution (lines 658–671), using the modulated,
+coat-relative IOR and colored specular response. Independent known answers cover colored
+specularity, subsurface, transmission and the unchanged metal control; clean-room Cycles commit
+`1db8da84a861fa12b27fb9449eb7418ab82e2f60` independently uses the same redistribution. Adobe case
+13 remains outside its unchanged 5% differential bound because Adobe's average-Fresnel `Ks`,
+component-specularity roughness and particular `Eb` are not the specification's equations. The
+correction is not presented as an Adobe-parity fix, and Cycles' different already-modulated-IOR
+`rd` convention is not copied.
 
 **Coat absorption** uses the specification's view-dependent two-pass factor (lines 1014–1024).
 Since `Tcoat²=coat_color`, the implementation takes `Tcoat=sqrt(coat_color)` and applies the

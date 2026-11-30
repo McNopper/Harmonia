@@ -272,15 +272,20 @@ float3 openpbrBaseAlbedoEstimate(GpuMaterial mat)
 {
     float3 baseColor = saturate3(mat.baseColorWeight.xyz);
     float3 Emetal = baseColor * saturate(mat.specularColorWeight.w);
-    float3 EopaqueDielectric = lerp(baseColor, saturate3(mat.subsurfaceColorWeight.xyz), saturate(mat.subsurfaceColorWeight.w));
+    // Spec lines 658-671 define the bare opaque glossy-diffuse normal albedo as
+    // E_glossy + (1-E_glossy)*base_color. Use the modulated, coat-relative dielectric IOR:
+    // specular_weight is therefore applied exactly once through F0, and specular_color tints
+    // only the glossy interface contribution. Cycles clean-room commit
+    // 1db8da84a861fa12b27fb9449eb7418ab82e2f60 independently implements the same redistribution.
+    const float dielectricEta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
+        max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
+        saturate(mat.coatColorWeight.w));
+    const float3 Eglossy = iorToF0(dielectricEta) * saturate3(mat.specularColorWeight.xyz);
+    const float3 EglossyDiffuse = Eglossy + (1.0.xxx - Eglossy) * baseColor;
+    float3 EopaqueDielectric = lerp(EglossyDiffuse, saturate3(mat.subsurfaceColorWeight.xyz), saturate(mat.subsurfaceColorWeight.w));
     // The translucent slab carries no diffuse base_color albedo. Its neutral contribution
     // follows the spec's entire-base Eb definition (line 1011) and keeps clear coated glass
     // energy-preserving. This is not Adobe's more elaborate component-specularity estimate.
-    // Known simplification: the opaque glossy-diffuse color currently omits the possible
-    // E_glossy+(1-E_glossy)*base_color redistribution. Cycles clean-room commit
-    // 1db8da84a861fa12b27fb9449eb7418ab82e2f60 independently motivates auditing that term.
-    // Changing it needs independent colored-specular/SSS/metal controls, not case13 tuning;
-    // Cycles' already-modulated-IOR rd convention is separate from this repository's Fs chain.
     float3 Edielectric = lerp(EopaqueDielectric, 1.0.xxx, saturate(mat.transmissionColorWeight.w));
     return lerp(Edielectric, Emetal, saturate(mat.baseMetalnessDiffRough.x));
 }

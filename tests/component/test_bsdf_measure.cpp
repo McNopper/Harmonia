@@ -285,10 +285,50 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutral
     EXPECT_NEAR(values[54].x, 1.0F, 1.0e-6F);
     EXPECT_NEAR(values[54].y, 1.0F, 1.0e-6F);
     EXPECT_NEAR(values[54].z, 1.0F, 1.0e-6F);
-    // Half opaque diffuse (base_color=.08,.3,.05), half neutral transmission.
-    EXPECT_NEAR(values[55].x, 0.54F, 1.0e-6F);
-    EXPECT_NEAR(values[55].y, 0.65F, 1.0e-6F);
-    EXPECT_NEAR(values[55].z, 0.525F, 1.0e-6F);
+    // Half opaque glossy-diffuse (base_color=.08,.3,.05), half neutral transmission.
+    // Preserve the fixture's stored specular_ior=0: the production clamp is 1.01, so the
+    // coat-aware relative IOR is 1.47/1.01. Unit specular weight/color gives E_glossy=F0.
+    const float relativeIor = 1.47F / 1.01F;
+    const float glossy = std::pow((relativeIor - 1.0F) / (relativeIor + 1.0F), 2.0F);
+    constexpr std::array<float, 3> base{0.08F, 0.3F, 0.05F};
+    for (std::size_t channel = 0; channel < base.size(); ++channel) {
+        const float opaque = glossy + (1.0F - glossy) * base[channel];
+        const float* components = &values[55].x;
+        EXPECT_NEAR(components[channel], 0.5F * (opaque + 1.0F), 1.0e-6F);
+    }
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesOpaqueGlossyEnergy) {
+    const auto values = runShader("bsdf_measure_test.spv", 113U);
+    ASSERT_EQ(values.size(), 113U);
+    // OpenPBR 1.1.2 lines 658-671 and 1011: the opaque glossy-diffuse normal albedo is
+    // E_glossy+(1-E_glossy)*base_color, before the subsurface/transmission/metal mixtures.
+    // The coat-aware relative IOR is 1.7/1.1; specular_weight=.5 modulates its F0 exactly once.
+    const float relativeIor = 1.7F / 1.1F;
+    const float unmodulatedF0 = std::pow((relativeIor - 1.0F) / (relativeIor + 1.0F), 2.0F);
+    const float glossy = 0.5F * unmodulatedF0 * 0.521F;
+    constexpr std::array<float, 3> base{0.2F, 0.5F, 0.1F};
+    constexpr std::array<float, 3> subsurface{0.8F, 0.6F, 0.4F};
+    for (std::size_t channel = 0; channel < base.size(); ++channel) {
+        SCOPED_TRACE(channel);
+        const float opaque = glossy + (1.0F - glossy) * base[channel];
+        const float* case13 = &values[109].x;
+        const float* sss = &values[111].x;
+        const float* metal = &values[112].x;
+        EXPECT_NEAR(case13[channel], opaque, 2.0e-6F);
+        EXPECT_NEAR(sss[channel], 0.75F * opaque + 0.25F * subsurface[channel], 2.0e-6F);
+        EXPECT_NEAR(metal[channel], 0.5F * base[channel], 2.0e-6F) << "metal control remains unchanged";
+    }
+    constexpr float K = 0.685969494472F;
+    const float green = glossy + (1.0F - glossy) * base[1];
+    EXPECT_NEAR(values[109].w, (1.0F - K) / (1.0F - green * K), 2.0e-6F)
+        << "the full specification darkening chain consumes the corrected whole-base albedo";
+
+    // Independent colored-interface control: IOR 1.5 has F0=.04. With base=(1,0,0) and
+    // specular_color=(1,.5,0), the channels are respectively white, glossy-only, and zero.
+    EXPECT_NEAR(values[110].x, 1.0F, 2.0e-6F);
+    EXPECT_NEAR(values[110].y, 0.02F, 2.0e-6F);
+    EXPECT_NEAR(values[110].z, 0.0F, 2.0e-6F);
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuatesBaseByDirectionalAlbedo) {

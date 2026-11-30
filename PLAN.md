@@ -63,7 +63,18 @@ The plans of the sibling repositories are `slang-math/PLAN.md`, `Aether/PLAN.md`
   allocation. Exact branch, black/partial-tint and thin-film tests pass; fresh manifest parity is
   15/15 with unchanged limits. The four native comparisons and both 30-scene galleries are clean.
   The analytic coat-furnace and Adobe case-13 diagnostics remain explicit, and official-scene
-  alignment is still open rather than claimed complete.
+  alignment is still open rather than claimed complete. The whole-base darkening estimate now
+  includes the specification's opaque glossy-diffuse redistribution, with independent colored-
+  specular/SSS/transmission/metal controls. Case 13 remains red because Adobe's `Ks`, roughness
+  and `Eb` heuristics differ from the specification; the correction is not an Adobe-parity claim.
+- **Release blocked / research consolidation:** dense binary64 bounded-VNDF quadrature (990
+  training, 252 off-grid validation points) rejected both direct rational and endpoint-preserving
+  Chebyshev replacement fits. The final SVD degree-10 candidate had held-out MAE .44583 and max
+  error .99652; no inferior fit, LUT or per-hit Monte Carlo was adopted. The earlier 15/15 parity,
+  native four-view and gallery evidence predates the glossy-base correction and must be refreshed
+  before release. Local preflight also exposed conversion/static-initialization fixes; release is
+  not approved until the final full matrix and rendering evidence pass without hiding the two
+  documented diagnostics.
 - **Implementation work:** two animation-scaling investigations from the dense-scene stress
   test are approved (section 5.1). Other work arrives as defects, as parity failures or from the
   external waits below.
