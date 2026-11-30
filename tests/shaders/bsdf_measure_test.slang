@@ -819,7 +819,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                 0.0.xxx,outOrigin,outDir,true);
             if(exited) { sum+=throughput.x; ++count; }
         }
-        pc.outputs[mode]=float4(count ? sum/count : 0,count,0,1);
+        pc.outputs[mode]=float4(count != 0 ? sum/count : 0,count,0,1);
         return;
     }
     if (mode==58u) {
@@ -841,7 +841,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             BSDFSample sampled=sampleBSDFImportance(sss,n,n,t,b,n,t,b,false,rng);
             if(sampled.entersMedium) { sum+=sampled.weight.y; ++count; }
         }
-        pc.outputs[mode]=float4(count ? sum/count : 0,count,0,1);
+        pc.outputs[mode]=float4(count != 0 ? sum/count : 0,count,0,1);
         return;
     }
     if (mode==57u) {
@@ -861,7 +861,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             BSDFSample sampled=sampleBSDFImportance(glass,n,n,t,b,n,t,b,false,rng);
             if(sampled.direction.z<0 && sampled.weight.y>0) { sum+=sampled.weight.y; ++count; }
         }
-        pc.outputs[mode]=float4(count ? sum/count : 0,count,0,1);
+        pc.outputs[mode]=float4(count != 0 ? sum/count : 0,count,0,1);
         return;
     }
     if (mode>=54u) {
@@ -918,7 +918,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             BSDFSample sampled=sampleBSDF(coated,wo,n,t,b,n,t,b,false,rng);
             if(sampled.direction.z<0 && sampled.weight.y>0) { sum+=float2(sampled.direction.x,sampled.direction.z); ++count; }
         }
-        pc.outputs[mode]=float4(count ? sum.x/count : 0,count ? sum.y/count : 0,count,0);
+        pc.outputs[mode]=float4(count != 0 ? sum.x/count : 0,count != 0 ? sum.y/count : 0,count,0);
         return;
     }
     if (mode>=49u) {
@@ -963,7 +963,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             if(sampled.entersMedium) { entrySum+=sampled.weight.y; ++entryCount; }
             else if(sampled.isDelta && sampled.direction.z>0) ++deltaReflectionCount;
         }
-        pc.outputs[mode]=float4(entryCount ? entrySum/entryCount : 0,entryCount,deltaReflectionCount,1);
+        pc.outputs[mode]=float4(entryCount != 0 ? entrySum/entryCount : 0,entryCount,deltaReflectionCount,1);
         return;
     }
     if (mode==47u) {
@@ -985,7 +985,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             BSDFSample sampled=sampleBSDF(sss,n,n,t,b,n,t,b,false,rng);
             if(sampled.entersMedium) { sum+=sampled.mediumAlbedo; ++count; }
         }
-        pc.outputs[mode]=float4(count ? sum/count : 0.0.xxx,count);
+        pc.outputs[mode]=float4(count != 0 ? sum/count : 0.0.xxx,count);
         return;
     }
     if (mode>=43u) {
@@ -1063,8 +1063,8 @@ void main(uint3 id : SV_DispatchThreadID) {
             if(exited) { exitSum+=throughput.x; ++exitCount; }
             else { reflectionSum+=throughput.x; ++reflectionCount; }
         }
-        pc.outputs[mode]=float4(exitCount ? exitSum/exitCount : 0,exitCount,
-            reflectionCount ? reflectionSum/reflectionCount : 0,reflectionCount);
+        pc.outputs[mode]=float4(exitCount != 0 ? exitSum/exitCount : 0,exitCount,
+            reflectionCount != 0 ? reflectionSum/reflectionCount : 0,reflectionCount);
         return;
     }
     if (mode>=30u) {
@@ -1147,7 +1147,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             BSDFSample sampled=sampleBSDF(deltaMat,n,n,t,b,n,t,b,false,rng);
             if(sampled.direction.z<0 && sampled.weight.y>0){sum+=sampled.weight.y;++count;}
         }
-        pc.outputs[mode]=float4(count ? sum/count : 0,count,sum,0);
+        pc.outputs[mode]=float4(count != 0 ? sum/count : 0,count,sum,0);
         return;
     }
     if (mode>=18u) {
