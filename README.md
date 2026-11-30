@@ -615,10 +615,9 @@ base transmittance, while rough zero uses the analytic model rather than an adde
 
 The analytic approximation is not claimed to match the compensated actual lobe exactly. The
 4096-sample focused furnace probe retains the existing 0.005 limit; the earlier 65536-sample
-run still left roughly a 1% residual. The helper also has no thin-film input, although the
-actual coat uses `evalReflectionMicrofacetThinFilm`. A separate diagnostic reports that film
-discrepancy without asserting exact conformance; spec lines 1452–1457 require nonabsorptive
-thin-film furnace invariance, so this remains a known approximation rather than hidden evidence.
+run still left roughly a 1% residual. Thin film belongs to the base microfacet interface, not
+the separate `coat_bsdf`; the coat therefore uses an exact-dielectric GGX helper with no film
+input, and an on/off probe proves that changing film parameters cannot perturb that coat.
 
 **Coat darkening** implements the specification's recommended general model (lines 975–1011):
 `Ks` is directional `F(ωo, eta_c)`; `Kr` uses the printed hemispherical-Fresnel approximation

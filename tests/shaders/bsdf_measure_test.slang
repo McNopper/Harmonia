@@ -114,6 +114,10 @@ float2 coatedWhiteFurnace(float coatRoughness, float anisotropy, bool tiltedCoat
     const float3 coatB=cross(coatN,coatT);
     GpuMaterial coatOnly=probe;
     coatOnly.baseColorWeight.w=0;
+    // Remove every base closure: specular_weight=0 alone still leaves a dielectric closure
+    // whose base film is allowed to respond. This control must contain the separate coat only.
+    coatOnly.baseMetalnessDiffRough.x=1;
+    coatOnly.specularColorWeight.w=0;
     float2 sums=0.0.xx;
     const uint sampleCount=4096u;
     for(uint attempt=0;attempt<sampleCount;++attempt) {
@@ -166,10 +170,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         return;
     }
     if (mode==100u) {
-        // Thin-film diagnostic only: the analytic directional helper currently has no film input.
-        const float2 energy=coatedWhiteFurnace(.2,0,false,true,true);
-        const float transmittance=openpbrCoatDirectionalTransmittance(1.7,1,.04,sqrt(.5));
-        pc.outputs[mode]=float4(energy,transmittance,0);
+        // OpenPBR's film belongs to the base, not the separate coat. Both sequences must remain
+        // bit-identical when only the unused coat-film parameter is changed on this diffuse base.
+        const float2 withFilm=coatedWhiteFurnace(.2,0,false,true,true);
+        const float2 withoutFilm=coatedWhiteFurnace(.2,0,false,true,false);
+        pc.outputs[mode]=float4(withFilm,withoutFilm);
         return;
     }
     if (mode==99u) {

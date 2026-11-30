@@ -921,6 +921,18 @@ float3 evalReflectionMicrofacet(float3 F0, float3 F82, float3 wo, float3 wi, flo
     return evalReflectionMicrofacetWithFresnel(F, F0, wo, wi, alphaX, alphaY);
 }
 
+/// Exact dielectric GGX reflection without thin-film modification. OpenPBR's thin film belongs
+/// to the base microfacet interface, not the separate coat closure in the reference graph.
+float3 evalReflectionMicrofacetDielectric(float eta, float3 color, float3 wo, float3 wi, float alphaX, float alphaY)
+{
+    if (wo.z <= 0.0 || wi.z <= 0.0) {
+        return 0.0.xxx;
+    }
+    const float3 h = normalize(wo + wi);
+    const float3 F = fresnelDielectric(saturate(dot(wo, h)), eta) * color;
+    return evalReflectionMicrofacetWithFresnel(F, iorToF0(eta) * color, wo, wi, alphaX, alphaY);
+}
+
 // ── OpenPBR layer stacking — directional-albedo coupling (spec §"layer") ─────────────────
 // OpenPBR composites layers as R_out = R_top + (1 - E_top(ωo)) · R_base, NOT a linear blend, so
 // the substrate is attenuated by the top layer's view-dependent directional albedo E_top and
@@ -950,9 +962,7 @@ float fresnelGgxDirAlbedo(float NdotV, float f0, float alpha)
 /// the lobe's compensation, and layer throughput is 1-dirAlbedo*weight. Alpha zero is exact.
 /// The measured actual-lobe furnace approximation remains documented separately; it is not
 /// hidden by a tolerance or replaced with a LUT/per-evaluation integration loop.
-/// This helper has no thin-film input although evalReflectionMicrofacetThinFilm does. It is
-/// therefore not an unconditional actual-lobe match; the film furnace discrepancy remains a
-/// diagnostic under spec lines 1452-1457, not an exactness assertion.
+/// The separate coat closure has no thin film in OpenPBR; base thin film is evaluated below it.
 float openpbrCoatDirectionalTransmittance(float coatIor, float coatWeight, float coatAlpha, float cosTheta)
 {
     // Negative means no exterior passage. At cos=0 the analytic/ smooth limits are evaluated,

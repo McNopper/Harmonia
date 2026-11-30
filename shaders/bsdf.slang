@@ -179,7 +179,8 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         if (woC.z > 0.0 && wiC.z > 0.0) {
             // coat_color is absorption through the coat (applied in baseLayerScale), not a
             // tint of the coat interface's own dielectric Fresnel reflection.
-            result += fuzzAtten * coatLobeWeight * evalReflectionMicrofacetThinFilm(coatEta, 1.0.xxx, 1.0.xxx, 1.0.xxx, 0.0, woC, wiC, coatAlphaX, coatAlphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z);
+            result += fuzzAtten * coatLobeWeight * evalReflectionMicrofacetDielectric(
+                coatEta, 1.0.xxx, woC, wiC, coatAlphaX, coatAlphaY);
         }
     }
 

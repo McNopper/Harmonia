@@ -379,19 +379,15 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_SolidInteriorCoatOwnsOnlyTransmission)
         << "rough eval uses the same raw transmitted passage as delta sampling";
 }
 
-TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatThinFilmDirectionalApproximationDiagnostic) {
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatThinFilmDoesNotModifySeparateCoat) {
     const auto values = runShader("bsdf_measure_test.spv", 101U);
     ASSERT_EQ(values.size(), 101U);
-    // The analytic directional helper has no thin-film input, while the actual coat lobe does.
-    // Report the local approximation residual without claiming the spec's furnace invariant.
-    EXPECT_TRUE(std::isfinite(values[100].x) && std::isfinite(values[100].y) && std::isfinite(values[100].z));
-    RecordProperty("coat_plus_substrate", values[100].x);
-    RecordProperty("residual_from_one", values[100].x - 1.0F);
-    RecordProperty("measured_coat_energy", values[100].y);
-    RecordProperty("analytic_coat_reflectance", 1.0F - values[100].z);
-    std::cout << "thin-film directional approximation: total=" << values[100].x
-              << ", measured coat=" << values[100].y
-              << ", analytic coat=" << 1.0F - values[100].z << '\n';
+    // OpenPBR 1.1.2's reference graph places thin film on the base microfacet interface,
+    // not coat_bsdf. The coat-only control contains no base closures and is bit-identical
+    // with film on/off, while the full response still proves that the base film is active.
+    EXPECT_EQ(values[100].y, values[100].w) << "the coat itself must not depend on coat film";
+    EXPECT_GT(std::abs(values[100].x - values[100].z), 1.0e-5F)
+        << "the same film must still activate on the base";
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayeringWhiteFurnaceUsesActualCompensatedLobe) {
