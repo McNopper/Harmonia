@@ -289,7 +289,7 @@ class DdsImageDxgiFormat : public ::testing::TestWithParam<FormatCase> {};
 
 TEST_P(DdsImageDxgiFormat, MapsToTheVulkanFamily) {
     const auto& format = GetParam();
-    const std::size_t dataBytes = 16U * texelBlockBytes(format.linear);
+    const std::size_t dataBytes = static_cast<std::size_t>(16U) * texelBlockBytes(format.linear);
     auto image = DdsImage::parse(dx10Dds(format.dxgiFormat, 16U, 16U, 1U, dataBytes));
     ASSERT_TRUE(image.has_value()) << harmonia::core::ddsErrorMessage(image.error());
     EXPECT_EQ(image->format(false), format.linear);

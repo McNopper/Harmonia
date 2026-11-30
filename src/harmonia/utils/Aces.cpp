@@ -77,9 +77,10 @@ float segmentedSpline(float x, const SplineParams& p) {
         const float endX = low ? p.midX : p.maxX;
         const int knots = low ? p.knotsLow : p.knotsHigh;
         const float* coefficients = low ? p.low : p.high;
-        const float knot = (knots - 1.0F) * (logx - log10f(startX)) / (log10f(endX) - log10f(startX));
+        const float knot =
+            (static_cast<float>(knots) - 1.0F) * (logx - log10f(startX)) / (log10f(endX) - log10f(startX));
         const int j = static_cast<int>(knot);
-        const float t = knot - j;
+        const float t = knot - static_cast<float>(j);
         const float c0 = coefficients[j], c1 = coefficients[j + 1], c2 = coefficients[j + 2];
         // cf * M, CTL row-vector convention; M = {{.5,-1,.5},{-1,1,.5},{.5,0,0}}.
         const float a = 0.5F * c0 - c1 + 0.5F * c2;
@@ -149,7 +150,7 @@ float cubicBasisShaper(float x, float width) {
         return 0.0F;
     const float knot = (x - first) * 4.0F / width;
     const int j = static_cast<int>(knot);
-    const float t = knot - j;
+    const float t = knot - static_cast<float>(j);
     const float v[4] = {t * t * t, t * t, t, 1.0F};
     if (j < 0 || j > 3)
         return 0.0F;

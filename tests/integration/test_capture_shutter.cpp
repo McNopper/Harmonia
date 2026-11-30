@@ -161,7 +161,8 @@ TEST(CaptureShutter, WithoutAShutterEverySampleRendersTheFrameInstant) {
     const std::vector<double>& seconds = app.recording().sampleSeconds;
     ASSERT_EQ(seconds.size(), 6U);
     for (std::size_t i = 0; i < seconds.size(); ++i) {
-        EXPECT_DOUBLE_EQ(seconds[i], static_cast<double>(i / 3U) / kFps) << "sample " << i;
+        const std::size_t frameIndex = i / 3U;
+        EXPECT_DOUBLE_EQ(seconds[i], static_cast<double>(frameIndex) / kFps) << "sample " << i;
     }
 }
 

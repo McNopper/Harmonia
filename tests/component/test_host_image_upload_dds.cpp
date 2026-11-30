@@ -605,10 +605,10 @@ TEST_F(HostImageUploadDds, Unconverted16BitRgbaPngDoesNotPremultiplyColorByAlpha
     ASSERT_EQ(actual.size(), 16U);
     for (std::size_t i = 0; i < 16; ++i) {
         SCOPED_TRACE(::testing::Message() << "texel " << i);
-        const std::array<float, 4> expected{source[i * 4 + 0] / 65535.0F,
-                                            source[i * 4 + 1] / 65535.0F,
-                                            source[i * 4 + 2] / 65535.0F,
-                                            source[i * 4 + 3] / 65535.0F};
+        const std::array<float, 4> expected{static_cast<float>(source[i * 4 + 0]) / 65535.0F,
+                                            static_cast<float>(source[i * 4 + 1]) / 65535.0F,
+                                            static_cast<float>(source[i * 4 + 2]) / 65535.0F,
+                                            static_cast<float>(source[i * 4 + 3]) / 65535.0F};
         EXPECT_NEAR(actual[i].x, expected[0], 1.0e-7F);
         EXPECT_NEAR(actual[i].y, expected[1], 1.0e-7F);
         EXPECT_NEAR(actual[i].z, expected[2], 1.0e-7F);
@@ -793,7 +793,7 @@ TEST_F(VulkanFixture, HostImageUpload_RefusesAnInconsistentMipChain) {
 // A precomputed chain is never extended: one supplied level stays one level, where the
 // single-level path would have generated four more.
 TEST_F(HostImageUploadDds, APrecomputedChainIsNeverExtended) {
-    std::array<Rgba, kSize * kSize> pixels{};
+    std::array<Rgba, static_cast<std::size_t>(kSize) * kSize> pixels{};
     for (std::uint32_t index = 0U; index < pixels.size(); ++index) {
         pixels[index] = Rgba{static_cast<std::uint8_t>(index),
                              static_cast<std::uint8_t>(index / 7U),

@@ -42,9 +42,9 @@ constexpr std::uint32_t kMiscTextureCube = 0x4U;  // D3D11_RESOURCE_MISC_TEXTURE
 
 /// A block-compressed DXGI format and its Vulkan formats.
 struct BlockFormat {
-    VkFormat format;     ///< blocks read linearly
-    VkFormat srgbFormat; ///< blocks decoded as sRGB by the hardware; VK_FORMAT_UNDEFINED when none exists
-    bool fileIsSrgb;     ///< the file declares an sRGB encoding
+    VkFormat format = VK_FORMAT_UNDEFINED;     ///< blocks read linearly
+    VkFormat srgbFormat = VK_FORMAT_UNDEFINED; ///< hardware sRGB decoding; undefined when none exists
+    bool fileIsSrgb = false;                   ///< the file declares an sRGB encoding
 };
 
 /// DXGI_FORMAT values of the supported block-compressed families.
