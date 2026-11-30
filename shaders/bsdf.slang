@@ -59,7 +59,8 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     }
     const float coatWeightForIor = saturate(mat.coatColorWeight.w);
     float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
-        max(mat.specularColorWeight.w, 0.0), coatEta, exiting ? 0.0 : coatWeightForIor);
+        max(mat.specularColorWeight.w, 0.0), coatEta,
+        thinWalledMat ? coatWeightForIor : (exiting ? 0.0 : coatWeightForIor));
     float transmissionEta = (exiting && !thinWalledMat) ? (1.0 / transmissionEtaS) : transmissionEtaS;
     float diffuseRough = saturate(mat.baseMetalnessDiffRough.y);
     float coatDark = saturate(mat.coatRoughAnisoIorDark.w);
@@ -132,7 +133,8 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         // base_weight lives only in metalWeight; using one internally metalness-blended eval
         // multiplied by (specularWeight + metalWeight) would leak base_weight into the dielectric.
         if (specularWeight > 0.0) {
-            result += baseLayerScale * specularWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 0.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z);
+            result += baseLayerScale * specularWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 0.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z,
+                thinWalledMat ? saturate(mat.transmissionColorWeight.w) : 0.0);
         }
         if (metalWeight > 0.0) {
             result += baseLayerScale * metalWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 1.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z);
@@ -159,11 +161,21 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     }
 
     if (transmissionWeight > 0.0 && !isDeltaTransmission(mat)) {
-        // A2: Use the OpenPBR-correct specular microfacet BTDF (GGX VNDF) instead of Lambertian approximation
-        // eta² lives in the PDF Jacobian, not in the eval
-        float transAlphaX = alphaX; // Use base layer roughness for transmission
-        float transAlphaY = alphaY;
-        result += baseLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, eta, transAlphaX, transAlphaY, woL, wiL, importance);
+        if (thinWalledMat) {
+            // OpenPBR thin-wall dielectric: transmission is undeflected but rough. Adobe's
+            // flipped-lobe construction is an orthogonal reflection query with its transmitted
+            // direction mirrored across the sheet. The two-interface coefficient is view-dependent.
+            const float3 wiReflected = float3(wiL.x, wiL.y, -wiL.z);
+            const float windowT = openpbrThinWallTransmittance(transmissionEtaS, woL.z);
+            const float3 tint = openpbrThinWallTransmissionTint(transColor, woL.z, transmissionEtaS);
+            const float3 coefficient = tint * windowT;
+            result += baseLayerScale * transmissionWeight * evalReflectionMicrofacetWithFresnel(
+                coefficient, coefficient, woL, wiReflected, alphaX, alphaY);
+        } else {
+            // A2: Use the OpenPBR-correct specular microfacet BTDF (GGX VNDF), including its
+            // refraction Jacobian and radiance/importance transport factor.
+            result += baseLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, eta, alphaX, alphaY, woL, wiL, importance);
+        }
     }
 
     // Thin-walled diffuse transmission (subsurface sheet): Lambertian-ish lobe into the
@@ -233,15 +245,19 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
         pdf += fuzzWeight * sheenLtcPdf(woL, wiL, saturate(mat.fuzzRoughPad.x));
         pdf += (specularWeight + metalWeight) * reflectionPdf(woL, wiL, alphaX, alphaY);
     } else {
-        // A3: OpenPBR/PBRT-v4 transmission PDF (generalized half-vector + refraction Jacobian).
         if (transmissionWeight > 0.0 && !isDeltaTransmission(mat)) {
-            float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
-                max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
-                exiting ? 0.0 : saturate(mat.coatColorWeight.w));
-            float transmissionEta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / transmissionEtaS) : transmissionEtaS;
-            float transAlphaX = alphaX;
-            float transAlphaY = alphaY;
-            pdf += transmissionWeight * transmissionPdf(transmissionEta, transAlphaX, transAlphaY, woL, wiL);
+            if (mat.opacityFlagsPad.w > 0.5) {
+                // Mirroring across the sheet is orthogonal: its solid-angle Jacobian is one.
+                const float3 wiReflected = float3(wiL.x, wiL.y, -wiL.z);
+                pdf += transmissionWeight * reflectionPdf(woL, wiReflected, alphaX, alphaY);
+            } else {
+                // A3: OpenPBR/PBRT-v4 transmission PDF (generalized half-vector + refraction Jacobian).
+                float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
+                    max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
+                    exiting ? 0.0 : saturate(mat.coatColorWeight.w));
+                float transmissionEta = exiting ? (1.0 / transmissionEtaS) : transmissionEtaS;
+                pdf += transmissionWeight * transmissionPdf(transmissionEta, alphaX, alphaY, woL, wiL);
+            }
         }
         // Thin-walled diffuse transmission
         pdf += diffuseTransWeight * abs(wiL.z) * kInvPi;
@@ -261,6 +277,26 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
     }
 
     return pdf / sum;
+}
+
+/// Shared continuous-sample resolution for the ordinary path and the rough thin-wall
+/// early return. Keeping eval/PDF/cosine weighting here prevents their MIS contracts drifting.
+BSDFSample resolveContinuousSample(GpuMaterial mat, float3 wo, BSDFSample sample,
+    float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting, bool importance)
+{
+    sample.pdf = pdfBSDF(mat, wo, sample.direction, N, T, B, cN, cT, cB, exiting);
+    if (!isfinite(sample.pdf) || sample.pdf <= 0.0) {
+        sample.weight = 0.0.xxx;
+        sample.pdf = 0.0;
+        return sample;
+    }
+    float3 Ns, Ts, Bs;
+    orientFrame(wo, N, T, B, Ns, Ts, Bs);
+    const float3 f = evalBSDF(mat, wo, sample.direction, N, T, B, cN, cT, cB, exiting, importance);
+    const float cosTheta = abs(dot(sample.direction, Ns));
+    sample.weight = f * (cosTheta / sample.pdf);
+    sample.weight = all(isfinite(sample.weight)) ? max(sample.weight, 0.0.xxx) : 0.0.xxx;
+    return sample;
 }
 
 BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting, inout RngState seed, bool importance = false)
@@ -320,7 +356,8 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     float reflectionEtaS = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), coatEta, coatWeight);
     float eta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / reflectionEtaS) : reflectionEtaS;
     float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
-        max(mat.specularColorWeight.w, 0.0), coatEta, exiting ? 0.0 : coatWeight);
+        max(mat.specularColorWeight.w, 0.0), coatEta,
+        mat.opacityFlagsPad.w > 0.5 ? coatWeight : (exiting ? 0.0 : coatWeight));
     float transmissionEta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / transmissionEtaS) : transmissionEtaS;
     float baseRough = mat.specularRoughAnisoIor.x;
     float baseAniso = mat.specularRoughAnisoIor.y;
@@ -458,6 +495,9 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         // would divide by the transmission weight twice on fractional materials.
         float deltaScale = total;
         float F = fresnelDielectric(abs(woL.z), eta);
+        if (thinWalled) {
+            F = openpbrThinWallReflectance(eta, woL.z);
+        }
         if (glassMode && (randFloat(seed) < F)) {
             // Specular Fresnel reflection chosen with probability F; the carried
             // reflectance is F, so the importance weight is F/F = 1 (energy-conserving).
@@ -471,16 +511,40 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         }
 
         if (thinWalled) {
-            // Thin sheet: light passes straight through without refractive bend.
-            // Full smooth glass already chose reflection with probability F above, so its
-            // conditional (1-F) cancels. Fractional/thin mixtures keep a separate reflection
-            // lobe and must retain (1-F) explicitly in this transmission event.
-            // C5: a thin wall has NO interior volume — transmission_depth cannot act, so the
-            // sheet's BTDF is tinted by transmission_color once per crossing, with no volume walk.
-            float3 wiThin = -woL;
+            if (!isDeltaTransmission(mat)) {
+                // Rough thin-wall transmission: Adobe's flipped GGX lobe. Reflection sampling
+                // followed by an orthogonal mirror across the sheet keeps the direction
+                // distribution and solid-angle PDF matched to the eval query above.
+                const float3 m = sampleGGX_VNDF(woL, alphaX, alphaY, randFloat2(seed));
+                const float3 wiReflected = reflect(-woL, m);
+                if (wiReflected.z <= 0.0) {
+                    return sample;
+                }
+                const float3 wiThin = float3(wiReflected.x, wiReflected.y, -wiReflected.z);
+                sample.direction = normalize(toWorld(wiThin, Ts, Bs, Ns));
+                if (!all(isfinite(sample.direction))) {
+                    return sample;
+                }
+                return resolveContinuousSample(mat, wo, sample, N, T, B, cN, cT, cB, exiting, importance);
+            }
+
+            // Smooth thin sheet: the two-interface transmission remains undeflected and delta.
+            // Full smooth glass selects reflection with Rwindow above, so its transmission
+            // conditional carries Twindow/(1-Rwindow). Fractional mixtures retain Twindow directly
+            // because their reflection is owned by the separate specular lobe. transmission_depth is ignored;
+            // transmission_color is normal-incidence absorption with angle-dependent path length.
+            const float3 wiThin = -woL;
             sample.direction = normalize(toWorld(wiThin, Ts, Bs, Ns));
-            float thinTransmission = glassMode ? 1.0 : (1.0 - F);
-            sample.weight = baseLayerScale * saturate3(mat.transmissionColorWeight.xyz) * (thinTransmission * deltaScale);
+            const float windowT = openpbrThinWallTransmittance(transmissionEtaS, woL.z);
+            // The optimized full-glass split selects reflection with probability Rwindow.
+            // Divide its transmission conditional by 1-Rwindow so the actual coefficient is
+            // Twindow even when a coat makes the reflection and refraction IORs differ.
+            const float thinTransmission = glassMode
+                ? windowT / max(1.0 - F, 1.0e-6)
+                : windowT;
+            const float3 tint = openpbrThinWallTransmissionTint(
+                mat.transmissionColorWeight.xyz, woL.z, transmissionEtaS);
+            sample.weight = baseLayerScale * tint * (thinTransmission * deltaScale);
             sample.pdf = 1.0;
             sample.isDelta = true;
             sample.lobeAlpha = 0.0;
@@ -640,22 +704,9 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         sample.weight = 0.0.xxx;
         return sample;
     }
-    sample.pdf = pdfBSDF(mat, wo, sample.direction, N, T, B, cN, cT, cB, exiting);
-    if (!isfinite(sample.pdf) || sample.pdf <= 0.0) {
-        sample.weight = 0.0.xxx;
-        sample.pdf = 0.0;
-        return sample;
-    }
-
-    // C5: the generic (non-delta) refraction weight comes from evalBSDF, whose transmission
-    // BTDF carries the MaterialX tint semantics (transmission_color per crossing at depth==0,
-    // white at depth>0). Interior Beer-Lambert at depth>0 is applied by the medium walk over
-    // the actual path length (entersMedium set above) — never re-applied here.
-    float3 f = evalBSDF(mat, wo, sample.direction, N, T, B, cN, cT, cB, exiting, importance);
-    float cosTheta = abs(dot(sample.direction, Ns));
-    sample.weight = f * (cosTheta / sample.pdf);
-    sample.weight = all(isfinite(sample.weight)) ? max(sample.weight, 0.0.xxx) : 0.0.xxx;
-    return sample;
+    // Generic non-delta refraction and the rough thin-wall early return share this resolution.
+    // Medium-entry tint/Beer-Lambert ownership remains in evalBSDF and the walk, respectively.
+    return resolveContinuousSample(mat, wo, sample, N, T, B, cN, cT, cB, exiting, importance);
 }
 
 /// Light-path / photon continuation: identical lobe selection and RNG stream, with inverse

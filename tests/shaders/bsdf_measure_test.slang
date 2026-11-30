@@ -7,11 +7,163 @@ import photon_source;
 
 struct MeasurePush { float4* outputs; };
 [[vk::push_constant]] MeasurePush pc;
+
+GpuMaterial makeThinProbe(float roughness, float transmission, float specularWeight, float3 tint) {
+    GpuMaterial probe={};
+    probe.baseColorWeight=float4(1,1,1,0);
+    probe.specularColorWeight=float4(1,1,1,specularWeight);
+    probe.specularRoughAnisoIor=float4(roughness,0,1.5,0);
+    probe.transmissionColorWeight=float4(tint,transmission);
+    probe.transmissionParams=float4(0,roughness,0,20);
+    probe.coatColorWeight=float4(1,1,1,0);
+    probe.fuzzColorWeight=float4(1,1,1,0);
+    probe.textureIndices=probe.textureIndices2=probe.textureIndices3=probe.textureIndices4=kNoTexture.xxxx;
+    probe.opacityFlagsPad=float4(1,0,0,1);
+    return probe;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=64u) return;
+    if (mode>=74u) return;
+    if (mode==73u) {
+        GpuMaterial thin=makeThinProbe(0,.5,1,1.0.xxx);
+        GpuMaterial solid=thin;
+        solid.opacityFlagsPad.w=0;
+        GpuMaterial thinFilm=thin;
+        thinFilm.thinFilmParams=float4(500,1.4,1,0);
+        GpuMaterial solidFilm=thinFilm;
+        solidFilm.opacityFlagsPad.w=0;
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float solidBase=evalBSDF(solid,n,n,n,t,b,n,t,b,false).x;
+        const float thinLayer=evalBSDF(thinFilm,n,n,n,t,b,n,t,b,false).x;
+        const float solidLayer=evalBSDF(solidFilm,n,n,n,t,b,n,t,b,false).x;
+        // F=.04 and Rwindow=1/13 at normal incidence. Recover the shared microfacet
+        // scale from the solid no-film query, then predict (1-t)A+tR at full film weight.
+        const float microfacetScale=solidBase/.04;
+        const float expected=.5*solidLayer+.5*(1.0/13.0)*microfacetScale;
+        pc.outputs[mode]=float4(thinLayer/expected,expected,thinLayer,microfacetScale);
+        return;
+    }
+    if (mode==72u) {
+        GpuMaterial probe=makeThinProbe(0,1,0,.64.xxx);
+        probe.coatColorWeight=float4(1,1,1,1);
+        probe.coatRoughAnisoIorDark=float4(0,0,1.6,0);
+        float means[2];
+        for(uint side=0;side<2u;++side) {
+            float3 n=float3(0,0,side==0u ? 1 : -1),t=float3(1,0,0),b=cross(n,t);
+            float3 wo=normalize(float3(sqrt(.75),0,side==0u ? .5 : -.5));
+            float sum=0;uint count=0;
+            for(uint attempt=0;attempt<256u;++attempt) {
+                RngState rng=makeRngState(123u,attempt);
+                BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,side!=0u,rng);
+                if(dot(sampled.direction,n)<0 && sampled.weight.x>0) {sum+=sampled.weight.x;++count;}
+            }
+            means[side]=count != 0u ? sum/count : 0;
+        }
+        pc.outputs[mode]=float4(means[0],means[1],0,0);
+        return;
+    }
+    if (mode==71u || mode==70u) {
+        const bool full=mode==71u;
+        GpuMaterial probe=makeThinProbe(0,full ? 1 : .5,1,1.0.xxx);
+        probe.coatColorWeight=float4(1,1,1,1);
+        probe.coatRoughAnisoIorDark=float4(0,0,1.6,0);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float sum=0;uint count=0;
+        for(uint attempt=0;attempt<256u;++attempt) {
+            RngState rng=makeRngState(123u,attempt);
+            BSDFSample sampled=sampleBSDF(probe,n,n,t,b,n,t,b,false,rng);
+            if(sampled.direction.z<0 && sampled.weight.x>0) {sum+=sampled.weight.x;++count;}
+        }
+        pc.outputs[mode]=float4(count != 0u ? sum/count : 0,count,0,0);
+        return;
+    }
+    if (mode==69u) {
+        GpuMaterial thin=makeThinProbe(0,.5,1,1.0.xxx);
+        GpuMaterial solid=thin;
+        solid.opacityFlagsPad.w=0;
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float thinValue=evalBSDF(thin,n,n,n,t,b,n,t,b,false).x;
+        float solidValue=evalBSDF(solid,n,n,n,t,b,n,t,b,false).x;
+        pc.outputs[mode]=float4(thinValue/solidValue,thinValue,solidValue,0);
+        return;
+    }
+    if (mode==68u) {
+        GpuMaterial probe=makeThinProbe(0,1,1,.64.xxx);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=normalize(float3(sqrt(.75),0,.5));
+        float sum=0;uint count=0;
+        for(uint attempt=0;attempt<256u;++attempt) {
+            RngState rng=makeRngState(123u,attempt);
+            BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,false,rng);
+            if(sampled.direction.z<0 && sampled.weight.x>0) {sum+=sampled.weight.x;++count;}
+        }
+        pc.outputs[mode]=float4(count != 0u ? sum/count : 0,count,0,0);
+        return;
+    }
+    if (mode==67u) {
+        GpuMaterial probe=makeThinProbe(0,1,1,1.0.xxx);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        uint reflected=0,total=0;
+        for(uint attempt=0;attempt<16384u;++attempt) {
+            RngState rng=makeRngState(123u,attempt);
+            BSDFSample sampled=sampleBSDF(probe,n,n,t,b,n,t,b,false,rng);
+            if(sampled.pdf>0 && sampled.weight.x>0) {
+                ++total;
+                if(sampled.direction.z>0) ++reflected;
+            }
+        }
+        pc.outputs[mode]=float4(total != 0u ? float(reflected)/total : 0,total,0,0);
+        return;
+    }
+    if (mode==66u) {
+        GpuMaterial probe=makeThinProbe(.2,1,1,1.0.xxx);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        uint transmitted=0,delta=0,valid=0;
+        float maxWeightError=0;
+        for(uint attempt=0;attempt<128u;++attempt) {
+            RngState rng=makeRngState(123u,attempt);
+            BSDFSample sampled=sampleBSDF(probe,n,n,t,b,n,t,b,false,rng);
+            if(sampled.direction.z<0) {
+                ++transmitted;
+                if(sampled.isDelta) ++delta;
+                if(sampled.pdf>0 && sampled.weight.x>0 && isfinite(sampled.weight.x)) {
+                    ++valid;
+                    const float expected=evalBSDF(probe,n,sampled.direction,n,t,b,n,t,b,false).x * abs(sampled.direction.z) / sampled.pdf;
+                    maxWeightError=max(maxWeightError,abs(sampled.weight.x-expected)/max(abs(expected),1.0e-6));
+                }
+            }
+        }
+        pc.outputs[mode]=float4(transmitted,delta,valid,maxWeightError);
+        return;
+    }
+    if (mode==65u) {
+        GpuMaterial probe=makeThinProbe(.2,1,1,1.0.xxx);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float3 wo=normalize(float3(1,0,1));
+        float3 wi=-wo;
+        float value=evalBSDF(probe,wo,wi,n,t,b,n,t,b,false).x;
+        float pdf=pdfBSDF(probe,wo,wi,n,t,b,n,t,b,false);
+        pc.outputs[mode]=float4(value,pdf,0,0);
+        return;
+    }
+    if (mode==64u) {
+        GpuMaterial probe=makeThinProbe(0,.5,1,1.0.xxx);
+        float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        float sum=0;uint count=0,delta=0;
+        for(uint attempt=0;attempt<64u;++attempt) {
+            RngState rng=makeRngState(123u,attempt);
+            BSDFSample sampled=sampleBSDF(probe,n,n,t,b,n,t,b,false,rng);
+            if(sampled.direction.z<0 && sampled.weight.x>0) {
+                sum+=sampled.weight.x;++count;
+                if(sampled.isDelta) ++delta;
+            }
+        }
+        pc.outputs[mode]=float4(count != 0u ? sum/count : 0,count,delta,0);
+        return;
+    }
     if (mode==63u) {
         SurfaceHit surface={};
         surface.normal=float3(0,0,1);
@@ -390,13 +542,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     if (mode>=27u) {
         // Conditional value of actual delta transmission samples. Fractional smooth (27) and
-        // thin-walled (28) materials have specular=1, transmission=.5, total=1.5. The solid
+        // smooth thin-walled (28) materials have specular=1, transmission=.5, total=1.5. The solid
         // interface applies camera-radiance 1/eta^2 transport; the thin wall has no net medium
-        // change. Full smooth glass (29) keeps Fresnel-split ownership. Counts prove real samples.
+        // change and carries the two-interface Fresnel series. Full smooth glass (29) keeps
+        // Fresnel-split ownership. Counts prove real samples.
         GpuMaterial deltaMat={};
         deltaMat.baseColorWeight=float4(1,1,1,0);
         deltaMat.specularColorWeight=float4(1,1,1,1);
-        deltaMat.specularRoughAnisoIor=float4(mode==28u ? .2 : 0,0,1.5,0);
+        deltaMat.specularRoughAnisoIor=float4(0,0,1.5,0);
         deltaMat.transmissionColorWeight=float4(1,1,1,mode==29u ? 1 : .5);
         deltaMat.transmissionParams=float4(0,0,0,0);
         deltaMat.coatColorWeight=float4(1,1,1,0);

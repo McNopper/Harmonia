@@ -20,8 +20,8 @@
 
 class ShaderDispatchFixture : public VulkanFixture {
   public:
-    /// One dispatch of @p shaderName from the test shader directory: a single workgroup of
-    /// 64 threads, a thread per mode. The @p outputCount float4 are read back; where the
+    /// One dispatch of @p shaderName from the test shader directory: enough 64-thread
+    /// workgroups for @p outputCount, one thread per mode. The outputs are read back; where the
     /// shader wrote nothing, a float4 is still the 0xCD pattern the buffer was filled with.
     [[nodiscard]] std::vector<sm::float4> runShader(const char* shaderName, std::size_t outputCount) {
         const auto& ctx = deviceCtx();
@@ -89,7 +89,8 @@ class ShaderDispatchFixture : public VulkanFixture {
         }
         vkCmdBindPipeline(*cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdPushConstants(*cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(address), &address);
-        vkCmdDispatch(*cmd, 1, 1, 1);
+        const auto groupCount = static_cast<std::uint32_t>((outputCount + 63U) / 64U);
+        vkCmdDispatch(*cmd, groupCount, 1, 1);
         VkMemoryBarrier2 memory{};
         memory.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
         memory.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;

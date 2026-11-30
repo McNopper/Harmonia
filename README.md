@@ -585,6 +585,17 @@ by their selection PMF and retain Fresnel transmission when the separate reflect
 interface. Dielectric and conductor closures are evaluated separately so it cannot leak between them.
 These rules are resolved after texture evaluation and pinned by evaluation/sampling oracles.
 
+**Thin-walled dielectric** uses the two-interface internal-reflection series from OpenPBR
+1.1.2 and Adobe's reference: `R = 2F/(1+F)` and `T = (1-F)/(1+F)`. Smooth sheets keep an
+undeflected delta transmission; rough sheets use a flipped GGX transmission lobe with matching
+evaluation/PDF, so ordinary transmitted NEE/MIS remains available. `transmission_color` is the
+normal-incidence absorption and is raised to the angle-dependent internal path length;
+`transmission_depth` is ignored. Coated sheets retain Adobe's distinct reflection and
+refraction IORs and the same absorption from either side; the optimized full-glass split divides
+its transmission conditional by `1-R` so those distinct IORs do not change energy ownership.
+The Fresnel-series reflection correction applies only to the translucent fraction of a
+partially transmitting sheet and is added after any thin-film reflection mix.
+
 **Layer stacking** follows OpenPBR's directional-albedo coupling rather than a linear
 blend: each lower layer is attenuated by the directional albedo of the layer above it
 (`R_out = R_top + (1 − E_top)·R_base`). The coat darkens the substrate by

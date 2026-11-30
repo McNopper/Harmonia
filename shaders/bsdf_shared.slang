@@ -31,12 +31,42 @@ struct BSDFSample {
 static const float kSmoothDielectricRoughness = 0.05;
 static const float kBsdfGrazingCosine = 1.0e-5;
 
-// Nondispersive exact-Snell and thin-sheet branches are discrete. The dispersive
-// sampled-microfacet branch retains its existing continuous queries here. Delta
-// samples are identified by isDelta; eval/pdf queries are solid-angle densities.
+// Nondispersive exact-Snell and smooth thin-sheet branches are discrete. Rough thin-wall
+// transmission is a continuous, undeflected GGX lobe (OpenPBR 1.1.2 §thin-wall dielectric).
 bool isDeltaTransmission(GpuMaterial mat) {
-    return mat.opacityFlagsPad.w > 0.5 ||
-        (mat.specularRoughAnisoIor.x < kSmoothDielectricRoughness && mat.transmissionParams.z <= 0.0);
+    return mat.specularRoughAnisoIor.x < kSmoothDielectricRoughness &&
+        (mat.opacityFlagsPad.w > 0.5 || mat.transmissionParams.z <= 0.0);
+}
+
+/// Total two-interface reflection of an infinitesimally thin dielectric sheet, including
+/// the complete internal-reflection ladder. With equal exterior media and no absorption,
+/// Rwindow = F + (1-F)²F/(1-F²) = 2F/(1+F). Adobe openpbr_thin_wall_fresnel uses the same
+/// closed form; Twindow = 1-Rwindow = (1-F)/(1+F).
+float openpbrThinWallReflectance(float eta, float cosTheta)
+{
+    const float F = fresnelDielectric(abs(cosTheta), eta);
+    return 2.0 * F / max(1.0 + F, 1.0e-6);
+}
+
+float openpbrThinWallTransmittance(float eta, float cosTheta)
+{
+    return 1.0 - openpbrThinWallReflectance(eta, cosTheta);
+}
+
+/// transmission_color is the sheet's normal-incidence absorption. Apply Beer-Lambert over
+/// the angle-dependent internal path, with transmission_depth ignored in thin-wall mode.
+/// This follows Adobe openpbr_compute_final_transmission_tint and OpenPBR §thin-wall dielectric.
+float3 openpbrThinWallTransmissionTint(float3 color, float cosTheta, float refractionEta)
+{
+    const float cosI = saturate(abs(cosTheta));
+    const float eta = max(abs(refractionEta), 1.0e-4);
+    const float sin2I = max(1.0 - cosI * cosI, 0.0);
+    const float sin2T = sin2I / (eta * eta);
+    if (sin2T >= 1.0) {
+        return 0.0.xxx;
+    }
+    const float relativePath = rsqrt(max(1.0 - sin2T, 1.0e-6));
+    return pow(saturate3(color), relativePath.xxx);
 }
 
 float3 saturate3(float3 v)
@@ -826,7 +856,8 @@ float fresnelGgxDirAlbedo(float NdotV, float f0, float alpha)
 /// Callers evaluate the dielectric and conductor closures separately, so metalness is 0 or 1.
 float3 evalReflectionMicrofacetThinFilm(float dielectricEta, float3 dielectricColor, float3 baseColor, float3 F82, float metalness,
                                         float3 wo, float3 wi, float alphaX, float alphaY,
-                                        float tfThicknessNm, float tfIor, float tfWeight)
+                                        float tfThicknessNm, float tfIor, float tfWeight,
+                                        float thinWallTransmission = 0.0)
 {
     if (wo.z <= 0.0 || wi.z <= 0.0) {
         return 0.0.xxx;
@@ -836,12 +867,20 @@ float3 evalReflectionMicrofacetThinFilm(float dielectricEta, float3 dielectricCo
     float3 glossyF0 = lerp(dielectricF0, baseColor, m);
     float3 h = normalize(wo + wi);
     float VoH = saturate(dot(wo, h));
+    const float dielectricF = fresnelDielectric(VoH, dielectricEta);
     float3 F = m <= 0.0
-             ? fresnelDielectric(VoH, dielectricEta) * dielectricColor
+             ? dielectricF * dielectricColor
              : mx_fresnel_F82(baseColor, F82, VoH);
     if (tfWeight > 0.0 && tfThicknessNm > 0.0) {
         float3 Ftf = thinFilmFresnel(m, dielectricF0, baseColor, F82, VoH, tfThicknessNm, max(tfIor, 1.0));
         F = lerp(F, Ftf, saturate(tfWeight));
+    }
+    if (m <= 0.0 && thinWallTransmission > 0.0) {
+        // Replace the translucent fraction AFTER the ordinary/thin-film mix. If A is that mixed
+        // result, Adobe's assembly is (1-t)A + t*Rwindow: the translucent fraction is not also
+        // left with its original front-interface reflection.
+        const float windowF = openpbrThinWallReflectance(dielectricEta, abs(wo.z));
+        F = lerp(F, windowF * dielectricColor, saturate(thinWallTransmission));
     }
     return evalReflectionMicrofacetWithFresnel(F, glossyF0, wo, wi, alphaX, alphaY);
 }

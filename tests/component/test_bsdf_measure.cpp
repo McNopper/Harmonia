@@ -11,14 +11,14 @@
 TEST_F(ShaderDispatchFixture, BsdfMeasure_DiscreteEventsHaveNoContinuousDensity) {
     const auto values = runShader("bsdf_measure_test.spv", 12U);
     ASSERT_EQ(values.size(), 12U);
-    for (auto i : {0U, 2U, 3U, 6U, 10U, 11U}) {
+    for (auto i : {0U, 2U, 6U, 10U}) {
         SCOPED_TRACE(i);
         EXPECT_EQ(values[i].x, 0.0F);
         EXPECT_EQ(values[i].y, 0.0F);
         EXPECT_EQ(values[i].z, 1.0F);
         EXPECT_GT(values[i].w, 0.0F);
     }
-    for (auto i : {1U, 4U, 5U, 7U, 8U, 9U}) {
+    for (auto i : {1U, 3U, 4U, 5U, 7U, 8U, 9U, 11U}) {
         SCOPED_TRACE(i);
         EXPECT_GT(values[i].x, 0.0F);
         EXPECT_GT(values[i].y, 0.0F);
@@ -72,18 +72,86 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalDeltaTransmissionCarriesValu
     // thin-walled (28) materials have specular=1, transmission=.5, total=1.5. At normal
     // incidence Fresnel(1.5)=.04, so the value/selection-PMF ratio before transport is
     // total*(1-F)=1.44. Camera-radiance transport through a solid interface divides by
-    // eta^2 (PBRT-v4 DielectricBxDF), making mode 27 exactly .64. A thin wall returns to
-    // the same exterior medium and has no net IOR transport factor, so mode 28 stays 1.44.
+    // eta^2 (PBRT-v4 DielectricBxDF), making mode 27 exactly .64. A smooth thin wall returns to
+    // the same exterior medium and has no net IOR transport factor, so mode 28 carries the
+    // two-interface transmittance 1.5*(1-F)/(1+F).
     // Full smooth glass (29) keeps its Fresnel ownership and conditional value 1/eta^2.
     for (uint32_t mode : {27U, 28U}) {
         SCOPED_TRACE(mode);
         ASSERT_GT(values[mode].y, 0.0F) << "no transmitted sample was measured";
-        const float expected = mode == 27U ? 0.64F : 1.44F;
+        const float expected = mode == 27U ? 0.64F : 1.5F * 0.96F / 1.04F;
         EXPECT_NEAR(values[mode].x, expected, 1.0e-5F);
     }
     ASSERT_GT(values[29].y, 0.0F);
     EXPECT_NEAR(values[29].x, 1.0F / 2.25F, 1.0e-6F)
         << "full smooth glass radiance transport matches PBRT smooth and rough limits";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTransport) {
+    const auto values = runShader("bsdf_measure_test.spv", 74U);
+    ASSERT_EQ(values.size(), 74U);
+
+    // Smooth fractional thin wall, eta=1.5 and transmission=.5: total=1.5 and
+    // Twindow=(1-F)/(1+F)=.96/1.04. The previous one-interface value was 1.44.
+    ASSERT_GT(values[64].y, 0.0F);
+    EXPECT_NEAR(values[64].x, 1.5F * 0.96F / 1.04F, 1.0e-5F);
+    EXPECT_EQ(values[64].z, values[64].y) << "smooth thin-wall transmission remains delta";
+
+    // Rough thin-wall transmission is an undeflected but roughened GGX lobe, not a delta.
+    EXPECT_GT(values[65].x, 0.0F) << "rough straight-through eval must exist";
+    EXPECT_GT(values[65].y, 0.0F) << "rough straight-through PDF must exist";
+    EXPECT_TRUE(std::isfinite(values[65].x) && std::isfinite(values[65].y));
+    // Independently evaluated at 45 degrees, roughness=.2, eta=1.5: exact Fresnel series,
+    // GGX D/G2, MaterialX directional-albedo compensation and bounded-VNDF solid-angle PDF.
+    EXPECT_NEAR(values[65].x, 90.10655F, 2.0e-3F);
+    EXPECT_NEAR(values[65].y, 35.18751F, 2.0e-3F);
+    ASSERT_GT(values[66].x, 0.0F);
+    EXPECT_EQ(values[66].y, 0.0F);
+    EXPECT_EQ(values[66].z, values[66].x);
+    EXPECT_LE(values[66].w, 1.0e-5F) << "sampled weight must equal f*|cos|/pdf";
+
+    // Full smooth glass uses Rwindow=2F/(1+F)=.076923... for the reflection branch.
+    ASSERT_GT(values[67].y, 0.0F);
+    EXPECT_NEAR(values[67].x, 0.08F / 1.04F, 0.006F);
+
+    // transmission_color is normal-incidence absorption. At 60 degrees, eta=1.5,
+    // cos(theta_t)=sqrt(2/3), so tint=.64 is raised to 1/cos(theta_t).
+    ASSERT_GT(values[68].y, 0.0F);
+    const float expectedTint = std::pow(0.64F, 1.0F / std::sqrt(2.0F / 3.0F));
+    EXPECT_NEAR(values[68].x, expectedTint, 1.0e-5F);
+
+    // The translucent half of a fractional thin wall replaces F with Rwindow;
+    // the other half retains the ordinary opaque-interface reflection.
+    ASSERT_GT(values[69].z, 0.0F);
+    const float expectedReflectionRatio = (0.04F + 0.5F * (0.08F / 1.04F - 0.04F)) / 0.04F;
+    EXPECT_NEAR(values[69].x, expectedReflectionRatio, 1.0e-5F);
+
+    // Full coat, base IOR 1.5 / coat IOR 1.6. Reflection uses 16/15 (F0=1/961),
+    // while transmission uses 1.5. Fractional transmission carries total*Twindow.
+    ASSERT_GT(values[70].y, 0.0F);
+    EXPECT_NEAR(values[70].x, 2.5F * 0.96F / 1.04F, 1.0e-5F);
+    // In the optimized full-glass split, the transmission conditional is
+    // Twindow/(1-Rwindow)=12/13 divided by 480/481, with total=2.
+    ASSERT_GT(values[71].y, 0.0F);
+    EXPECT_NEAR(values[71].x, 1.85F, 1.0e-5F);
+
+    // Thin walls have identical absorption from either side, including under a coat.
+    const float coatedCosT = std::sqrt(1.0F - 0.75F / (1.6F * 1.6F));
+    const float coatedPath = 1.0F / coatedCosT;
+    const float coatedRs = std::pow((0.5F - 1.6F * coatedCosT) / (0.5F + 1.6F * coatedCosT), 2.0F);
+    const float coatedRp = std::pow((1.6F * 0.5F - coatedCosT) / (1.6F * 0.5F + coatedCosT), 2.0F);
+    const float coatedF = 0.5F * (coatedRs + coatedRp);
+    const float coatedWindowT = (1.0F - coatedF) / (1.0F + coatedF);
+    const float expectedCoatedTint = 2.0F * std::pow(0.64F, coatedPath) * coatedWindowT;
+    EXPECT_NEAR(values[72].x, expectedCoatedTint, 1.0e-5F);
+    EXPECT_NEAR(values[72].y, expectedCoatedTint, 1.0e-5F);
+
+    // At full thin-film weight the reference is (1-t)Ftf + t*Rwindow. The shader
+    // recovers their shared microfacet scale from the solid no-film query and compares
+    // the actual thin-wall result against that independently predicted value.
+    ASSERT_GT(values[73].w, 0.0F);
+    EXPECT_NEAR(values[73].z, values[73].y, std::abs(values[73].y) * 1.0e-6F);
+    EXPECT_NEAR(values[73].x, 1.0F, 1.0e-5F);
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_BulkSubsurfaceEntryDoesNotDuplicateDielectricReflection) {
