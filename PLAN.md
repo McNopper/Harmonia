@@ -75,6 +75,13 @@ The plans of the sibling repositories are `slang-math/PLAN.md`, `Aether/PLAN.md`
   before release. Local preflight also exposed conversion/static-initialization fixes; release is
   not approved until the final full matrix and rendering evidence pass without hiding the two
   documented diagnostics.
+- **OpenPBR 1.2 cross-check:** official `main` and the latest release remain 1.1.2 (`51b14a8`);
+  `dev_1.2` (`b4023c4`) is explicitly unreleased. Its draft `#253` absorption-darkening change does
+  not alter case 13's green channel (`coat_color.green=1`), and case 13's unit coat weight and zero
+  transmission exclude the partial-coat and `#247` refraction changes. The draft lists no new
+  directional-`Ecoat` solution for the furnace residual. A future 1.2 migration must coherently
+  cover its absorption, decoupled-refraction, transmission-scatter, emission, input-clamp and metal
+  semantics; nothing from the development branch is cherry-picked into the 1.1.2 implementation.
 - **Implementation work:** two animation-scaling investigations from the dense-scene stress
   test are approved (section 5.1). Other work arrives as defects, as parity failures or from the
   external waits below.
