@@ -70,11 +70,12 @@ The plans of the sibling repositories are `slang-math/PLAN.md`, `Aether/PLAN.md`
 - **Release blocked / research consolidation:** dense binary64 bounded-VNDF quadrature (990
   training, 252 off-grid validation points) rejected both direct rational and endpoint-preserving
   Chebyshev replacement fits. The final SVD degree-10 candidate had held-out MAE .44583 and max
-  error .99652; no inferior fit, LUT or per-hit Monte Carlo was adopted. The earlier 15/15 parity,
-  native four-view and gallery evidence predates the glossy-base correction and must be refreshed
-  before release. Local preflight also exposed conversion/static-initialization fixes; release is
-  not approved until the final full matrix and rendering evidence pass without hiding the two
-  documented diagnostics.
+  error .99652; no inferior fit, LUT or per-hit Monte Carlo was adopted. Residual-only Chebyshev
+  fits also failed off-grid validation, while robust fixed quadrature required impractical 24×24
+  nodes. Fresh manifest parity is 15/15 and the same-input four-view comparison is effectively
+  unchanged (absolute SSIM deltas below .000008 and MAE deltas below .0017/255); the README gallery
+  still predates the glossy-base correction. Local preflight also exposed conversion/static-initialization fixes; release is not
+  approved until the final rendering evidence passes without hiding the two documented diagnostics.
 - **OpenPBR 1.2 cross-check:** official `main` and the latest release remain 1.1.2 (`51b14a8`);
   `dev_1.2` (`b4023c4`) is explicitly unreleased. Its draft `#253` absorption-darkening change does
   not alter case 13's green channel (`coat_color.green=1`), and case 13's unit coat weight and zero
@@ -215,10 +216,10 @@ view; SSIM decreases at the current noise level and is retained rather than hidd
 
 | View | Native size | SSIM | MAE (1/255) |
 |------|-------------|------|-------------|
-| Title | 1820×1024 | 0.533562 | 22.713 |
-| MeetMAT | 2880×1620 | 0.428180 | 23.733 |
-| Top-down | 2880×1620 | 0.500002 | 29.474 |
-| Scissors/mug | 2880×1620 | 0.598235 | 24.562 |
+| Title | 1820×1024 | 0.533560 | 22.713 |
+| MeetMAT | 2880×1620 | 0.428172 | 23.731 |
+| Top-down | 2880×1620 | 0.500000 | 29.474 |
+| Scissors/mug | 2880×1620 | 0.598231 | 24.562 |
 
 Theia/Hyperion parity is **not accepted** for this external scene at 320×240 and 256
 samples/frames. Title passes mean/Rel-MSE/histogram but has SSIM 0.568611. MeetMAT fails
