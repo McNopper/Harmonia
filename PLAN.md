@@ -175,12 +175,14 @@ OpenPBR Surface 1.1.2 is implemented ([README: Material
 model](README.md#material-model--openpbr-surface-v112)). The active conformance work is
 the Shader Playground checkpoint below, followed by the future 1.2 switch-over.
 
-### OpenPBR Shader Playground alignment — 2026-11-28 checkpoint
+### OpenPBR Shader Playground alignment — 2026-12-01 consolidated checkpoint
 
-**Stable continuation point.** Harmonia commit `2adbe85486007fecdc06c59becc2c0d793326938`
-contains the verified BSDF/integrator corrections and their regression tests. Hyperion and
-Theia consume that checkout through `FETCHCONTENT_SOURCE_DIR_HARMONIA` for this work. The
-published `v1.0.0-pre-alpha` tags remain the backup and are not moved by this campaign.
+**Stable continuation point.** The current rendering-code checkpoint is Harmonia
+`4be47c2d41889b79f57e289c09bc77f5f2117616`, Hyperion
+`0793cccf420faf01a9a0467c5acc9b08d6fff14a` and Theia
+`19ccd09fc4a95fae8012a4409d355a66ba69b0c2`; later documentation-only revisions do not change the
+rendering code. Hyperion and Theia consume these checkouts through the local dependency overrides.
+The published `v1.0.0-pre-alpha` tags remain the backup and are not moved by this campaign.
 Large scene assemblies and captures stay outside the repositories; the source DPEL revision
 is `50afea120244f83294e16320f0366676fcfaed70`.
 
@@ -221,11 +223,15 @@ view; SSIM decreases at the current noise level and is retained rather than hidd
 | Top-down | 2880×1620 | 0.500000 | 29.474 |
 | Scissors/mug | 2880×1620 | 0.598231 | 24.562 |
 
-Theia/Hyperion parity is **not accepted** for this external scene at 320×240 and 256
-samples/frames. Title passes mean/Rel-MSE/histogram but has SSIM 0.568611. MeetMAT fails
-with default Theia at mean 277.663, Rel-MSE 61571.04 and SSIM 0.389465. Disabling ReSTIR
-PT/DI reduces those to 58.979, 139.477 and 0.385747: the extreme fireflies are dominated
-by Theia's reuse policy, but low-budget SSIM still fails. No tolerance is loosened.
+Fresh external-scene Theia/Hyperion EXR comparisons at 320×240 and 256 samples/frames retain the
+same limits. Title's default result is mean 30.918, Rel-MSE 10.621, SSIM .552965 and histogram
+.997252; classic PT has SSIM .553112. MeetMAT's default improves the old extreme firefly burden to
+mean 67.953 and Rel-MSE 28.943 (previously 277.663 and 61571.04), with SSIM .385163 and histogram
+.996556; classic PT gives 66.310, 205.677 and .379328. Same-budget different-seed controls give
+Hyperion/Theia self-noise SSIM .634261/.626998 on Title and .446504/.427039 on MeetMAT. Averaging
+the two existing seeds per renderer gives a 512-equivalent Title result that passes all four limits,
+including SSIM .605351; MeetMAT reaches .434551 and remains noise-dominated. No ReSTIR or fixed
+visibility defect is demonstrated by these residuals, and no tolerance is loosened.
 
 #### Next actions, in order
 
