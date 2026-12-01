@@ -147,11 +147,489 @@ float deltaReflectionMean(GpuMaterial probe, float3 wo,
     return count != 0u ? sum/count : 0;
 }
 
+GpuMaterial makeExactCoatedRoughThinWall() {
+    // Match work/adobe_oracle/constant_jar.materials.toml through Aether defaults
+    // and MaterialLibrary.cpp's GpuMaterial packing. No production material override.
+    GpuMaterial probe={};
+    probe.baseColorWeight=float4(.8,.8,.8,1);
+    probe.baseMetalnessDiffRough=float4(0,0,0,0);
+    probe.specularColorWeight=float4(1,1,1,.5);
+    probe.specularRoughAnisoIor=float4(.3,0,1.0010000467300415,0);
+    probe.transmissionColorWeight=float4(.9723213911056519,1,.949999988079071,.9800000190734863);
+    probe.transmissionParams=float4(1.0000000474974514e-5,.3,0,20);
+    probe.transmissionScatter=float4(1,.9999899864196777,.9999899864196777,0);
+    probe.subsurfaceColorWeight=float4(.5080849528312683,.831602931022644,.9740633964538574,0);
+    probe.subsurfaceRadiusScale=float4(1,.5,.25,1.0000000474974514e-5);
+    probe.coatColorWeight=float4(1,1,1,1);
+    probe.coatRoughAnisoIorDark=float4(.1,0,1.4700000286102295,1);
+    probe.fuzzColorWeight=float4(1,1,1,0);
+    probe.fuzzRoughPad=float4(.5,0,0,0);
+    probe.thinFilmParams=float4(500,1.4,0,0);
+    probe.emissionColorLum=float4(1,1,1,0);
+    probe.textureIndices=probe.textureIndices2=probe.textureIndices3=probe.textureIndices4=kNoTexture.xxxx;
+    probe.opacityFlagsPad=float4(1,0,0,1);
+    return probe;
+}
+
+float3 sphericalDirectionalAlbedo(GpuMaterial probe, float3 wo, bool exiting, bool unitLambertian = false) {
+    // Deterministic equal-area quadrature over BOTH hemispheres. On each hemisphere
+    // z is uniform in [0,1], phi is uniform in [0,2pi), and dω = dz dphi. Since the
+    // cosine is z, E = 2pi/(Nphi*Nz) * sum(f*z) over the two hemispheres.
+    const uint phiSteps=128u,zSteps=128u;
+    const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+    float3 sum=0.0.xxx;
+    for(uint iz=0u;iz<zSteps;++iz) {
+        const float z=(float(iz)+.5)/float(zSteps);
+        const float r=sqrt(max(1-z*z,0));
+        float3 rowSum=0.0.xxx;
+        for(uint ip=0u;ip<phiSteps;++ip) {
+            const float phi=2*kPi*(float(ip)+.5)/float(phiSteps);
+            const float3 upper=float3(r*cos(phi),r*sin(phi),z);
+            const float3 wiU=toWorld(upper,t,b,n);
+            const float3 wiL=toWorld(float3(upper.x,upper.y,-upper.z),t,b,n);
+            const float3 fU=unitLambertian ? kInvPi.xxx : evalBSDF(probe,wo,wiU,n,t,b,n,t,b,exiting);
+            const float3 fL=unitLambertian ? 0.0.xxx : evalBSDF(probe,wo,wiL,n,t,b,n,t,b,exiting);
+            rowSum+=(fU+fL)*z;
+        }
+        sum+=rowSum;
+    }
+    return sum*(2*kPi/float(phiSteps*zSteps));
+}
+
+float4 sampledSphericalDirectionalAlbedo(GpuMaterial probe, float3 wo, bool exiting) {
+    // E = integral(f*|cos| dwi) is exactly E_sample[weight], because
+    // sampleBSDF returns f*|cos|/pdf for continuous events. The exact test
+    // materials have no delta events. Four independent batches expose finite-
+    // sample precision instead of hiding it in a tolerance.
+    const uint batchCount=4u,sampleCount=65536u;
+    float3 means[batchCount];
+    for(uint batch=0u;batch<batchCount;++batch) {
+        float3 sum=0.0.xxx;
+        for(uint attempt=0u;attempt<sampleCount;++attempt) {
+            RngState rng=makeRngState(991u+batch*7919u,attempt);
+            const BSDFSample sampled=sampleBSDF(probe,wo,
+                float3(0,0,1),float3(1,0,0),float3(0,1,0),
+                float3(0,0,1),float3(1,0,0),float3(0,1,0),exiting,rng);
+            sum+=sampled.weight;
+        }
+        means[batch]=sum/float(sampleCount);
+    }
+    float3 mean=0.0.xxx;
+    for(uint batch=0u;batch<batchCount;++batch) mean+=means[batch];
+    mean/=float(batchCount);
+    float spread=0;
+    for(uint batch=0u;batch<batchCount;++batch) spread=max(spread,maxComp(abs(means[batch]-mean)));
+    return float4(mean,spread);
+}
+
+float4 sampledCoatAndBaseGreen(GpuMaterial full, GpuMaterial coatOnly, float3 wo) {
+    const uint batchCount=4u,sampleCount=65536u;
+    const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+    float3 ns,ts,bs;
+    orientFrame(wo,n,t,b,ns,ts,bs);
+    float4 sums=0.0.xxxx;
+    for(uint batch=0u;batch<batchCount;++batch) {
+        for(uint attempt=0u;attempt<sampleCount;++attempt) {
+            RngState rng=makeRngState(991u+batch*7919u,attempt);
+            const BSDFSample sampled=sampleBSDF(full,wo,n,t,b,n,t,b,false,rng);
+            if(sampled.pdf<=0) continue;
+            const float cosine=abs(dot(sampled.direction,ns));
+            const float fullValue=evalBSDF(full,wo,sampled.direction,n,t,b,n,t,b,false).y;
+            const float coatValue=evalBSDF(coatOnly,wo,sampled.direction,n,t,b,n,t,b,false).y;
+            const float baseValue=fullValue-coatValue;
+            const float scale=cosine/sampled.pdf;
+            sums.x+=coatValue*scale;
+            if(dot(sampled.direction,ns)>0) sums.y+=baseValue*scale;
+            else sums.z+=baseValue*scale;
+            sums.w+=fullValue*scale;
+        }
+    }
+    return sums/float(batchCount*sampleCount);
+}
+
+/// Actual smooth dispersion must produce three geometrically distinct Snell
+/// clusters on both sides of a solid interface. Expected directions use literal
+/// IORs and the library refract(), not the production dispersion helper.
+float4 dispersiveDirectionClusters(bool exiting) {
+    GpuMaterial probe=makeThinProbe(0,1,1,1.0.xxx);
+    probe.opacityFlagsPad.w=0;
+    probe.transmissionParams=float4(0,0,1,9);
+    const float3 n=exiting ? float3(0,0,-1) : float3(0,0,1);
+    const float3 t=float3(1,0,0);
+    const float3 b=exiting ? float3(0,-1,0) : float3(0,1,0);
+    const float3 wo=exiting ? float3(.5,0,-sqrt(.75)) : normalize(float3(1,0,1));
+    const float3 woL=toLocal(wo,t,b,n);
+    const float3 etas=float3(1.4444444444,1.5,1.5555555556);
+    float3 expected[3];
+    for(uint ch=0u;ch<3u;++ch) {
+        const float etaRatio=exiting ? etas[ch] : 1.0/etas[ch];
+        expected[ch]=refract(-woL,float3(0,0,1),etaRatio);
+    }
+    uint counts[3]={0u,0u,0u};
+    uint invalid=0u;
+    for(uint attempt=0u;attempt<256u;++attempt) {
+        RngState rng=makeRngState(8441u,attempt);
+        const BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,exiting,rng);
+        const float3 local=toLocal(sampled.direction,t,b,n);
+        if(local.z>=0) continue; // Separate continuous reflection lobe.
+        const bool finite=all(isfinite(sampled.weight)) && isfinite(sampled.pdf) && all(isfinite(sampled.direction));
+        if(sampled.isDelta || !finite || sampled.pdf<=0 || maxComp(sampled.weight)<=0) {
+            ++invalid;
+            continue;
+        }
+        uint best=0u;
+        float bestDistance=1.0e30;
+        for(uint ch=0u;ch<3u;++ch) {
+            const float distance=length(local-expected[ch]);
+            if(distance<bestDistance) {
+                bestDistance=distance;
+                best=ch;
+            }
+        }
+        if(bestDistance>.005) ++invalid;
+        else ++counts[best];
+    }
+    return float4(counts[0],counts[1],counts[2],invalid);
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=113u) return;
+    if (mode>=161u) return;
+    if(mode==158u || mode==159u) {
+        pc.outputs[mode]=dispersiveDirectionClusters(mode==159u);
+        return;
+    }
+    if(mode==160u) {
+        // specular_weight=0 is an index-matched interface. Dispersion at IOR 1
+        // has no physical meaning and must not recreate reflection/transport.
+        GpuMaterial probe=makeThinProbe(0,1,0,1.0.xxx);
+        probe.opacityFlagsPad.w=0;
+        probe.transmissionParams=float4(0,0,1,20);
+        float etaError=0;
+        for(uint ch=0u;ch<3u;++ch) etaError=max(etaError,abs(openpbrDispersionEtaS(1,probe,ch)-1));
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(.999847695,0,.017452406));
+        const float3 wi=reflect(-wo,n);
+        const float3 reflected=evalBSDF(probe,wo,wi,n,t,b,n,t,b,false);
+        float sampledReflection=0;
+        uint invalid=0u;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(8441u,attempt);
+            const BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,false,rng);
+            if(!all(isfinite(sampled.weight)) || !isfinite(sampled.pdf) || !all(isfinite(sampled.direction))) ++invalid;
+            if(sampled.direction.z>0) sampledReflection=max(sampledReflection,maxComp(abs(sampled.weight)));
+        }
+        pc.outputs[mode]=float4(etaError,maxComp(abs(reflected)),sampledReflection,invalid);
+        return;
+    }
+    if(mode==157u) {
+        // Nonzero coated reflection known answer. Derive each relative-IOR Fresnel
+        // value directly instead of calling the dispersed thin-film wrapper under test.
+        GpuMaterial probe=makeThinProbe(.2,1,1,1.0.xxx);
+        probe.opacityFlagsPad.w=0;
+        probe.coatColorWeight=float4(1,1,1,1);
+        probe.coatRoughAnisoIorDark=float4(0,0,1.6,1);
+        probe.transmissionParams=float4(0,.2,1,20);
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        const float3 wi=normalize(float3(-.75,0,.35));
+        const float3 actual=evalBSDF(probe,wo,wi,n,t,b,n,t,b,false);
+        float alphaX,alphaY,coatAlphaX,coatAlphaY;
+        computeAlpha(.2,0,alphaX,alphaY);
+        computeAlpha(0,0,coatAlphaX,coatAlphaY);
+        const float coatF=fresnelDielectric(wo.z,1.6);
+        const float3 coat=evalReflectionMicrofacetDielectric(1.6,1.0.xxx,wo,wi,coatAlphaX,coatAlphaY);
+        const float VoH=saturate(dot(wo,normalize(wo+wi)));
+        const float3 etas=float3(1.0633333333,1.0666666667,1.07);
+        float3 expected=coat;
+        for(uint ch=0u;ch<3u;++ch) {
+            const float eta=etas[ch];
+            const float F=fresnelDielectric(VoH,eta);
+            const float F0=iorToF0(eta).x;
+            const float3 base=evalReflectionMicrofacetWithFresnel(F.xxx,F0.xxx,wo,wi,alphaX,alphaY);
+            expected[ch]+=(1-coatF)*base[ch];
+        }
+        const float relativeError=maxComp(abs(actual-expected))/max(maxComp(abs(expected)),1e-6);
+        pc.outputs[mode]=float4(relativeError,maxComp(actual),maxComp(expected),maxComp(abs(actual-expected)));
+        return;
+    }
+    if(mode==155u || mode==156u) {
+        // OpenPBR 1.1.2 reduction: f_SSS carries (1-T)S. Exercise the actual
+        // lobe-selection PMF and conditional delta-entry weight independently.
+        const float transmission=mode==155u ? .17308 : .5;
+        GpuMaterial sss={};
+        sss.baseColorWeight=float4(0,0,0,1);
+        sss.specularColorWeight=float4(1,1,1,1);
+        sss.specularRoughAnisoIor=float4(0,0,1.5,0);
+        sss.transmissionColorWeight=float4(1,1,1,transmission);
+        sss.subsurfaceColorWeight=float4(1,1,1,1);
+        sss.subsurfaceRadiusScale=float4(1,.5,.25,.01);
+        sss.coatColorWeight=float4(1,1,1,0);
+        sss.fuzzColorWeight=float4(1,1,1,0);
+        sss.textureIndices=sss.textureIndices2=sss.textureIndices3=sss.textureIndices4=kNoTexture.xxxx;
+        sss.opacityFlagsPad=float4(1,0,.25,0);
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const uint sampleCount=65536u;
+        float entrySum=0;
+        float firstEntryWeight=0;
+        uint entryCount=0u,invalidCount=0u;
+        for(uint attempt=0u;attempt<sampleCount;++attempt) {
+            RngState rng=makeRngState(1771u,attempt);
+            const BSDFSample sampled=sampleBSDF(sss,n,n,t,b,n,t,b,false,rng);
+            const bool finite=all(isfinite(sampled.weight)) && isfinite(sampled.pdf) &&
+                all(isfinite(sampled.direction)) && all(isfinite(sampled.mediumSigmaT)) &&
+                all(isfinite(sampled.mediumAlbedo)) && isfinite(sampled.mediumG) && isfinite(sampled.mediumEta);
+            if(!finite) ++invalidCount;
+            if(sampled.entersMedium) {
+                entrySum+=sampled.weight.y;
+                ++entryCount;
+                if(entryCount==1u) firstEntryWeight=sampled.weight.y;
+                else if(abs(sampled.weight.y-firstEntryWeight)>1e-6) ++invalidCount;
+                if(!sampled.isDelta || sampled.pdf<=0 || sampled.weight.y<=0 || sampled.direction.z>=0) ++invalidCount;
+            }
+        }
+        // The smooth entry is deterministic. Use its actual value plus a constancy
+        // guard for the tight oracle; a float32 sum of 65536 events has visible
+        // accumulation error at the 1e-6 assertion scale.
+        const float conditional=firstEntryWeight;
+        pc.outputs[mode]=float4(conditional,entrySum/float(sampleCount),entryCount,invalidCount);
+        return;
+    }
+    if (mode>=151u) {
+        if(mode>=155u) return;
+        if(mode==151u) {
+            GpuMaterial dispersed=makeThinProbe(.2,1,1,1.0.xxx);
+            dispersed.opacityFlagsPad.w=0;
+            dispersed.coatColorWeight=float4(1,1,1,1);
+            dispersed.coatRoughAnisoIorDark=float4(0,0,1.6,1);
+            dispersed.transmissionParams=float4(0,.2,1e-6,20);
+            GpuMaterial reference=dispersed;
+            reference.transmissionParams.z=0;
+            const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+            const float3 wo=normalize(float3(1,0,1)),wi=-wo;
+            const float3 transA=evalBSDF(dispersed,wo,wi,n,t,b,n,t,b,false);
+            const float3 transB=evalBSDF(reference,wo,wi,n,t,b,n,t,b,false);
+            const float pdfA=pdfBSDF(dispersed,wo,wi,n,t,b,n,t,b,false);
+            const float pdfB=pdfBSDF(reference,wo,wi,n,t,b,n,t,b,false);
+            const float3 reflA=evalBSDF(dispersed,wo,wo,n,t,b,n,t,b,false);
+            const float3 reflB=evalBSDF(reference,wo,wo,n,t,b,n,t,b,false);
+            const float transError=maxComp(abs(transA-transB))/max(maxComp(abs(transB)),1e-6);
+            const float pdfError=abs(pdfA-pdfB)/max(abs(pdfB),1e-6);
+            const float reflError=maxComp(abs(reflA-reflB))/max(maxComp(abs(reflB)),1e-6);
+            const float knownAnswerGuard=min(min(maxComp(abs(transB)),maxComp(abs(reflB))),pdfB);
+            pc.outputs[mode]=float4(transError,pdfError,reflError,knownAnswerGuard);
+            return;
+        }
+        const uint sourceMode=147u+(mode-152u);
+        const float roughness=sourceMode==147u ? 0 : .2;
+        const float depth=sourceMode==149u ? .01 : 0;
+        GpuMaterial probe=makeThinProbe(roughness,1,1,1.0.xxx);
+        probe.opacityFlagsPad.w=0;
+        probe.transmissionParams=float4(depth,roughness,1,20);
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        uint valid=0u,delta=0u,nullSamples=0u,nonFinite=0u;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(8441u,attempt);
+            const BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,false,rng);
+            const bool finite=all(isfinite(sampled.weight)) && isfinite(sampled.pdf) &&
+                all(isfinite(sampled.direction)) && all(isfinite(sampled.mediumSigmaT)) &&
+                all(isfinite(sampled.mediumAlbedo)) && isfinite(sampled.mediumG) && isfinite(sampled.mediumEta);
+            if(!finite) ++nonFinite;
+            if(sampled.isDelta) ++delta;
+            if(!sampled.isDelta && finite && sampled.pdf>0 && maxComp(sampled.weight)>0) ++valid;
+            else if(!sampled.isDelta) ++nullSamples;
+        }
+        pc.outputs[mode]=float4(valid,delta,nullSamples,nonFinite);
+        return;
+    }
+    if (mode>=147u) {
+        const float roughness=mode==147u ? 0 : .2;
+        const float depth=mode==147u || mode==148u ? 0 : .01;
+        GpuMaterial probe=makeThinProbe(roughness,1,1,1.0.xxx);
+        probe.opacityFlagsPad.w=0;
+        probe.transmissionParams=float4(depth,roughness,1,20);
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1));
+        if(mode==150u) {
+            // This control must be smooth apart from dispersion; roughness .2
+            // would make glassMode false without exercising the dispersion gate.
+            probe.specularRoughAnisoIor.x=0;
+            probe.transmissionParams.y=0;
+            float diffuseWeight,subsurfaceWeight,specularWeight,metalWeight,transmissionWeight,coatWeight,fuzzWeight,diffuseTransWeight;
+            bool mirrorMode,glassMode;
+            computeLobeWeights(probe,diffuseWeight,subsurfaceWeight,specularWeight,metalWeight,transmissionWeight,coatWeight,fuzzWeight,diffuseTransWeight,mirrorMode,glassMode);
+            uint mediumCount=0u,deltaCount=0u,nonFiniteCount=0u;
+            for(uint attempt=0u;attempt<256u;++attempt) {
+                RngState rng=makeRngState(8441u,attempt);
+                const BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,false,rng);
+                const bool finite=all(isfinite(sampled.weight)) && isfinite(sampled.pdf) &&
+                    all(isfinite(sampled.direction)) && all(isfinite(sampled.mediumSigmaT)) &&
+                    all(isfinite(sampled.mediumAlbedo)) && isfinite(sampled.mediumG) && isfinite(sampled.mediumEta);
+                const bool validContinuous=!sampled.isDelta && finite && sampled.pdf>0 && maxComp(sampled.weight)>0;
+                if(sampled.entersMedium && validContinuous) ++mediumCount;
+                if(sampled.isDelta) ++deltaCount;
+                if(!finite) ++nonFiniteCount;
+            }
+            pc.outputs[mode]=float4(glassMode ? 1 : 0,mediumCount,deltaCount,nonFiniteCount);
+            return;
+        }
+        uint validContinuous=0u,deltaCount=0u;
+        float maxRelativePdfError=0,maxRelativeWeightError=0;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(8441u,attempt);
+            const BSDFSample sampled=sampleBSDF(probe,wo,n,t,b,n,t,b,false,rng);
+            if(sampled.isDelta) ++deltaCount;
+            if(!sampled.isDelta && sampled.pdf>0 && isfinite(sampled.pdf) && maxComp(sampled.weight)>0 &&
+               all(isfinite(sampled.weight)) && all(isfinite(sampled.direction))) {
+                ++validContinuous;
+                float3 ns,ts,bs;
+                orientFrame(wo,n,t,b,ns,ts,bs);
+                const float expectedPdf=pdfBSDF(probe,wo,sampled.direction,n,t,b,n,t,b,false);
+                const float3 expectedWeight=evalBSDF(probe,wo,sampled.direction,n,t,b,n,t,b,false)
+                    * (abs(dot(sampled.direction,ns))/expectedPdf);
+                maxRelativePdfError=max(maxRelativePdfError,abs(sampled.pdf-expectedPdf)/max(expectedPdf,1e-6));
+                maxRelativeWeightError=max(maxRelativeWeightError,
+                    maxComp(abs(sampled.weight-expectedWeight))/max(maxComp(expectedWeight),1e-6));
+            }
+        }
+        pc.outputs[mode]=float4(maxRelativePdfError,maxRelativeWeightError,validContinuous,deltaCount);
+        return;
+    }
+    if (mode>=140u) {
+        GpuMaterial probe=makeThinProbe(0,1,1,1.0.xxx);
+        probe.coatColorWeight=float4(1,1,1,1);
+        probe.coatRoughAnisoIorDark=float4(.1,0,1.47,1);
+        if (mode==141u) {
+            probe.specularRoughAnisoIor.x=.049;
+            probe.coatColorWeight.w=0;
+        } else if (mode==142u) {
+            probe.specularRoughAnisoIor.x=.051;
+            probe.coatColorWeight.w=0;
+        } else if (mode==143u || mode==146u) {
+            probe.opacityFlagsPad.w=0;
+        } else if (mode==144u) {
+            probe.coatColorWeight.w=0;
+        }
+        float diffuseWeight,subsurfaceWeight,specularWeight,metalWeight,transmissionWeight,coatWeight,fuzzWeight,diffuseTransWeight;
+        bool mirrorMode,glassMode;
+        computeLobeWeights(probe,diffuseWeight,subsurfaceWeight,specularWeight,metalWeight,transmissionWeight,coatWeight,fuzzWeight,diffuseTransWeight,mirrorMode,glassMode);
+        uint deltaCount=0u,validContinuous=0u,nonFiniteCount=0u;
+        float maxRelativePdfError=0,maxRelativeWeightError=0;
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rng=makeRngState(7331u,attempt);
+            const BSDFSample sampled=sampleBSDF(probe,n,n,t,b,n,t,b,false,rng);
+            if(sampled.isDelta) ++deltaCount;
+            if(!all(isfinite(sampled.weight)) || !isfinite(sampled.pdf)) ++nonFiniteCount;
+            if(!sampled.isDelta && sampled.pdf>0 && isfinite(sampled.pdf) && maxComp(sampled.weight)>0 &&
+               all(isfinite(sampled.weight)) && all(isfinite(sampled.direction))) {
+                ++validContinuous;
+                if(mode>=145u) {
+                    const float expectedPdf=pdfBSDF(probe,n,sampled.direction,n,t,b,n,t,b,false);
+                    const float3 expectedWeight=evalBSDF(probe,n,sampled.direction,n,t,b,n,t,b,false)
+                        * (abs(sampled.direction.z)/expectedPdf);
+                    maxRelativePdfError=max(maxRelativePdfError,abs(sampled.pdf-expectedPdf)/max(expectedPdf,1e-6));
+                    maxRelativeWeightError=max(maxRelativeWeightError,
+                        maxComp(abs(sampled.weight-expectedWeight))/max(maxComp(expectedWeight),1e-6));
+                }
+            }
+        }
+        if(mode>=145u) {
+            pc.outputs[mode]=float4(maxRelativePdfError,maxRelativeWeightError,validContinuous,nonFiniteCount);
+            return;
+        }
+        pc.outputs[mode]=float4(isDeltaTransmission(probe) ? 1 : 0,glassMode ? 1 : 0,deltaCount,validContinuous);
+        return;
+    }
+    if (mode>=137u) {
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        if (mode==139u) {
+            GpuMaterial halfTint=makeThinProbe(0,.5,1,.5.xxx);
+            const float transmitted=transmittedMean(halfTint,n,n,t,b,n,t,b,false);
+            pc.outputs[mode]=float4(transmitted,0,0,0);
+            return;
+        }
+        if (mode==137u) {
+            GpuMaterial black=makeThinProbe(0,1,1,0.0.xxx);
+            float sum=0;
+            const uint sampleCount=65536u;
+            for(uint attempt=0u;attempt<sampleCount;++attempt) {
+                RngState rng=makeRngState(123u,attempt);
+                const BSDFSample sampled=sampleBSDF(black,n,n,t,b,n,t,b,false,rng);
+                sum+=sampled.weight.x;
+            }
+            pc.outputs[mode]=float4(sum/float(sampleCount),0,0,0);
+            return;
+        }
+        const float transmission=.5;
+        GpuMaterial black=makeThinProbe(0,transmission,1,0.0.xxx);
+        GpuMaterial white=makeThinProbe(0,transmission,1,1.0.xxx);
+        const float blackValue=evalBSDF(black,n,n,n,t,b,n,t,b,false).x;
+        const float whiteValue=evalBSDF(white,n,n,n,t,b,n,t,b,false).x;
+        pc.outputs[mode]=float4(blackValue/whiteValue,blackValue,whiteValue,0);
+        return;
+    }
+    if (mode==136u) {
+        // Actual continuous unit-energy Lambertian: zero specular weight index-matches
+        // the dielectric, leaving white diffuse as the only nonzero closure.
+        GpuMaterial unit={};
+        unit.baseColorWeight=float4(1,1,1,1);
+        unit.specularColorWeight=float4(1,1,1,0);
+        unit.specularRoughAnisoIor=float4(.3,0,1.5,0);
+        unit.transmissionColorWeight=float4(1,1,1,0);
+        unit.coatColorWeight=float4(1,1,1,0);
+        unit.fuzzColorWeight=float4(1,1,1,0);
+        unit.textureIndices=unit.textureIndices2=unit.textureIndices3=unit.textureIndices4=kNoTexture.xxxx;
+        unit.opacityFlagsPad=float4(1,0,0,0);
+        pc.outputs[mode]=sampledSphericalDirectionalAlbedo(unit,float3(0,0,1),false);
+        return;
+    }
+    if (mode>=131u) {
+        GpuMaterial coatOnly=makeExactCoatedRoughThinWall();
+        coatOnly.baseColorWeight.w=0;
+        coatOnly.baseMetalnessDiffRough.x=1;
+        coatOnly.specularColorWeight.w=0;
+        coatOnly.transmissionColorWeight.w=0;
+        const GpuMaterial full=makeExactCoatedRoughThinWall();
+        const uint angleIndex=mode-131u;
+        const float angle=radians(angleIndex==0u ? 0 : angleIndex==1u ? 30 : angleIndex==2u ? 60 : angleIndex==3u ? 75 : 85);
+        const float3 wo=float3(sin(angle),0,cos(angle));
+        const float4 components=sampledCoatAndBaseGreen(full,coatOnly,wo);
+        const float analyticCoat=1-openpbrCoatDirectionalTransmittance(1.4700000286102295,1,.1*.1,wo.z);
+        pc.outputs[mode]=float4(components.x,analyticCoat,components.y,components.z);
+        return;
+    }
+    if (mode>=113u) {
+        GpuMaterial probe=makeExactCoatedRoughThinWall();
+        if (mode==128u) {
+            const float3 energy=sphericalDirectionalAlbedo(probe,float3(0,0,1),false,true);
+            pc.outputs[mode]=float4(energy,maxComp(energy));
+            return;
+        }
+        uint angleIndex=0u;
+        bool backside=false;
+        if (mode>=129u) {
+            angleIndex=mode==129u ? 2u : 3u;
+            backside=true;
+        } else if (mode>=123u) {
+            probe.transmissionColorWeight.w=0;
+            angleIndex=mode-123u;
+        } else if (mode>=118u) {
+            probe.coatColorWeight.w=0;
+            angleIndex=mode-118u;
+        } else {
+            angleIndex=mode-113u;
+        }
+        const float angle=radians(angleIndex==0u ? 0 : angleIndex==1u ? 30 : angleIndex==2u ? 60 : angleIndex==3u ? 75 : 85);
+        float3 wo=float3(sin(angle),0,cos(angle));
+        if (backside) wo.z=-wo.z;
+        const float4 energy=sampledSphericalDirectionalAlbedo(probe,wo,backside);
+        pc.outputs[mode]=energy;
+        return;
+    }
     if (mode>=109u) {
         GpuMaterial probe=makeAdobeCase13();
         if(mode==110u) {
@@ -329,18 +807,34 @@ void main(uint3 id : SV_DispatchThreadID) {
         coated.fuzzColorWeight.w=0;
         GpuMaterial uncoated=coated;
         uncoated.coatColorWeight.w=0;
+        // Match the reference transmission alpha so only coat absorption differs.
+        uncoated.specularRoughAnisoIor.x=openpbrEffectiveSpecularRoughness(0,.1,1);
+        uncoated.transmissionParams.y=uncoated.specularRoughAnisoIor.x;
         const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
         const float3 wo=float3(.5,0,-sqrt(.75));
-        const float2 coatedMeasure=transmittedMeanAndCos(coated,wo,n,t,b,n,t,b,true);
-        const float2 uncoatedMeasure=transmittedMeanAndCos(uncoated,wo,n,t,b,n,t,b,true);
-        pc.outputs[mode]=float4(coatedMeasure.x/uncoatedMeasure.x,coatedMeasure.x,uncoatedMeasure.x,coatedMeasure.y);
+        uint directionMismatch=0u,pairs=0u;
+        float maxRatioError=0,maxRelativePdfError=0;
+        for(uint attempt=0u;attempt<256u;++attempt) {
+            RngState rngA=makeRngState(123u,attempt),rngB=makeRngState(123u,attempt);
+            const BSDFSample a=sampleBSDF(coated,wo,n,t,b,n,t,b,true,rngA);
+            const BSDFSample c=sampleBSDF(uncoated,wo,n,t,b,n,t,b,true,rngB);
+            if(dot(a.direction,n)>=0 || a.weight.x<=0 || a.pdf<=0) continue;
+            ++pairs;
+            if(!all(abs(a.direction-c.direction)<=1e-5.xxx)) ++directionMismatch;
+            maxRelativePdfError=max(maxRelativePdfError,abs(a.pdf-c.pdf)/max(abs(c.pdf),1e-6));
+            const float expected=openpbrCoatPassageColorMultiplier(
+                coated.coatColorWeight.xyz,coated.coatColorWeight.w,coated.coatRoughAnisoIorDark.z,
+                -dot(a.direction,n)).x;
+            maxRatioError=max(maxRatioError,abs(a.weight.x/c.weight.x-expected));
+        }
+        pc.outputs[mode]=float4(directionMismatch,maxRelativePdfError,maxRatioError,pairs);
         return;
     }
     if (mode==97u) {
         GpuMaterial coated=makeSolidInteriorProbe();
         coated.specularRoughAnisoIor.x=0;
         coated.transmissionParams.y=0;
-        coated.transmissionColorWeight.w=1;
+        coated.transmissionColorWeight.w=0; // reflection-only identity; transmission is tested below
         coated.fuzzColorWeight.w=0;
         GpuMaterial uncoated=coated;
         uncoated.coatColorWeight.w=0;
@@ -504,7 +998,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (mode==82u) {
         GpuMaterial coated=makeThinProbe(0,.5,1,1.0.xxx);
         coated.coatColorWeight=float4(1,1,1,1);
-        coated.coatRoughAnisoIorDark=float4(.2,0,1.7,0);
+        coated.coatRoughAnisoIorDark=float4(0,0,1.7,0);
         GpuMaterial uncoated=coated;
         uncoated.coatColorWeight.w=0;
         const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);

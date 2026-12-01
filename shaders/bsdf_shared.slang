@@ -31,11 +31,35 @@ struct BSDFSample {
 static const float kSmoothDielectricRoughness = 0.05;
 static const float kBsdfGrazingCosine = 1.0e-5;
 
+/// G4: official OpenPBR 1.1.2 specification, Roughening equation (local spec lines
+/// 1031-1037), and v1.1.2/reference/open_pbr_surface.mtlx `effective_specular_roughness`.
+float openpbrEffectiveSpecularRoughness(float specularRoughness, float coatRoughness, float coatWeight)
+{
+    float combined = pow(min(1.0, 2.0 * pow(coatRoughness, 4.0) + pow(specularRoughness, 4.0)), 0.25);
+    return lerp(specularRoughness, combined, saturate(coatWeight));
+}
+
 // Nondispersive exact-Snell and smooth thin-sheet branches are discrete. Rough thin-wall
 // transmission is a continuous, undeflected GGX lobe (OpenPBR 1.1.2 §thin-wall dielectric).
 bool isDeltaTransmission(GpuMaterial mat) {
-    return mat.specularRoughAnisoIor.x < kSmoothDielectricRoughness &&
+    const float roughness = openpbrEffectiveSpecularRoughness(
+        mat.specularRoughAnisoIor.x, mat.coatRoughAnisoIorDark.x, mat.coatColorWeight.w);
+    return roughness < kSmoothDielectricRoughness &&
         (mat.opacityFlagsPad.w > 0.5 || mat.transmissionParams.z <= 0.0);
+}
+
+/// Absolute interior IOR for one uniformly selected RGB hero channel. The
+/// existing linearized Abbe spread is unchanged; eval/PDF/sample all share it.
+float openpbrDispersionEtaS(float baseEtaS, GpuMaterial mat, uint channel) {
+    // IOR 1 is an index-matched absent interface, not a material to disperse.
+    // Preserve the exact OpenPBR specular_weight=0 limit; the numerical floor
+    // below must never recreate Fresnel reflection or non-unit transport.
+    if (baseEtaS == 1.0) {
+        return 1.0;
+    }
+    const float spread = (baseEtaS - 1.0) * max(mat.transmissionParams.z, 0.0) /
+                         max(mat.transmissionParams.w, 1.0);
+    return max(baseEtaS + spread * (float(channel) - 1.0), 1.001);
 }
 
 /// Total two-interface reflection of an infinitesimally thin dielectric sheet, including
@@ -51,6 +75,19 @@ float openpbrThinWallReflectance(float eta, float cosTheta)
 float openpbrThinWallTransmittance(float eta, float cosTheta)
 {
     return 1.0 - openpbrThinWallReflectance(eta, cosTheta);
+}
+
+/// Exact smooth absorbing-sheet ladder. c is single-pass absorption (already
+/// angle-adjusted): T=(1-F)c(1-F)/(1-F^2 c^2), R=F+F*c*T.
+/// c=1 reduces to Rwindow/Twindow; c=0 gives front reflection F and T=0.
+void openpbrSmoothThinWallCoefficients(float eta, float cosTheta, float3 absorption,
+    out float3 reflectance, out float3 transmittance)
+{
+    const float F = fresnelDielectric(abs(cosTheta), eta);
+    const float3 c = saturate3(absorption);
+    const float3 denominator = max(1.0.xxx - F * F * c * c, 1.0e-6.xxx);
+    transmittance = c * ((1.0 - F) * (1.0 - F)) / denominator;
+    reflectance = F + F * c * transmittance;
 }
 
 /// transmission_color is the sheet's normal-incidence absorption. Apply Beer-Lambert over
@@ -209,14 +246,6 @@ void computeAlpha(float roughness, float anisotropy, out float alphaX, out float
 // ── OpenPBR 1.1.2 layer algebra (spec nodegraph, open_pbr_surface.mtlx) ──────────────────
 // Exact ports of the scalar coupling formulas the MaterialX nodegraph applies between layers,
 // replacing earlier approximations. See files/openpbr-1.1.1-gap-audit.md (G1-G4,G7).
-
-/// G4: official OpenPBR 1.1.2 specification, Roughening equation (local spec lines
-/// 1031-1037), and v1.1.2/reference/open_pbr_surface.mtlx `effective_specular_roughness`.
-float openpbrEffectiveSpecularRoughness(float specularRoughness, float coatRoughness, float coatWeight)
-{
-    float combined = pow(min(1.0, 2.0 * pow(coatRoughness, 4.0) + pow(specularRoughness, 4.0)), 0.25);
-    return lerp(specularRoughness, combined, saturate(coatWeight));
-}
 
 /// Official graph's unmodulated, coat-aware relative base IOR (`eta_s`), including its
 /// coat-TIR inversion. This is the eta_s used by the spec's unmodulated_fresnel equation.
@@ -892,7 +921,8 @@ float ggxTransmissionMultiScatterCompensation(float NdotV, float alpha)
 /// Core microfacet reflection eval with a caller-supplied angular Fresnel `F` (already
 /// evaluated at VoH). Applies GGX D·G/(4·NoL·NoV)·F plus multiple-scattering compensation
 /// keyed on F0. Shared by the plain-Fresnel and thin-film wrappers below.
-float3 evalReflectionMicrofacetWithFresnel(float3 F, float3 F0, float3 wo, float3 wi, float alphaX, float alphaY)
+float3 evalReflectionMicrofacetWithFresnel(float3 F, float3 F0, float3 wo, float3 wi, float alphaX, float alphaY,
+                                           bool energyCompensation = true)
 {
     if (wo.z <= 0.0 || wi.z <= 0.0) {
         return 0.0.xxx;
@@ -910,6 +940,9 @@ float3 evalReflectionMicrofacetWithFresnel(float3 F, float3 F0, float3 wo, float
     float D = GGX_D(h, alphaX, alphaY);
     float G = GGX_G2(wi, wo, alphaX, alphaY);
     float3 single = (D * G / max(4.0 * NoL * NoV, 1.0e-5)) * F;
+    if (!energyCompensation) {
+        return single;
+    }
     // GGX multiple-scattering energy compensation (recovers energy lost at high roughness).
     float alpha = sqrt(max(alphaX * alphaY, 1.0e-8));
     return single * ggxMultiScatterCompensation(F0, NoV, alpha);
@@ -994,19 +1027,29 @@ float openpbrCoatDirectionalTransmittance(float coatIor, float coatWeight, float
 float3 evalReflectionMicrofacetThinFilm(float dielectricEta, float3 dielectricColor, float3 baseColor, float3 F82, float metalness,
                                         float3 wo, float3 wi, float alphaX, float alphaY,
                                         float tfThicknessNm, float tfIor, float tfWeight,
-                                        float thinWallTransmission = 0.0)
+                                        float thinWallTransmission = 0.0,
+                                        float3 thinWallTransmissionColor = 1.0.xxx,
+                                        float thinWallRefractionEta = 1.0,
+                                        bool smoothAbsorbingLadder = false,
+                                        float3 dispersedReflectionEta = 0.0.xxx)
 {
     if (wo.z <= 0.0 || wi.z <= 0.0) {
         return 0.0.xxx;
     }
     float m = saturate(metalness);
-    float3 dielectricF0 = iorToF0(dielectricEta) * dielectricColor;
-    float3 glossyF0 = lerp(dielectricF0, baseColor, m);
     float3 h = normalize(wo + wi);
     float VoH = saturate(dot(wo, h));
-    const float dielectricF = fresnelDielectric(VoH, dielectricEta);
+    float3 dielectricF0 = iorToF0(dielectricEta) * dielectricColor;
+    float3 dielectricF = fresnelDielectric(VoH, dielectricEta) * dielectricColor;
+    if (m <= 0.0 && dispersedReflectionEta.x > 0.0) {
+        for (uint ch = 0u; ch < 3u; ++ch) {
+            dielectricF0[ch] = iorToF0(dispersedReflectionEta[ch]).x * dielectricColor[ch];
+            dielectricF[ch] = fresnelDielectric(VoH, dispersedReflectionEta[ch]) * dielectricColor[ch];
+        }
+    }
+    float3 glossyF0 = lerp(dielectricF0, baseColor, m);
     float3 F = m <= 0.0
-             ? dielectricF * dielectricColor
+             ? dielectricF
              : mx_fresnel_F82(baseColor, F82, VoH);
     if (tfWeight > 0.0 && tfThicknessNm > 0.0) {
         float3 Ftf = thinFilmFresnel(m, dielectricF0, baseColor, F82, VoH, tfThicknessNm, max(tfIor, 1.0));
@@ -1016,7 +1059,15 @@ float3 evalReflectionMicrofacetThinFilm(float dielectricEta, float3 dielectricCo
         // Replace the translucent fraction AFTER the ordinary/thin-film mix. If A is that mixed
         // result, Adobe's assembly is (1-t)A + t*Rwindow: the translucent fraction is not also
         // left with its original front-interface reflection.
-        const float windowF = openpbrThinWallReflectance(dielectricEta, abs(wo.z));
+        float3 windowF;
+        if (smoothAbsorbingLadder) {
+            const float3 absorption = openpbrThinWallTransmissionTint(
+                thinWallTransmissionColor, wo.z, thinWallRefractionEta);
+            float3 absorbingT;
+            openpbrSmoothThinWallCoefficients(dielectricEta, wo.z, absorption, windowF, absorbingT);
+        } else {
+            windowF = openpbrThinWallReflectance(dielectricEta, abs(wo.z)).xxx;
+        }
         F = lerp(F, windowF * dielectricColor, saturate(thinWallTransmission));
     }
     return evalReflectionMicrofacetWithFresnel(F, glossyF0, wo, wi, alphaX, alphaY);
@@ -1130,8 +1181,11 @@ void computeLobeWeights(
     // Only a fully transmitting, nonmetallic SMOOTH dielectric uses the optimized R+T Fresnel-split
     // delta path. Rough full glass keeps its ordinary GGX reflection lobe above transmission.
     // Resolve this from the textured material rather than a host-side scalar threshold.
+    const float transmissionRoughness = openpbrEffectiveSpecularRoughness(
+        mat.specularRoughAnisoIor.x, mat.coatRoughAnisoIorDark.x, mat.coatColorWeight.w);
     glassMode = transmission >= 1.0 && metalness <= 0.0 &&
-                mat.specularRoughAnisoIor.x < kSmoothDielectricRoughness;
+                transmissionRoughness < kSmoothDielectricRoughness &&
+                (mat.opacityFlagsPad.w > 0.5 || mat.transmissionParams.z <= 0.0);
     float dielectricBase = 1.0 - metalness;
     float opaqueBase = dielectricBase * (1.0 - transmission);
     coatWeight = saturate(mat.coatColorWeight.w);

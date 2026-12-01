@@ -335,6 +335,12 @@ float transmissionTransportScale(float etaTOverEtaI, bool importance) {
 
 float fresnelDielectric(float cosI, float eta)
 {
+    // An index-matched interface has no reflection at any angle. Return the
+    // exact limit instead of evaluating the subtractive s/p formulas, whose
+    // sqrt/cosine roundoff becomes significant at grazing incidence.
+    if (eta == 1.0) {
+        return 0.0;
+    }
     cosI = clamp(cosI, -1.0, 1.0);
     float ei = 1.0;
     float et = eta;

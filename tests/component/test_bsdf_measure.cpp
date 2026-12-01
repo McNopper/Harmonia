@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -5,6 +6,7 @@
 #include <iomanip>
 #include <iostream>
 #include <slang-math/slang-math.hpp>
+#include <utility>
 
 #include "fixtures/ShaderDispatchFixture.hpp"
 
@@ -102,8 +104,10 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
     EXPECT_GT(values[65].y, 0.0F) << "rough straight-through PDF must exist";
     EXPECT_TRUE(std::isfinite(values[65].x) && std::isfinite(values[65].y));
     // Independently evaluated at 45 degrees, roughness=.2, eta=1.5: exact Fresnel series,
-    // GGX D/G2, MaterialX directional-albedo compensation and bounded-VNDF solid-angle PDF.
-    EXPECT_NEAR(values[65].x, 90.10655F, 2.0e-3F);
+    // single-scattering GGX D/G2, and bounded-VNDF solid-angle PDF. At the straight-through
+    // query h=+Z, D=198.9436789, each Lambda=.00039984013, G2=.9992009587, and
+    // Twindow=.9043267915, giving f=89.8831716 without an energy-inflating multiplier.
+    EXPECT_NEAR(values[65].x, 89.88317F, 2.0e-3F);
     EXPECT_NEAR(values[65].y, 35.18751F, 2.0e-3F);
     ASSERT_GT(values[66].x, 0.0F);
     EXPECT_EQ(values[66].y, 0.0F);
@@ -114,11 +118,19 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
     ASSERT_GT(values[67].y, 0.0F);
     EXPECT_NEAR(values[67].x, 0.08F / 1.04F, 0.006F);
 
-    // transmission_color is normal-incidence absorption. At 60 degrees, eta=1.5,
-    // cos(theta_t)=sqrt(2/3), so tint=.64 is raised to 1/cos(theta_t).
+    // At 60 degrees, eta=1.5 gives cos(theta_t)=sqrt(2/3), so single-pass
+    // absorption c=.64^(1/cosThetaT). Full glass selects reflection with pR=R,
+    // hence its conditional transmission is T/(1-R) from the absorbing ladder.
     ASSERT_GT(values[68].y, 0.0F);
-    const float expectedTint = std::pow(0.64F, 1.0F / std::sqrt(2.0F / 3.0F));
-    EXPECT_NEAR(values[68].x, expectedTint, 1.0e-5F);
+    const float cos60 = 0.5F;
+    const float cosT60 = std::sqrt(2.0F / 3.0F);
+    const float rs60 = std::pow((cos60 - 1.5F * cosT60) / (cos60 + 1.5F * cosT60), 2.0F);
+    const float rp60 = std::pow((1.5F * cos60 - cosT60) / (1.5F * cos60 + cosT60), 2.0F);
+    const float F60 = 0.5F * (rs60 + rp60);
+    const float absorption60 = std::pow(0.64F, 1.0F / cosT60);
+    const float T60 = absorption60 * (1.0F - F60) * (1.0F - F60) / (1.0F - F60 * F60 * absorption60 * absorption60);
+    const float R60 = F60 + F60 * absorption60 * T60;
+    EXPECT_NEAR(values[68].x, T60 / (1.0F - R60), 1.0e-5F);
 
     // The translucent half of a fractional thin wall replaces F with Rwindow;
     // the other half retains the ordinary opaque-interface reflection.
@@ -126,25 +138,23 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
     const float expectedReflectionRatio = (0.04F + 0.5F * (0.08F / 1.04F - 0.04F)) / 0.04F;
     EXPECT_NEAR(values[69].x, expectedReflectionRatio, 1.0e-5F);
 
-    // Full coat, base IOR 1.5 / coat IOR 1.6. Reflection uses 16/15 (F0=1/961),
-    // while transmission uses 1.5. Fractional transmission carries total*Twindow.
-    // The exact smooth-coat Fresnel limit gives base transmittance .9467459917 at
-    // normal incidence and .89476180802 at 60 degrees.
+    // Full coat, base IOR 1.5 / coat IOR 1.6. Thin-wall reflection and its
+    // complementary transmission both use relative eta 16/15; the absolute
+    // refraction eta 1.5 remains only in angular absorption. At normal incidence
+    // Rwindow=1/481 and Twindow=480/481. The exact smooth-coat base transmittance
+    // is .9467459917 at normal incidence and .89476180802 at 60 degrees.
     ASSERT_GT(values[70].y, 0.0F);
-    EXPECT_NEAR(values[70].x, 2.5F * 0.96F / 1.04F * 0.94674556213F, 1.0e-5F);
-    // In the optimized full-glass split, the transmission conditional is
-    // Twindow/(1-Rwindow)=12/13 divided by 480/481, with total=2.
+    EXPECT_NEAR(values[70].x, 2.5F * (480.0F / 481.0F) * 0.94674556213F, 1.0e-5F);
+    // In the optimized full-glass split, transmission conditional is
+    // Twindow/(1-Rwindow)=1, so total=2 is attenuated only by the coat.
     ASSERT_GT(values[71].y, 0.0F);
-    EXPECT_NEAR(values[71].x, 1.85F * 0.94674556213F, 1.0e-5F);
+    EXPECT_NEAR(values[71].x, 2.0F * 0.94674556213F, 1.0e-5F);
 
-    // Thin walls have identical absorption from either side, including under a coat.
+    // specular_weight=0 makes the coat-relative reflection eta exactly one, hence
+    // Rwindow=0 and Twindow=1. Angular tint still uses the absolute eta 1.6.
     const float coatedCosT = std::sqrt(1.0F - 0.75F / (1.6F * 1.6F));
     const float coatedPath = 1.0F / coatedCosT;
-    const float coatedRs = std::pow((0.5F - 1.6F * coatedCosT) / (0.5F + 1.6F * coatedCosT), 2.0F);
-    const float coatedRp = std::pow((1.6F * 0.5F - coatedCosT) / (1.6F * 0.5F + coatedCosT), 2.0F);
-    const float coatedF = 0.5F * (coatedRs + coatedRp);
-    const float coatedWindowT = (1.0F - coatedF) / (1.0F + coatedF);
-    const float expectedCoatedTint = 2.0F * std::pow(0.64F, coatedPath) * coatedWindowT;
+    const float expectedCoatedTint = 2.0F * std::pow(0.64F, coatedPath);
     EXPECT_NEAR(values[72].x, expectedCoatedTint * 0.89476180802F, 1.0e-5F);
     EXPECT_NEAR(values[72].y, expectedCoatedTint * 0.89476180802F, 1.0e-5F);
 
@@ -154,6 +164,164 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
     ASSERT_GT(values[73].w, 0.0F);
     EXPECT_NEAR(values[73].z, values[73].y, std::abs(values[73].y) * 1.0e-6F);
     EXPECT_NEAR(values[73].x, 1.0F, 1.0e-5F);
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_SmoothAbsorbingThinWallMatchesExactFresnelLadder) {
+    const auto values = runShader("bsdf_measure_test.spv", 140U);
+    ASSERT_EQ(values.size(), 140U);
+    // OpenPBR 1.1.2 line 1270: the smooth absorbing sheet includes absorption
+    // inside the inter-reflection series. With single-pass absorption c,
+    // T=c(1-F)^2/(1-F^2c^2), R=F+F*c*T. Clear c=1 reduces to Rwindow=2F/(1+F).
+    constexpr float F = 0.04F;
+    constexpr float clearR = 2.0F * F / (1.0F + F);
+    ASSERT_TRUE(std::isfinite(values[137].x));
+    EXPECT_NEAR(values[137].x, F, 2.0e-4F)
+        << "full black sheet reflects with front-interface probability; transmission has zero weight";
+    ASSERT_TRUE(std::isfinite(values[138].y));
+    ASSERT_TRUE(std::isfinite(values[138].z));
+    ASSERT_GT(values[138].y, 0.0F) << "fractional black reflection must remain nonzero";
+    ASSERT_GT(values[138].z, 0.0F) << "fractional white reflection";
+    const float fractionalWhite = 0.5F * F + 0.5F * clearR;
+    EXPECT_NEAR(values[138].x, F / fractionalWhite, 1.0e-5F)
+        << "fractional black sheet changes only the translucent allocation";
+    constexpr float c = 0.5F;
+    const float absorbingT = c * (1.0F - F) * (1.0F - F) / (1.0F - F * F * c * c);
+    EXPECT_NEAR(values[139].x, 1.5F * absorbingT, 1.0e-5F)
+        << "fractional smooth sampling carries the exact absorbing transmission";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesEffectiveRoughnessForDeltaClassification) {
+    const auto values = runShader("bsdf_measure_test.spv", 147U);
+    ASSERT_EQ(values.size(), 147U);
+    // OpenPBR 1.1.2 coat roughening feeds the dielectric transmission lobe.
+    // Raw base roughness zero plus coat .1 at weight one is NOT smooth:
+    // r'=(2*.1^4)^¼=.11892071, so both delta classification and optimized
+    // full-glass ownership must be disabled for thin and solid transmission.
+    for (const uint32_t mode : {140U, 143U}) {
+        SCOPED_TRACE(mode);
+        EXPECT_EQ(values[mode].x, 0.0F) << "effective roughness must own delta classification";
+        EXPECT_EQ(values[mode].y, 0.0F) << "coated full transmission must not use smooth glassMode";
+        EXPECT_EQ(values[mode].z, 0.0F) << "actual coated samples must all be continuous";
+        EXPECT_GT(values[mode].w, 0.0F) << "valid continuous samples are required";
+    }
+    for (const uint32_t mode : {141U, 144U}) {
+        SCOPED_TRACE(mode);
+        EXPECT_EQ(values[mode].x, 1.0F) << "coat-off/below-threshold control remains delta";
+        EXPECT_EQ(values[mode].y, 1.0F) << "coat-off/below-threshold control remains glassMode";
+        EXPECT_EQ(values[mode].z, 256.0F) << "all full smooth-glass events remain valid deltas";
+        EXPECT_EQ(values[mode].w, 0.0F);
+    }
+    EXPECT_EQ(values[142].x, 0.0F);
+    EXPECT_EQ(values[142].y, 0.0F);
+    EXPECT_EQ(values[142].z, 0.0F) << "raw .051 remains continuous";
+    EXPECT_GT(values[142].w, 0.0F);
+    for (const uint32_t mode : {145U, 146U}) {
+        SCOPED_TRACE(mode);
+        EXPECT_LE(values[mode].x, 2.0e-5F) << "sample/pdf relative consistency";
+        EXPECT_LE(values[mode].y, 2.0e-5F) << "sample/eval weight relative consistency";
+        EXPECT_GE(values[mode].z, 250.0F) << "valid coated consistency samples; null samples cannot be skipped";
+        EXPECT_EQ(values[mode].w, 0.0F) << "non-finite samples";
+    }
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_DispersiveTransmissionMatchesContinuousEvalPdfSampling) {
+    const auto values = runShader("bsdf_measure_test.spv", 161U);
+    ASSERT_EQ(values.size(), 161U);
+    // OpenPBR permits stochastic wavelength selection. The complete estimator
+    // must nevertheless expose the same continuous per-channel BTDF and average
+    // directional PDF in eval, pdf and sampling; VNDF-roughened directions are
+    // not delta events. Adobe's comprehensive lobe uses the same f/pdf law.
+    for (const uint32_t mode : {147U, 148U, 149U}) {
+        SCOPED_TRACE(mode);
+        ASSERT_TRUE(std::isfinite(values[mode].x));
+        ASSERT_TRUE(std::isfinite(values[mode].y));
+        EXPECT_LE(values[mode].x, 2.0e-5F) << "sample/pdf relative consistency";
+        EXPECT_LE(values[mode].y, 2.0e-5F) << "sample/eval weight relative consistency";
+        EXPECT_GE(values[mode].z, 250.0F) << "valid continuous dispersive samples";
+        EXPECT_EQ(values[mode].w, 0.0F) << "dispersive VNDF events must not be delta";
+    }
+    // Positive-depth dispersion enters the existing medium walk without changing
+    // the surface event into a delta or removing the separate specular lobe.
+    // The two full-transmission lobes have equal selection probability, so at
+    // least 100 valid medium entries among 256 samples is a fixed exercise guard,
+    // not a statistical energy expectation.
+    EXPECT_EQ(values[150].x, 0.0F) << "solid dispersion cannot use smooth glassMode";
+    EXPECT_GE(values[150].y, 100.0F) << "valid positive-weight/PDF dispersive medium entries";
+    EXPECT_LE(values[150].y, values[154].x) << "medium entries are a subset of valid samples";
+    EXPECT_EQ(values[150].z, 0.0F) << "volume-entry surface events remain continuous";
+    EXPECT_EQ(values[150].w, 0.0F) << "non-finite dispersive samples";
+
+    // Independent review negative control: silently skipping nulls would allow
+    // one valid sample plus 255 empty events to pass the consistency checks.
+    for (const uint32_t mode : {152U, 153U, 154U}) {
+        SCOPED_TRACE(mode);
+        EXPECT_GE(values[mode].x, 250.0F) << "valid continuous samples";
+        EXPECT_EQ(values[mode].y, 0.0F) << "delta events";
+        EXPECT_LE(values[mode].z, 6.0F) << "legitimate rejected continuous samples";
+        EXPECT_EQ(values[mode].w, 0.0F) << "nonfinite sample fields";
+    }
+
+    // With a coat IOR above the base IOR, geometric refraction and relative-IOR
+    // Fresnel differ. As dispersion scale approaches zero, the per-channel laws
+    // must continuously approach the nondispersive transmission, PDF and separate
+    // reflection lobe. A positive known-answer guard prevents 0/0 false greens.
+    ASSERT_TRUE(std::isfinite(values[151].x));
+    ASSERT_TRUE(std::isfinite(values[151].y));
+    ASSERT_TRUE(std::isfinite(values[151].z));
+    EXPECT_GT(values[151].w, 0.0F) << "nondispersive transmission/reflection/PDF known answers";
+    EXPECT_LE(values[151].x, 2.0e-5F) << "coated transmission zero-spread limit";
+    EXPECT_LE(values[151].y, 2.0e-5F) << "coated transmission PDF zero-spread limit";
+    EXPECT_LE(values[151].z, 2.0e-5F) << "separate coated reflection zero-spread limit";
+
+    // Nonzero dispersion must also chromatically split the separate reflection
+    // lobe. The expected value uses independently derived relative-IOR Fresnel
+    // factors and the ordinary microfacet kernel, not the dispersed wrapper.
+    ASSERT_TRUE(std::isfinite(values[157].x));
+    EXPECT_GT(values[157].y, 0.0F);
+    EXPECT_GT(values[157].z, 0.0F);
+    EXPECT_LE(values[157].x, 2.0e-5F) << "nonzero per-channel coated reflection known answer";
+
+    // Pin the actual geometric channel split and side correction, not merely
+    // eval/PDF self-consistency. Literal-IOR Snell directions are separated by
+    // at least .019, while cluster assignment uses a fixed .005 tolerance.
+    for (const uint32_t mode : {158U, 159U}) {
+        SCOPED_TRACE(mode);
+        const float* counts = &values[mode].x;
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            SCOPED_TRACE(channel);
+            EXPECT_GE(counts[channel], 10.0F) << "geometric RGB Snell-direction cluster";
+        }
+        EXPECT_LE(values[mode].w, 6.0F) << "invalid/nonfinite transmitted direction events";
+    }
+
+    // IOR 1 has no interface and no dispersion. The former max(eta,1.001)
+    // otherwise recreates reflection even with specular_weight=0.
+    EXPECT_EQ(values[160].x, 0.0F) << "index-matched per-channel eta must remain exactly one";
+    EXPECT_EQ(values[160].y, 0.0F) << "index-matched angular reflection eval";
+    EXPECT_EQ(values[160].z, 0.0F) << "index-matched sampled reflection weight";
+    EXPECT_EQ(values[160].w, 0.0F) << "index-matched nonfinite samples";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalBulkSubsurfaceEntryPreservesMixtureWeight) {
+    const auto values = runShader("bsdf_measure_test.spv", 157U);
+    ASSERT_EQ(values.size(), 157U);
+    // OpenPBR 1.1.2 "Reduction to a mixture of lobes" assigns (1-T)S to f_SSS.
+    // Here S=1, specular=1 and total=2. At normal incidence F=.04, eta=1.5,
+    // so a selected entry carries total*(1-F)/eta^2=.8533333333. Averaging over
+    // its selection PMF (1-T)/total then preserves the authored (1-T) allocation.
+    for (const auto& test : {std::pair<uint32_t, float>{155U, 0.17308F}, {156U, 0.5F}}) {
+        SCOPED_TRACE(test.first);
+        const float transmission = test.second;
+        const float expectedConditional = 2.0F * 0.96F / 2.25F;
+        const float expectedAverage = (1.0F - transmission) * 0.96F / 2.25F;
+        ASSERT_TRUE(std::isfinite(values[test.first].x));
+        ASSERT_TRUE(std::isfinite(values[test.first].y));
+        EXPECT_GT(values[test.first].z, 1000.0F) << "bulk-SSS entry was not sufficiently exercised";
+        EXPECT_EQ(values[test.first].w, 0.0F) << "invalid or nonfinite SSS entry events";
+        EXPECT_NEAR(values[test.first].x, expectedConditional, 1.0e-6F)
+            << "conditional SSS entry must not divide by its own mixture weight";
+        EXPECT_NEAR(values[test.first].y, expectedAverage, 0.005F) << "mean weight times entersMedium preserves (1-T)S";
+    }
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_BulkSubsurfaceEntryDoesNotDuplicateDielectricReflection) {
@@ -435,20 +603,22 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_SolidInteriorCoatOwnsOnlyTransmission)
     // reflection itself receives one coat-absorption passage. Nonwhite coat and darkening are active.
     EXPECT_NEAR(values[96].x, values[96].y, 2.0e-5F) << "solid-backface reflection plus tinted inside fuzz";
     EXPECT_NEAR(values[96].z, values[96].w, 1.0e-6F) << "no coat PDF and raw base reflection roughness";
-    // Identical RNG streams must never select a coat event on a solid interior hit. Directions,
-    // PDFs, event counts, and reflection weights match the uncoated control; transmission tint differs.
+    // Reflection-only identical-RNG control: no coat event may be selected on a solid
+    // interior hit, and reflection directions/PDFs/weights match the uncoated material.
+    // Exiting transmission is separately required to be roughened by the spec.
     EXPECT_EQ(values[97].x, 0.0F) << "direction mismatches";
     EXPECT_EQ(values[97].y, 0.0F) << "PDF mismatches";
     EXPECT_EQ(values[97].z, 0.0F) << "reflection-weight mismatches";
     EXPECT_EQ(values[97].w, 0.0F) << "valid-event count difference";
-    ASSERT_GT(values[98].y, 0.0F);
-    ASSERT_GT(values[98].z, 0.0F);
-    // Ebase=1 for this nonabsorbing full-transmission fixture, so darkening is exactly one.
-    // At 30 degrees inside IOR 1.5, the exterior cos is sqrt(.4375)=.6614378. Snell's law
-    // gives the coat-internal cos sqrt(.75)=.8660254; the sole raw outgoing passage is
-    // Tcoat^(1/mu_t)=.5^(1/.8660254)=.449159409224, not the exterior-cosine shortcut.
-    EXPECT_NEAR(values[98].x, 0.449159409224F, 2.0e-5F)
-        << "measured transmitted |dot(direction,coatNormal)|=" << values[98].w;
+    ASSERT_TRUE(std::isfinite(values[98].y));
+    ASSERT_TRUE(std::isfinite(values[98].z));
+    // For every matched rough transmitted sample, directions/PDFs are identical and
+    // the weight ratio is exactly the independent outgoing coat absorption at that
+    // direction. The pointwise central-direction value is checked separately below.
+    EXPECT_EQ(values[98].x, 0.0F) << "direction mismatches";
+    EXPECT_LE(values[98].y, 2.0e-5F) << "maximum relative PDF error";
+    EXPECT_LE(values[98].z, 2.0e-5F) << "maximum per-sample absorption-ratio error";
+    EXPECT_GT(values[98].w, 0.0F) << "transmitted sample pairs";
     ASSERT_GT(values[101].y, 0.0F);
     ASSERT_GT(values[101].z, 0.0F);
     EXPECT_NEAR(values[101].w, 0.661437827766F, 2.0e-7F);
@@ -483,6 +653,83 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayeringWhiteFurnaceUsesActualComp
     EXPECT_NEAR(values[92].w, 1.0F, 2.0e-5F) << "feature-off unit-energy substrate control";
 }
 
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedRoughThinWallDirectionalEnergyStaysConserving) {
+    const auto values = runShader("bsdf_measure_test.spv", 137U);
+    ASSERT_EQ(values.size(), 137U);
+    // OpenPBR 1.1.2 lines 187-196: directional albedo of a conserving coated
+    // substrate is bounded by one. Average the actual sampler's f*|cos|/pdf
+    // over four independent batches; this covers BOTH reflection and transmission
+    // hemispheres without missing narrow specular peaks. The 0.002 allowance is
+    // fixed before inspecting values and a separate batch-spread gate proves precision.
+    constexpr float maxEnergy = 1.002F;
+    constexpr std::array<int, 5> angles{0, 30, 60, 75, 85};
+    constexpr std::array<uint32_t, 3> families{113U, 118U, 123U};
+    for (const uint32_t first : families) {
+        for (std::size_t view = 0; view < angles.size(); ++view) {
+            const uint32_t mode = first + static_cast<uint32_t>(view);
+            const float* energy = &values[mode].x;
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                SCOPED_TRACE(mode);
+                SCOPED_TRACE(channel);
+                ASSERT_TRUE(std::isfinite(energy[channel]));
+                EXPECT_GE(energy[channel], 0.0F);
+                EXPECT_LE(energy[channel], maxEnergy) << "angle=" << angles[view];
+            }
+            ASSERT_TRUE(std::isfinite(values[mode].w));
+            EXPECT_LE(values[mode].w, 2.0e-3F) << "independent batch spread";
+        }
+    }
+
+    // Analytic full-sphere known answer: Lambertian reflection with albedo one
+    // has E=1. Mode 128 checks only the auxiliary quadrature. Mode 136 exercises
+    // the actual sampleBSDF estimator used by the material-energy assertions.
+    for (const float energy : {values[128].x, values[128].y, values[128].z}) {
+        EXPECT_NEAR(energy, 1.0F, 2.0e-6F);
+    }
+    for (const float energy : {values[136].x, values[136].y, values[136].z}) {
+        EXPECT_NEAR(energy, 1.0F, 2.0e-3F);
+    }
+    EXPECT_LE(values[136].w, 2.0e-3F) << "unit-Lambertian sampler batch spread";
+
+    std::cout << std::setprecision(9)
+              << "angle,actual_coat,analytic_coat,base_upper_green,base_lower_green,full_green\n";
+    for (std::size_t view = 0; view < angles.size(); ++view) {
+        const auto& v = values[131U + view];
+        std::cout << angles[view] << ',' << v.x << ',' << v.y << ',' << v.z << ',' << v.w << ','
+                  << values[113U + view].y << '\n';
+    }
+
+    // Feature-off controls must not silently become the tested full material.
+    float maxCoatDelta = 0.0F;
+    float maxTransmissionDelta = 0.0F;
+    for (std::size_t view = 0; view < angles.size(); ++view) {
+        const float* full = &values[113U + view].x;
+        const float* uncoated = &values[118U + view].x;
+        const float* noTransmission = &values[123U + view].x;
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            maxCoatDelta = std::max(maxCoatDelta, std::abs(full[channel] - uncoated[channel]));
+            maxTransmissionDelta = std::max(maxTransmissionDelta, std::abs(full[channel] - noTransmission[channel]));
+        }
+    }
+    EXPECT_GT(maxCoatDelta, 1.0e-3F);
+    EXPECT_GT(maxTransmissionDelta, 1.0e-3F);
+
+    // A thin sheet is two-sided. Use world-space back-facing wo with exiting=true;
+    // orientFrame then exposes the same local sheet on the opposite geometric side.
+    for (const auto& pair : {std::pair<uint32_t, uint32_t>{129U, 115U}, {130U, 116U}}) {
+        const float* back = &values[pair.first].x;
+        const float* front = &values[pair.second].x;
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            ASSERT_TRUE(std::isfinite(back[channel]));
+            EXPECT_GE(back[channel], 0.0F);
+            EXPECT_LE(back[channel], maxEnergy);
+            EXPECT_NEAR(back[channel], front[channel], 2.0e-3F);
+        }
+        ASSERT_TRUE(std::isfinite(values[pair.first].w));
+        EXPECT_LE(values[pair.first].w, 2.0e-3F) << "independent backside batch spread";
+    }
+}
+
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationUsesCoatFrameAndConsistentAnisotropicAlpha) {
     const auto values = runShader("bsdf_measure_test.spv", 84U);
     ASSERT_EQ(values.size(), 84U);
@@ -508,8 +755,22 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationSamplingMatchesSidednes
     EXPECT_NEAR(values[81].x, 1.0F, 2.0e-5F) << "sampled solid-interior transmission has no exterior-coat attenuation";
     ASSERT_GT(values[82].y, 0.0F);
     ASSERT_GT(values[82].z, 0.0F);
-    EXPECT_NEAR(values[82].x, 0.930639658082F, 2.0e-5F)
-        << "sampled thin-wall transmission uses the view-aligned coat normal, not the 45-degree base normal";
+    // This sampling control is explicitly smooth (coat roughness zero), so the
+    // view-aligned coat normal gives exact normal-incidence dielectric Fresnel.
+    // Complementary thin-wall coefficients add the independently derived coated/
+    // uncoated window ratio: coated reflection eta=1.7/1.5, uncoated eta=1.5.
+    auto thinTransmittance = [](float eta, float cosTheta) {
+        const float cosT = std::sqrt(1.0F - (1.0F - cosTheta * cosTheta) / (eta * eta));
+        const float rs = std::pow((cosTheta - eta * cosT) / (cosTheta + eta * cosT), 2.0F);
+        const float rp = std::pow((eta * cosTheta - cosT) / (eta * cosTheta + cosT), 2.0F);
+        const float F = 0.5F * (rs + rp);
+        return (1.0F - F) / (1.0F + F);
+    };
+    const float cos45 = std::sqrt(0.5F);
+    const float windowRatio = thinTransmittance(1.7F / 1.5F, cos45) / thinTransmittance(1.5F, cos45);
+    const float coatF0 = std::pow((1.7F - 1.0F) / (1.7F + 1.0F), 2.0F);
+    EXPECT_NEAR(values[82].x, (1.0F - coatF0) * windowRatio, 2.0e-5F)
+        << "sampled thin-wall transmission combines the view-aligned coat frame with complementary window coefficients";
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayerAssemblyMatchesOwnedFactors) {
