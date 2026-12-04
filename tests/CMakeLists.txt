@@ -20,6 +20,8 @@ add_executable(harmonia_unit_tests
     unit/test_scene_evaluation.cpp
     unit/test_dds_image.cpp
     unit/test_host_image_upload.cpp
+    unit/test_nrd_adapter.cpp
+    unit/test_denoising_resources.cpp
 )
 
 target_link_libraries(harmonia_unit_tests
@@ -59,12 +61,15 @@ add_executable(harmonia_component_tests
     component/test_sms_queue.cpp
     component/test_frame_completion.cpp
     component/test_bsdf_measure.cpp
+    component/test_parity_batch1.cpp
     component/test_photon_map.cpp
     component/test_aces_gpu.cpp
     component/test_surface_frame.cpp
     component/test_extra_maps.cpp
     component/test_glare_pass.cpp
     component/test_host_image_upload_dds.cpp
+    component/test_nrd_vulkan_adapter.cpp
+    component/test_nrd_guide_pipeline.cpp
 )
 
 target_link_libraries(harmonia_component_tests
@@ -84,6 +89,8 @@ set(COMPILE_SLANG_EXTRA_DEPENDS "${PROJECT_SOURCE_DIR}/shaders/sms.slang"
 compile_slang_shaders(harmonia_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders"
     sms_test.slang sms_reciprocal_test.slang sms_trial_test.slang sms_geometry_test.slang
     sms_projected_test.slang sms_root_test.slang sms_measure_test.slang sms_queue_test.slang sms_queue_grid_test.slang
+    sms_three_test.slang
+    sms_three_root_test.slang
     sms_transport_test.slang
     sms_partition_test.slang
     sms_prior_test.slang
@@ -107,6 +114,25 @@ target_compile_definitions(harmonia_component_tests PRIVATE
 
 gtest_discover_tests(harmonia_component_tests PROPERTIES RUN_SERIAL TRUE)
 
+# Focused NRD/A-SVGF component binary. Keeping this separate from the unrelated
+# BSDF measurement shader also makes the NRD stage independently buildable when
+# that heavyweight research receipt is being changed in the dirty tree.
+add_executable(harmonia_nrd_component_tests
+    component/main.cpp
+    component/test_nrd_vulkan_adapter.cpp
+    component/test_nrd_guide_pipeline.cpp
+    component/test_scene_output_copy_pass.cpp
+)
+target_link_libraries(harmonia_nrd_component_tests
+    PRIVATE harmonia::harmonia harmonia::low_level harmonia_project_options GTest::gtest
+)
+target_include_directories(harmonia_nrd_component_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(harmonia_nrd_component_tests PRIVATE
+    HARMONIA_SHADER_DIR="${HARMONIA_SHADER_OUTPUT_DIR}"
+)
+add_dependencies(harmonia_nrd_component_tests harmonia_shaders)
+gtest_discover_tests(harmonia_nrd_component_tests PROPERTIES RUN_SERIAL TRUE)
+
 set(COMPILE_SLANG_EXTRA_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/shaders")
 # The measure test imports the shipped BSDF: a change to one of these modules recompiles the
 # test, so it never measures stale SPIR-V.
@@ -117,6 +143,7 @@ set(COMPILE_SLANG_EXTRA_DEPENDS "${PROJECT_SOURCE_DIR}/shaders/bsdf.slang"
     "${PROJECT_SOURCE_DIR}/shaders/rng.slang" "${PROJECT_SOURCE_DIR}/shaders/aces.slang")
 compile_slang_shaders(harmonia_bsdf_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/parity_batch1_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/medium_state_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/aces_test.slang")
 unset(COMPILE_SLANG_EXTRA_DEPENDS)

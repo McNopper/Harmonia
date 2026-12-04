@@ -48,13 +48,70 @@ namespace {
 
 std::expected<std::uint64_t, VkResult> App::renderSceneReferred() {
     const std::uint32_t slot = m_frameSync.currentSlot();
+    const auto reportFailure = [this](std::string_view operation, VkResult result) {
+        if (!renderer().reportCaptureFailure(operation, result) && result == VK_ERROR_DEVICE_LOST) {
+            vulkan_init::reportDeviceFault(m_context.deviceContext());
+        }
+    };
+
+    // HARMONIA_FRAME_TIMING diagnostics observe the existing slot wait; they do
+    // not add a wait or serialize the ordinary two-slot interactive pipeline.
+    const bool traceSlot = m_frameTimingLog && m_frameIndex < 4U;
+    const auto countPendingSlots = [this](std::uint64_t completed) {
+        std::uint32_t count = 0U;
+        for (std::uint32_t i = 0U; i < FrameSync::kFrameSlots; ++i) {
+            const std::uint64_t completion = m_frameSync.completionValue(i);
+            if (completion != 0U && completion > completed) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    std::uint64_t completedBefore = 0U;
+    std::uint32_t pendingBefore = 0U;
+    VkResult counterBeforeResult = VK_SUCCESS;
+    const std::uint64_t waitStartedNs = traceSlot ? SDL_GetTicksNS() : 0U;
+    if (traceSlot) {
+        counterBeforeResult =
+            vkGetSemaphoreCounterValue(m_context.deviceContext().device, m_frameSync.timeline(), &completedBefore);
+        if (counterBeforeResult == VK_SUCCESS) {
+            pendingBefore = countPendingSlots(completedBefore);
+        }
+    }
 
     // Wait for the previous use of this frame slot to complete.
-    if (const auto result = m_frameSync.waitSlotComplete(slot); result != VK_SUCCESS)
-        return std::unexpected(result);
+    const VkResult slotWaitResult = m_frameSync.waitSlotComplete(slot);
+    if (traceSlot) {
+        const std::uint64_t nowNs = SDL_GetTicksNS();
+        std::uint64_t completedAfter = 0U;
+        const VkResult counterAfterResult =
+            vkGetSemaphoreCounterValue(m_context.deviceContext().device, m_frameSync.timeline(), &completedAfter);
+        const std::uint32_t pendingAfter = counterAfterResult == VK_SUCCESS ? countPendingSlots(completedAfter) : 0U;
+        const std::uint64_t submittedNs = m_slotSubmittedNs[slot];
+        const double priorChainAgeMs = submittedNs != 0U ? static_cast<double>(nowNs - submittedNs) / 1.0e6 : 0.0;
+        core::Logger::info("frame_timing: wait current_frame={} slot={} wait_ms={:.3f} "
+                           "prior_chain_age_ms={:.3f} pending_before={} pending_after={} wait_result={} "
+                           "counter_before_result={} counter_after_result={}",
+                           m_frameIndex,
+                           slot,
+                           static_cast<double>(nowNs - waitStartedNs) / 1.0e6,
+                           priorChainAgeMs,
+                           pendingBefore,
+                           pendingAfter,
+                           static_cast<int>(slotWaitResult),
+                           static_cast<int>(counterBeforeResult),
+                           static_cast<int>(counterAfterResult));
+    }
+    if (slotWaitResult != VK_SUCCESS) {
+        reportFailure("slot_wait", slotWaitResult);
+        return std::unexpected(slotWaitResult);
+    }
 
     const VkCommandBuffer renderCmd = m_frameSync.renderCmd(slot);
-    vkResetCommandBuffer(renderCmd, 0);
+    if (const VkResult result = vkResetCommandBuffer(renderCmd, 0); result != VK_SUCCESS) {
+        reportFailure("reset_render_command_buffer", result);
+        return std::unexpected(result);
+    }
     const VkCommandBufferBeginInfo beginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .pNext = nullptr,
@@ -63,6 +120,7 @@ std::expected<std::uint64_t, VkResult> App::renderSceneReferred() {
     };
     if (const auto result = vkBeginCommandBuffer(renderCmd, &beginInfo); result != VK_SUCCESS) {
         core::Logger::error("Failed to begin render command buffer");
+        reportFailure("begin_render_command_buffer", result);
         return std::unexpected(result);
     }
 
@@ -76,21 +134,31 @@ std::expected<std::uint64_t, VkResult> App::renderSceneReferred() {
         .workingColorSpace = m_workingColorSpace,
     };
     renderer().record(renderCmd, target);
+    if (const VkResult result = renderer().captureDiagnosticError(); result != VK_SUCCESS) {
+        return std::unexpected(result);
+    }
 
     // Allow subclasses to split the frame for async compute.
     // Default: {renderCmd, VK_NULL_HANDLE} — single-queue path unchanged.
     auto [stagesCmd, asyncWaitSem] = onBeforeSceneStages(renderCmd);
+    if (const VkResult result = renderer().captureDiagnosticError(); result != VK_SUCCESS) {
+        return std::unexpected(result);
+    }
 
     if (auto* completion = sceneFrameCompletion()) {
         // Finish the initial producer batch, including async ownership-acquire
         // barriers, BEFORE querying its GPU-written completion status. This path
         // is absent for ordinary one-submission renderers.
-        if (const auto result = vkEndCommandBuffer(stagesCmd); result != VK_SUCCESS)
+        if (const auto result = vkEndCommandBuffer(stagesCmd); result != VK_SUCCESS) {
+            reportFailure("end_initial_producer", result);
             return std::unexpected(result);
+        }
         VkSemaphore rawTimeline{};
         if (const auto result = core::createTimelineSemaphore(deviceContext().device, &rawTimeline);
-            result != VK_SUCCESS)
+            result != VK_SUCCESS) {
+            reportFailure("create_producer_timeline", result);
             return std::unexpected(result);
+        }
         const core::UniqueSemaphore timeline{deviceContext().device, rawTimeline};
         const VkSemaphoreSubmitInfo waitInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                              .pNext = nullptr,
@@ -102,11 +170,13 @@ std::expected<std::uint64_t, VkResult> App::renderSceneReferred() {
                                                           : std::span<const VkSemaphoreSubmitInfo>{&waitInfo, 1};
         if (const auto result = core::submitOneShot(deviceContext().graphicsQueue, stagesCmd, timeline, 1, waits);
             result != VK_SUCCESS) {
+            reportFailure("submit_initial_producer", result);
             static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
             return std::unexpected(result);
         }
         if (const auto result = core::waitTimelineSemaphore(deviceContext().device, timeline, 1);
             result != VK_SUCCESS) {
+            reportFailure("wait_initial_producer", result);
             // Retire BEFORE the local timeline owner unwinds, not only in the
             // outer frame loop. A failed wait may leave this submission in flight.
             static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
@@ -114,15 +184,31 @@ std::expected<std::uint64_t, VkResult> App::renderSceneReferred() {
         }
         if (const auto result = drainFrameWork(*completion, m_commandPool); result != VK_SUCCESS) {
             core::Logger::error("Renderer frame completion failed: {}", static_cast<int>(result));
+            reportFailure("drain_frame_work", result);
             return std::unexpected(result);
         }
-        if (const auto result = vkResetCommandBuffer(stagesCmd, 0); result != VK_SUCCESS)
+        if (const auto result = vkResetCommandBuffer(stagesCmd, 0); result != VK_SUCCESS) {
+            reportFailure("reset_post_producer_command_buffer", result);
             return std::unexpected(result);
-        if (const auto result = vkBeginCommandBuffer(stagesCmd, &beginInfo); result != VK_SUCCESS)
+        }
+        if (const auto result = vkBeginCommandBuffer(stagesCmd, &beginInfo); result != VK_SUCCESS) {
+            reportFailure("begin_post_producer_command_buffer", result);
             return std::unexpected(result);
+        }
         asyncWaitSem = VK_NULL_HANDLE; // The binary semaphore was consumed above.
     }
     onSceneFrameReady(stagesCmd);
+    if (const VkResult result = renderer().captureDiagnosticError(); result != VK_SUCCESS) {
+        return std::unexpected(result);
+    }
+    if (auto isolated = renderer().completeCaptureRendererStages(stagesCmd)) {
+        stagesCmd = *isolated;
+    } else {
+        return std::unexpected(isolated.error());
+    }
+    if (const VkResult result = renderer().captureDiagnosticError(); result != VK_SUCCESS) {
+        return std::unexpected(result);
+    }
 
     const pipeline::PassContext passContext{
         .cmd = stagesCmd,
@@ -150,8 +236,10 @@ std::expected<std::uint64_t, VkResult> App::renderSceneReferred() {
         }
     }
 
+    renderer().endCaptureFrameDiagnostics(stagesCmd);
     if (const auto result = vkEndCommandBuffer(stagesCmd); result != VK_SUCCESS) {
         core::Logger::error("Failed to end render command buffer");
+        reportFailure("end_final_graphics", result);
         return std::unexpected(result);
     }
 
@@ -184,13 +272,19 @@ std::expected<std::uint64_t, VkResult> App::renderSceneReferred() {
     if (submitResult != VK_SUCCESS) {
         core::Logger::error("Render queue submit failed");
         // VK16: device-lost forensics — diagnosability only, never masks the error.
-        if (submitResult == VK_ERROR_DEVICE_LOST) {
-            vulkan_init::reportDeviceFault(m_context.deviceContext());
-        }
+        reportFailure("submit_final_graphics", submitResult);
         return std::unexpected(submitResult);
+    }
+    if (const VkResult result = renderer().waitCaptureFrameDiagnostics(m_frameSync.timeline(), signalValue);
+        result != VK_SUCCESS) {
+        core::Logger::error("Diagnostic final-frame observation failed: VkResult {}", static_cast<int>(result));
+        return std::unexpected(result);
     }
 
     m_frameSync.markSlotComplete(slot, signalValue);
+    if (m_frameTimingLog && m_frameIndex < 4U) {
+        m_slotSubmittedNs[slot] = SDL_GetTicksNS();
+    }
     ++m_frameIndex;
     m_frameSync.rotate();
     return signalValue;
@@ -357,8 +451,9 @@ int App::renderOffscreen() {
             const auto frameStarted = std::chrono::steady_clock::now();
             const auto rendered = renderSceneReferred();
             if (!rendered) {
-                core::Logger::error("Offscreen frame failed; aborting the capture (earlier sequence frames, if "
-                                    "any, remain saved)");
+                core::Logger::error("Offscreen frame failed: VkResult {}; aborting the capture (earlier sequence "
+                                    "frames, if any, remain saved)",
+                                    static_cast<int>(rendered.error()));
                 // Derived renderer resources are destroyed before App's base
                 // destructor: retire earlier slots before returning to their owner.
                 static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
@@ -371,6 +466,11 @@ int App::renderOffscreen() {
                 if (const auto result =
                         core::waitTimelineSemaphore(deviceContext().device, m_frameSync.timeline(), *rendered);
                     result != VK_SUCCESS) {
+                    core::Logger::error("Offscreen timeline wait failed: VkResult {}", static_cast<int>(result));
+                    if (!renderer().reportCaptureFailure("offscreen_frame_timing_wait", result) &&
+                        result == VK_ERROR_DEVICE_LOST) {
+                        vulkan_init::reportDeviceFault(m_context.deviceContext());
+                    }
                     static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
                     return 1;
                 }
@@ -444,10 +544,33 @@ bool App::saveOffscreenOutputs(const std::filesystem::path& outputFile) {
     const bool isPng = (outputFile.extension() == ".png");
     bool ok = true;
 
+    const bool presentationDenoise = m_config.denoiseCapture && !m_config.noPostfx;
+    if (presentationDenoise && !m_sceneOutputUsesDenoised) {
+        core::Logger::error("--denoise-capture requested but the shared denoiser stage is unavailable; refusing to "
+                            "export a raw fallback");
+        return false;
+    }
+
+    const core::Image& estimatorImage = m_config.denoiseCapture ? m_hdrImage : sceneOutputImage();
+    if (m_config.denoiseCapture) {
+        core::Logger::info("Capture presentation: denoiser={}, primary EXR raw, denoised linear EXR={}",
+                           presentationDenoise,
+                           presentationDenoise && !isPng);
+    }
+
     // Scene-referred linear EXR (chromaticities-tagged, untonemapped) when not a bare .png.
     if (!isPng) {
         ok = harmonia::presentation::ImageCapture::saveExr(
-            m_context.deviceContext(), m_commandPool, sceneOutputImage(), outputFile, m_workingColorSpace);
+            m_context.deviceContext(), m_commandPool, estimatorImage, outputFile, m_workingColorSpace);
+        if (presentationDenoise) {
+            std::filesystem::path denoisedPath = outputFile;
+            denoisedPath.replace_filename(outputFile.stem().string() + "_denoised" + outputFile.extension().string());
+            // The presentation EXR and the PNG below are two exports of the SAME
+            // denoised scene-linear image; neither is generated from the other.
+            ok = harmonia::presentation::ImageCapture::saveExr(
+                     m_context.deviceContext(), m_commandPool, sceneOutputImage(), denoisedPath, m_workingColorSpace) &&
+                 ok;
+        }
     }
 
     // Tone-mapped PNG. To match the interactive window, run the SAME tone mapper operator
@@ -487,8 +610,9 @@ bool App::saveOffscreenOutputs(const std::filesystem::path& outputFile) {
 bool App::saveExr(const std::filesystem::path& path) {
     if (core::waitDeviceQuiescent(m_context.deviceContext().device) != VK_SUCCESS)
         return false;
+    const core::Image& estimatorImage = m_config.denoiseCapture ? m_hdrImage : sceneOutputImage();
     return harmonia::presentation::ImageCapture::saveExr(
-        m_context.deviceContext(), m_commandPool, sceneOutputImage(), path, m_workingColorSpace);
+        m_context.deviceContext(), m_commandPool, estimatorImage, path, m_workingColorSpace);
 }
 
 } // namespace harmonia::app

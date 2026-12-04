@@ -85,6 +85,38 @@ static const uint kHopCapacity = kMaxHybridK - 2u;
 
 static const uint kCaptureNone = 0xFFFFFFFEu;
 
+/// Light-path AOV decomposition (Cycles-compatible), see `LIGHT_PATH_AOV_DESIGN.md`.
+/// PARALLEL accumulation only: it never alters `radiance`, `throughput`, sampling or RNG, so
+/// the estimator stays unbiased and bit-identical with the AOV off (PathState.aovEnabled).
+/// Conservation invariant (unit-tested): sum of all buckets == radiance.
+/// Component index: 0 = diffuse (+subsurface), 1 = glossy (metal+coat+fuzz), 2 = transmission.
+struct AovBuckets {
+    float3 diffuseDirect;       float3 diffuseIndirect;
+    float3 glossyDirect;        float3 glossyIndirect;
+    float3 transmissionDirect;  float3 transmissionIndirect;
+    float3 environment;         float3 emit;   ///< camera-ray hits to the HDRI / an emitter
+};
+
+void aovAccumDirect(inout AovBuckets a, uint comp, float3 v) {
+    if (comp == 0u)      { a.diffuseDirect += v; }
+    else if (comp == 1u) { a.glossyDirect += v; }
+    else                 { a.transmissionDirect += v; }
+}
+
+void aovAccumIndirect(inout AovBuckets a, uint comp, float3 v) {
+    if (comp == 0u)      { a.diffuseIndirect += v; }
+    else if (comp == 1u) { a.glossyIndirect += v; }
+    else                 { a.transmissionIndirect += v; }
+}
+
+/// Route a surface contribution: depth 0 NEE is `direct`, everything deeper is `indirect`
+/// (relative to the camera). `emit` is reserved for a camera ray reaching an emitter directly.
+void aovAccumSurface(inout AovBuckets a, uint comp, uint depth, bool isCameraEmit, float3 v) {
+    if (isCameraEmit)  { a.emit += v; return; }
+    if (depth == 0u)   { aovAccumDirect(a, comp, v); }
+    else               { aovAccumIndirect(a, comp, v); }
+}
+
 struct PathState {
     float3  radiance;
     float3  throughput;
@@ -131,6 +163,10 @@ struct PathState {
     float3  prevPosition;      ///< Gap A: origin vertex of the hop / predecessor of the edge
     float3  prevNormal;        ///< (shading normal of that origin vertex)
     ReconnectionCapture rec;
+    // ── Light-path AOV (debug/validation only; see LIGHT_PATH_AOV_DESIGN.md). ──
+    AovBuckets aov;            ///< parallel decomposition; sum == radiance (conservation)
+    uint    aovComponent;      ///< 0=diffuse, 1=glossy, 2=transmission; set at the camera hit
+    uint    aovEnabled;        ///< 1 = accumulate aov (instrumentation; zero effect on radiance)
 };
 
 /// GI-ENH (a): one NEE event at a vertex, split so a reconnection shift can re-evaluate it
@@ -735,6 +771,19 @@ void integrateSurface<T : ITracer>(
         return;
     }
 
+    // AOV lobe identity: classify the camera-hit surface's dominant component once (depth 0).
+    // 0 = diffuse(+sss), 1 = glossy(metal+coat+fuzz), 2 = transmission(+diffuseTrans). This is
+    // the same diffuse/glossy split NRD's ReLAX needs. Gated; no effect when the AOV is off.
+    if (state.aovEnabled != 0u && state.depth == 0u) {
+        float dW, ssW, spW, mW, tW, cW, fzW, dtW;
+        bool mm, gm;
+        computeLobeWeights(surf.mat, dW, ssW, spW, mW, tW, cW, fzW, dtW, mm, gm);
+        float diffuse = dW + ssW;
+        float glossy = spW + mW + cW + fzW;
+        float transmission = tW + dtW;
+        state.aovComponent = (transmission >= diffuse && transmission >= glossy) ? 2u
+                            : (glossy >= diffuse ? 1u : 0u);
+    }
     // 2) Emission. OpenPBR's surface constructor carries BOTH fuzz_layer (BSDF) and
     //    emission_edf (EDF): emission adds to the surface response; it never replaces the
     //    BSDF or terminates the path. evalEmissionGuarded only prevents double-counting the
@@ -754,9 +803,14 @@ void integrateSurface<T : ITracer>(
         emission *= emCoatAtten;
     }
     if (max(emission.x, max(emission.y, emission.z)) > 0.0 && dot(surf.wo, surf.geoNormal) > 0.0) {
-        state.radiance += state.throughput * evalEmissionGuarded(
+        float3 contrib = state.throughput * evalEmissionGuarded(
             emission, state.depth, state.specularBounce, surf.wo, surf.geoNormal, emissiveTriangleCount,
             surf.mat.baseMetalnessDiffRough.z > 0.5);
+        state.radiance += contrib;
+        if (state.aovEnabled != 0u) {
+            // A camera ray reaching an emitter directly is `emit`; deeper hits fold into indirect.
+            aovAccumSurface(state.aov, state.aovComponent, state.depth, state.depth == 0u, contrib);
+        }
     }
 
     // 3) NEE: direct emissive-triangle area sampling (power-proportional selection).
@@ -767,20 +821,32 @@ void integrateSurface<T : ITracer>(
     bool captureHere = (state.captureRe != 0u) && (state.reCaptured == 0u) &&
                              (state.surfaceCount == state.captureTarget + 1u);
     NeeEventCapture capTri;
-    state.radiance += state.throughput * evalEmissiveTriangleNEE(
+    float3 contribTri = state.throughput * evalEmissiveTriangleNEE(
         tracer, surf, emissiveTriangles, emissiveTriangleCount, emissiveCdf, state.seed, capTri);
+    state.radiance += contribTri;
+    if (state.aovEnabled != 0u) {
+        aovAccumSurface(state.aov, state.aovComponent, state.depth, false, contribTri);
+    }
 
     // 3b) NEE: analytic point, spot, directional and rectangular lights.
     if (analyticLightNee) {
-        state.radiance += state.throughput * evalAnalyticLightNEE(
+        float3 contribAnalytic = state.throughput * evalAnalyticLightNEE(
             tracer, surf, lights, lightCount, state.seed);
+        state.radiance += contribAnalytic;
+        if (state.aovEnabled != 0u) {
+            aovAccumSurface(state.aov, state.aovComponent, state.depth, false, contribAnalytic);
+        }
     }
 
     // 4) NEE: environment importance sampling with MIS.
     NeeEventCapture capEnv;
-    state.radiance += state.throughput * evalEnvNEE(
+    float3 contribEnv = state.throughput * evalEnvNEE(
         tracer, surf, marginalCdf, conditionalCdf, envW, envH, hasEnvMap, envLuminanceScale,
         environmentRotation, envMap, envSampler, state.seed, capEnv);
+    state.radiance += contribEnv;
+    if (state.aovEnabled != 0u) {
+        aovAccumSurface(state.aov, state.aovComponent, state.depth, false, contribEnv);
+    }
 
     // 5) BSDF continuation sample.
     BSDFSample bsdfSample = sampleBSDF(surf.mat, surf.wo,
@@ -871,10 +937,10 @@ void integrateSurface<T : ITracer>(
     // valid paths that spatiotemporal reuse would otherwise exploit.
     if (state.depth >= kRRMinDepth && state.disableRR == 0u) {
         float q = saturate(max(state.throughput.x, max(state.throughput.y, state.throughput.z)));
-        if (randFloat(state.seed) > q) {
+        if (q <= 0.0 || randFloat(state.seed) > q) {
             state.terminated = true;
             return;
         }
-        state.throughput /= max(q, 1.0e-3);
+        state.throughput /= q;
     }
 }

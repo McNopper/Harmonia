@@ -436,7 +436,8 @@ bool SceneOutputCopyPass::createWorkImages(VkExtent2D extent) noexcept {
         auto perturbed = core::Image::create(*m_ctx,
                                              extent,
                                              VK_FORMAT_R32G32B32A32_SFLOAT,
-                                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                              VK_IMAGE_ASPECT_COLOR_BIT,
                                              "harmonia.denoiser.perturbedOutput");
         if (!perturbed) {

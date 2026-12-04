@@ -137,18 +137,19 @@ float3 sssExtinction(float radius, float3 radiusScale)
 }
 
 /// Convert observed multiple-scattering subsurface_color C to the medium's
-/// single-scattering albedo alpha using the Hyperion/Arnold mapping documented in
-/// Portsmouth/Kutz/Hill, "OpenPBR: Novel Features and Implementation Details", §3.1.2:
-///   alphaStar = 1 - exp(-11.43 C + 15.38 C² - 13.91 C³)                  (eq. 48)
-///   alpha = alphaStar / (1 - g (1 - alphaStar))                         (eq. 50)
-/// The paper explicitly identifies this as Arnold's OpenPBR implementation. OpenPBR permits
-/// implementation-specific inversion approximations; Adobe Eclair instead uses van de Hulst.
-/// Matching Arnold is global for every subsurface material. Thin-walled SSS never calls it.
+/// single-scattering albedo alpha using the van de Hulst inversion, matching Cycles f93
+/// (kernel/integrator/subsurface_random_walk.h) as the designated raw-parity target:
+///   s    = 4.20863 C - sqrt(9.59217 + 41.6808 C + 17.7126 C²) + 4.09712
+///   alpha = (1 - s²) / (1 - g s²)
+/// OpenPBR permits implementation-specific inversion approximations; the prior
+/// Hyperion/Arnold mapping (Portsmouth/Kutz/Hill eq. 48/50) is a different permitted
+/// approximation and is retained only for historical controls. Thin-walled SSS never calls it.
 float3 sssSingleScatterAlbedo(float3 color, float anisotropy)
 {
     float3 C = saturate3(color);
-    float3 alphaStar = 1.0.xxx - exp(-11.43 * C + 15.38 * C * C - 13.91 * C * C * C);
-    return saturate3(alphaStar / max(1.0.xxx - anisotropy * (1.0.xxx - alphaStar), 1.0e-4.xxx));
+    float3 s = 4.20863 * C - sqrt(9.59217 + 41.6808 * C + 17.7126 * C * C) + 4.09712;
+    float3 s_sq = s * s;
+    return saturate3((1.0.xxx - s_sq) / max(1.0.xxx - anisotropy * s_sq, 1.0e-4.xxx));
 }
 
 /// G6: per-channel absorption/scattering coefficients for the transmission volume, per the spec
@@ -309,13 +310,14 @@ float3 openpbrBaseAlbedoEstimate(GpuMaterial mat)
     const float dielectricEta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
         max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
         saturate(mat.coatColorWeight.w));
-    const float3 Eglossy = iorToF0(dielectricEta) * saturate3(mat.specularColorWeight.xyz);
+    const float3 F0 = iorToF0(dielectricEta);
+    const float3 Eglossy = F0 * saturate3(mat.specularColorWeight.xyz);
     const float3 EglossyDiffuse = Eglossy + (1.0.xxx - Eglossy) * baseColor;
     float3 EopaqueDielectric = lerp(EglossyDiffuse, saturate3(mat.subsurfaceColorWeight.xyz), saturate(mat.subsurfaceColorWeight.w));
-    // The translucent slab carries no diffuse base_color albedo. Its neutral contribution
-    // follows the spec's entire-base Eb definition (line 1011) and keeps clear coated glass
-    // energy-preserving. This is not Adobe's more elaborate component-specularity estimate.
-    float3 Edielectric = lerp(EopaqueDielectric, 1.0.xxx, saturate(mat.transmissionColorWeight.w));
+    // Cycles-compatible entire-base estimate: the translucent slab's albedo is
+    // E_glossy + (1-F0)*transmission_color, so transmission_color owns its absorption.
+    const float3 Etranslucent = Eglossy + (1.0.xxx - F0) * saturate3(mat.transmissionColorWeight.xyz);
+    float3 Edielectric = lerp(EopaqueDielectric, Etranslucent, saturate(mat.transmissionColorWeight.w));
     return lerp(Edielectric, Emetal, saturate(mat.baseMetalnessDiffRough.x));
 }
 
@@ -697,9 +699,12 @@ float3 evalDiffuse(float3 color, float roughness, float3 wo, float3 wi)
     float  avgA     = diffuseAvgAlbedoFujii(roughness);
     float3 colorMS  = color * color * avgA
                     / max(0.0001.xxx, 1.0.xxx - color * max(0.0, 1.0 - avgA));
+    // The multi-scatter complement vanishes when either directional albedo
+    // reaches one. Numerator epsilon floors would manufacture energy in the
+    // smooth white-Lambertian limit; only the division needs a guard.
     float3 lobeMS   = colorMS
-                    * max(1.0e-4, 1.0 - dAlbedoV)
-                    * max(1.0e-4, 1.0 - dAlbedoL)
+                    * max(0.0, 1.0 - dAlbedoV)
+                    * max(0.0, 1.0 - dAlbedoL)
                     / max(1.0e-4, 1.0 - avgA);
 
     return kInvPi * (lobeSingle + lobeMS);
@@ -890,22 +895,46 @@ float mx_ggx_dir_albedo(float NdotV, float alpha)
     return saturate(ab.x + ab.y);
 }
 
-/// Multiple-scattering energy-compensation factor for a GGX microfacet lobe (Turquin 2019 /
-/// Kulla-Conty practical form, as used by Filament). The single-scatter lobe loses energy
-/// (1-Ess) to inter-microfacet shadowing; this multiplier adds it back, tinted by F0 to
-/// account for Fresnel absorption on each additional scattering bounce. With F0→1 (mirror
-/// metal) the factor → 1/Ess and the lobe becomes energy-preserving; with small F0
-/// (dielectric specular) the correction is negligible.
+/// Cosine-weighted hemisphere average of the white-furnace GGX directional albedo,
+/// E_avg(alpha) = integral_0^1 mx_ggx_dir_albedo(mu, alpha, 1, 1) * 2*mu dmu. Matches Cycles'
+/// `ggx_Eavg` LUT (cycles_precompute.cpp: "Overall albedo of the GGX microfacet BRDF, averaged
+/// over cosI"). Quintic fit in alpha; max abs error < 0.002 against the numeric integral.
+float ggxDirAlbedoAverage(float alpha)
+{
+    float a = saturate(alpha);
+    float a2 = a * a;
+    return 0.998534277
+         - 0.089436338 * a
+         - 2.139027280 * a2
+         + 3.146569475 * a2 * a
+         - 2.058569363 * a2 * a2
+         + 0.555267075 * a2 * a2 * a;
+}
+
+/// Multiple-scattering energy compensation for a GGX microfacet lobe. Both branches below are
+/// OpenPBR 1.1.2 §2.2-sanctioned multi-scatter schemes and both preserve a white furnace at F=1;
+/// the default reproduces the reference renderer (Blender 5.4 ShaderNodeBsdfOpenPBR / Cycles
+/// `microfacet_ggx_preserve_energy`), which is the f93 acceptance gate.
+///   - CyclesKullaConty: net multiplier on the single-scatter lobe is 1 + Fms*(1-E)/E, where
+///     Fms = Fss*E_avg / (1 - Fss*(1-E_avg)) is the Kulla-Conty multi-bounce Fresnel darkening.
+///     The E_avg damping of Fss is what makes rough metals match Cycles (bare-Fss over-compensates).
+///   - MaterialXTurquin: the OpenPBR/MaterialX reference graph's mx_ggx_energy_compensation,
+///     1 + Fss*(1-Ess)/Ess. Kept as the alternative OpenPBR-true reference.
+/// E = mx_ggx_dir_albedo(NdotV, alpha, 1, 1) is the white-furnace directional albedo (== Cycles'
+/// ggx_E LUT). Fss = mx_fresnel_average = F0 + (F90-F0)/21 (F90 = 1).
 /// Ref: Turquin, "Practical multiple scattering compensation for microfacet models" (2019);
 ///      Kulla & Conty, "Revisiting Physically Based Shading at Imageworks" (SIGGRAPH 2017).
-float3 ggxMultiScatterCompensation(float3 F0, float NdotV, float alpha)
+float3 ggxMultiScatterCompensation(float3 F0, float NdotV, float alpha, bool useCyclesScheme = true)
 {
-    float Ess = mx_ggx_dir_albedo(NdotV, alpha);
-    // MaterialX mx_ggx_energy_compensation: 1 + Fss*(1-Ess)/Ess, where
-    // Fss = mx_fresnel_average = F0 + (F90-F0)/21 (F90 = 1). The previous bare-F0 form
-    // under-compensates dielectric MS by ~2x (F0=0.04 vs Fss=0.086 at IOR 1.5).
+    float E = mx_ggx_dir_albedo(NdotV, alpha);
     float3 Fss = F0 + (1.0.xxx - F0) * (1.0 / 21.0);
-    return 1.0.xxx + Fss * (1.0 - Ess) / max(Ess, 1.0e-3);
+    if (useCyclesScheme) {
+        float Eavg = ggxDirAlbedoAverage(alpha);
+        float3 Fms = Fss * Eavg / (1.0.xxx - Fss * (1.0 - Eavg));
+        return 1.0.xxx + Fms * (1.0 - E) / max(E, 1.0e-3);
+    }
+    // MaterialX mx_ggx_energy_compensation (OpenPBR reference graph): 1 + Fss*(1-Ess)/Ess.
+    return 1.0.xxx + Fss * (1.0 - E) / max(E, 1.0e-3);
 }
 
 /// Multiple-scattering energy-compensation factor for the rough dielectric transmission BTDF.

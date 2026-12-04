@@ -11,8 +11,11 @@ import sms_transport;
 // 13 root eta0/eta1/emitterCount (then light ID)/remaining receiver-inclusive depth,
 // 14 exposure/spp/frame/seed (then conditional origin),
 // 15 sample/reserved (then conditional extent)/width/height. No renderer descriptors here.
+static const uint kSmsVolumeReceiverTag = 0x80000000u;
+
 uint smsPhase(SmsWorkRecord work) { return work.words[1].w; }
 void smsSetPhase(inout SmsWorkRecord work, uint phase) { work.words[1].w = phase; }
+bool smsIsVolumeReceiver(SmsWorkRecord work) { return work.words[0].w == kSmsVolumeReceiverTag; }
 float3 smsReceiverPosition(SmsWorkRecord work) { return asfloat(work.words[0].xyz); }
 float3 smsLightPosition(SmsWorkRecord work) { return asfloat(work.words[5].xyz); }
 

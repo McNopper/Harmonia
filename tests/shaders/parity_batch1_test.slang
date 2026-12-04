@@ -1,0 +1,322 @@
+import common;
+import math;
+import bsdf;
+import medium_walk;
+import path_integrator;
+
+struct MeasurePush { float4* outputs; };
+[[vk::push_constant]] MeasurePush pc;
+
+// These resources are never accessed: all corresponding counts/features are literal zero/false.
+StructuredBuffer<GpuEmissiveTriangle> dummyEmissive : register(t0);
+StructuredBuffer<float> dummyEmissiveCdf : register(t1);
+StructuredBuffer<float> dummyMarginalCdf : register(t2);
+StructuredBuffer<float> dummyConditionalCdf : register(t3);
+Texture2D<float4> dummyEnv : register(t4);
+SamplerState dummySampler : register(s0);
+StructuredBuffer<GpuLight> dummyLights : register(t5);
+
+struct NoShadowTracer : ITracer {
+    float traceTransmittance(float3 origin, float3 direction, float tMax) { return 1.0; }
+};
+
+float caseQ(uint index) {
+    if (index == 0u) return 0.0005;
+    if (index == 1u) return 0.000999;
+    if (index == 2u) return 0.001;
+    if (index == 3u) return 0.001001;
+    if (index == 4u) return 0.01;
+    if (index == 5u) return 0.5;
+    return 1.0;
+}
+
+RngState findMediumRng(float q, bool survive, out float selectedU, out bool found) {
+    RngState selected = makeRngState(0u, 0u);
+    selectedU = 0.0;
+    found = false;
+    for (uint key = 0u; key < 200000u; ++key) {
+        RngState probe = makeRngState(key, 0u);
+        float u = randFloat(probe);
+        if ((survive && u <= q) || (!survive && u > q)) {
+            selected = makeRngState(key, 0u);
+            selectedU = u;
+            found = true;
+            break;
+        }
+    }
+    return selected;
+}
+
+float4 mediumCase(uint index, bool survive) {
+    const float q = caseQ(index);
+    float selectedU;
+    bool found;
+    RngState rng = findMediumRng(q, survive, selectedU, found);
+    float3 throughput = q.xxx;
+    bool terminated = false;
+    float3 outOrigin, outDir;
+    mediumScatterEvent(throughput, rng, terminated, 1.0.xxx, 1.0.xxx, 0.0,
+        0.0.xxx, float3(0, 0, 1), 0.0, outOrigin, outDir);
+    return float4(throughput.x, terminated ? 1.0 : 0.0, selectedU, found ? q : -1.0);
+}
+
+GpuMaterial diffuseProbe() {
+    GpuMaterial mat = {};
+    mat.baseColorWeight = float4(0.8, 0.6, 0.4, 1);
+    mat.specularColorWeight = float4(1, 1, 1, 0);
+    mat.specularRoughAnisoIor = float4(0, 0, 1.5, 0);
+    mat.transmissionColorWeight = float4(1, 1, 1, 0);
+    mat.subsurfaceColorWeight = float4(1, 1, 1, 0);
+    mat.coatColorWeight = float4(1, 1, 1, 0);
+    mat.fuzzColorWeight = float4(1, 1, 1, 0);
+    mat.textureIndices = mat.textureIndices2 = mat.textureIndices3 = mat.textureIndices4 = kNoTexture.xxxx;
+    mat.opacityFlagsPad = float4(1, 0, 0, 0);
+    return mat;
+}
+
+SurfaceHit diffuseSurface(GpuMaterial mat) {
+    SurfaceHit surf = {};
+    surf.position = surf.shadowPos = 0.0.xxx;
+    surf.normal = surf.geoNormal = surf.coatN = float3(0, 0, 1);
+    surf.T = surf.coatT = float3(1, 0, 0);
+    surf.B = surf.coatB = float3(0, 1, 0);
+    surf.wo = float3(0, 0, 1);
+    surf.mat = mat;
+    return surf;
+}
+
+float4 surfaceCase(uint index, bool survive) {
+    const float targetQ = caseQ(index);
+    const GpuMaterial mat = diffuseProbe();
+    const SurfaceHit surf = diffuseSurface(mat);
+    const float3 n = float3(0, 0, 1), t = float3(1, 0, 0), b = float3(0, 1, 0);
+    bool found = false;
+    float selectedU = 0.0;
+    float initial = 0.0;
+    uint selectedKey = 0u;
+    for (uint key = 0u; key < 200000u; ++key) {
+        RngState probe = makeRngState(key, 7u);
+        randFloat(probe); // actual opacity gate, opacity=1
+        BSDFSample sampled = sampleBSDF(mat, surf.wo, n, t, b, n, t, b, false, probe);
+        if (sampled.pdf <= 0.0 || maxComp(sampled.weight) <= 0.0 || !all(isfinite(sampled.weight))) continue;
+        float g;
+        float continuation = shadowTerminatorFactor(surf.normal, surf.geoNormal, normalize(sampled.direction), g);
+        if (continuation <= 0.0) continue;
+        float u = randFloat(probe); // prospective actual RR draw
+        if ((survive && u <= targetQ) || (!survive && u > targetQ)) {
+            found = true;
+            selectedKey = key;
+            selectedU = u;
+            initial = targetQ / (sampled.weight.x * continuation);
+            break;
+        }
+    }
+    PathState state = {};
+    state.depth = kRRMinDepth;
+    state.seed = makeRngState(selectedKey, 7u);
+    state.throughput = initial.xxx;
+    state.captureTarget = 0xFFFFFFFFu;
+    NoShadowTracer tracer;
+    if (found) {
+        integrateSurface(tracer, surf, 0u, dummyEmissive, dummyEmissiveCdf,
+            dummyMarginalCdf, dummyConditionalCdf, 0u, 0u, false, 0.0, float4(0, 0, 0, 1),
+            dummyEnv, dummySampler, dummyLights, 0u, false, state);
+    }
+    return float4(state.throughput.x, state.terminated ? 1.0 : 0.0, selectedU, found ? targetQ : -1.0);
+}
+
+float4 zeroMediumCase() {
+    RngState rng = makeRngState(123u, 0u);
+    float3 throughput = 0.0.xxx;
+    bool terminated = false;
+    float3 outOrigin, outDir;
+    mediumScatterEvent(throughput, rng, terminated, 1.0.xxx, 1.0.xxx, 0.0,
+        0.0.xxx, float3(0, 0, 1), 0.0, outOrigin, outDir);
+    return float4(throughput.x, terminated ? 1.0 : 0.0, float(rng.dim), 0.0);
+}
+
+float4 zeroSurfaceCase() {
+    const GpuMaterial mat = diffuseProbe();
+    const SurfaceHit surf = diffuseSurface(mat);
+    PathState state = {};
+    state.depth = kRRMinDepth;
+    state.seed = makeRngState(0u, 7u);
+    state.throughput = 0.0.xxx;
+    state.captureTarget = 0xFFFFFFFFu;
+    NoShadowTracer tracer;
+    integrateSurface(tracer, surf, 0u, dummyEmissive, dummyEmissiveCdf,
+        dummyMarginalCdf, dummyConditionalCdf, 0u, 0u, false, 0.0, float4(0, 0, 0, 1),
+        dummyEnv, dummySampler, dummyLights, 0u, false, state);
+    return float4(state.throughput.x, state.terminated ? 1.0 : 0.0, float(state.seed.dim), 0.0);
+}
+
+static const float3 PN = float3(0, 0, 1);
+static const float3 PT = float3(1, 0, 0);
+static const float3 PB = float3(0, 1, 0);
+static const float3 PWO60 = float3(0.8660254037844386, 0, 0.5);
+
+GpuMaterial fixedSssProbe() {
+    GpuMaterial mat = diffuseProbe();
+    mat.baseColorWeight = float4(0.8, 0.8, 0.8, 1);
+    mat.specularColorWeight = float4(1, 1, 1, 1);
+    mat.specularRoughAnisoIor = float4(0, 0, 1.52, 0);
+    mat.subsurfaceColorWeight = float4(0.3607843137254902, 0.20784313725490197, 0.3803921568627451, 1);
+    mat.subsurfaceRadiusScale = float4(0.045, 0.02020999975502491, 0.023660000413656235, 0.005);
+    return mat;
+}
+
+GpuMaterial authoredSmoothProbe(bool rough) {
+    GpuMaterial mat = diffuseProbe();
+    mat.baseColorWeight = float4(0.8, 0.8, 0.8, 1);
+    mat.specularColorWeight = float4(1, 1, 1, 0.5);
+    mat.specularRoughAnisoIor = float4(rough ? 0.1 : 0.0, rough ? 0.5 : 0.0, 1.52, 0);
+    mat.transmissionColorWeight = float4(1, 1, 1, 0.17307999730110168);
+    mat.transmissionParams = float4(0, rough ? 0.1 : 0.0, 0, 20);
+    return mat;
+}
+
+float4 pointEvalPdf(GpuMaterial mat, float3 wo, float3 wi) {
+    return float4(evalBSDF(mat, wo, wi, PN, PT, PB, PN, PT, PB, false),
+                  pdfBSDF(mat, wo, wi, PN, PT, PB, PN, PT, PB, false));
+}
+
+float4 pointConsistency(GpuMaterial mat, float3 wo) {
+    float maxPdf = 0.0, maxWeight = 0.0;
+    uint valid = 0u, delta = 0u;
+    for (uint i = 0u; i < 256u; ++i) {
+        RngState rng = makeRngState(7127u, i);
+        BSDFSample sampled = sampleBSDF(mat, wo, PN, PT, PB, PN, PT, PB, false, rng);
+        if (sampled.pdf <= 0.0 || !all(isfinite(sampled.weight))) continue;
+        ++valid;
+        if (sampled.isDelta) { ++delta; continue; }
+        float pdf = pdfBSDF(mat, wo, sampled.direction, PN, PT, PB, PN, PT, PB, false);
+        float3 value = evalBSDF(mat, wo, sampled.direction, PN, PT, PB, PN, PT, PB, false);
+        maxPdf = max(maxPdf, abs(sampled.pdf - pdf) / max(pdf, 1e-6));
+        maxWeight = max(maxWeight, maxComp(abs(sampled.weight - value * (abs(dot(sampled.direction, PN)) / pdf))) /
+                                    max(maxComp(sampled.weight), 1e-6));
+    }
+    return float4(maxPdf, maxWeight, float(valid), float(delta));
+}
+
+float4 zeroRadiusDiffuseFingerprint() {
+    GpuMaterial zero = fixedSssProbe();
+    zero.subsurfaceRadiusScale.w = 0.0;
+    GpuMaterial diffuse = zero;
+    diffuse.subsurfaceColorWeight.w = 0.0;
+    diffuse.baseColorWeight.xyz = zero.subsurfaceColorWeight.xyz;
+    float maxEval = 0.0, maxPdf = 0.0, maxWeight = 0.0, maxDirection = 0.0;
+    float3 wis[3] = { PN, normalize(float3(0.4, 0, 1)), float3(-0.8660254037844386, 0, 0.5) };
+    float3 wos[3] = { PN, PN, PWO60 };
+    for (uint j = 0u; j < 3u; ++j) {
+        float4 a = pointEvalPdf(zero, wos[j], wis[j]);
+        float4 b = pointEvalPdf(diffuse, wos[j], wis[j]);
+        maxEval = max(maxEval, maxComp(abs(a.xyz - b.xyz)));
+        maxPdf = max(maxPdf, abs(a.w - b.w));
+    }
+    for (uint i = 0u; i < 256u; ++i) {
+        RngState ra = makeRngState(7127u, i), rb = makeRngState(7127u, i);
+        BSDFSample a = sampleBSDF(zero, PN, PN, PT, PB, PN, PT, PB, false, ra);
+        BSDFSample b = sampleBSDF(diffuse, PN, PN, PT, PB, PN, PT, PB, false, rb);
+        maxWeight = max(maxWeight, maxComp(abs(a.weight - b.weight)));
+        maxDirection = max(maxDirection, maxComp(abs(a.direction - b.direction)));
+    }
+    return float4(maxEval, maxPdf, maxWeight, maxDirection);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint mode = id.x;
+    if (mode >= 64u) return;
+    pc.outputs[mode] = float4(0, 0, 0, 0);
+    if (mode == 30u) { pc.outputs[mode] = zeroMediumCase(); return; }
+    if (mode == 31u) { pc.outputs[mode] = zeroSurfaceCase(); return; }
+    if (mode >= 32u) {
+        if (mode >= 32u && mode <= 37u) {
+            GpuMaterial zero = fixedSssProbe();
+            if (mode == 32u || mode == 33u || mode == 34u || mode == 37u) {
+                zero.subsurfaceRadiusScale.w = 0.0;
+                // Isolate the zero-radius SSS fallback from the smooth specular lobe.
+                // That lobe is correctly a discrete Fresnel event (SmoothSingular owns it);
+                // disabling it here keeps the continuity/delta assertions about the SSS path.
+                zero.specularColorWeight.w = 0.0;
+            }
+            if (mode == 32u) {
+                uint valid = 0u, entries = 0u, delta = 0u, nonfinite = 0u;
+                for (uint i = 0u; i < 256u; ++i) {
+                    RngState rng = makeRngState(7127u, i);
+                    BSDFSample sampled = sampleBSDF(zero, PN, PN, PT, PB, PN, PT, PB, false, rng);
+                    if (sampled.pdf > 0.0) ++valid;
+                    if (sampled.entersMedium) ++entries;
+                    if (sampled.isDelta) ++delta;
+                    if (!all(isfinite(sampled.weight))) ++nonfinite;
+                }
+                pc.outputs[mode] = float4(float(valid), float(entries), float(delta), float(nonfinite));
+            } else if (mode == 33u) pc.outputs[mode] = zeroRadiusDiffuseFingerprint();
+            else if (mode == 34u) pc.outputs[mode] = pointEvalPdf(zero, PN, PN);
+            else if (mode == 35u) {
+                pc.outputs[mode] = float4(-1, -1, -1, -1);
+                for (uint i = 0u; i < 256u; ++i) {
+                    RngState rng = makeRngState(991u, i);
+                    BSDFSample sampled = sampleBSDF(zero, PN, PN, PT, PB, PN, PT, PB, false, rng);
+                    if (sampled.entersMedium) {
+                        pc.outputs[mode] = float4(sampled.weight, sampled.direction.z);
+                        break;
+                    }
+                }
+            } else if (mode == 36u) {
+                zero.subsurfaceColorWeight.w = 0.0;
+                uint entries = 0u;
+                for (uint i = 0u; i < 256u; ++i) {
+                    RngState rng = makeRngState(1771u, i);
+                    BSDFSample sampled = sampleBSDF(zero, PN, PN, PT, PB, PN, PT, PB, false, rng);
+                    if (sampled.entersMedium) ++entries;
+                }
+                float d,s,r,m,t,c,f,dt; bool mirror,glass;
+                computeLobeWeights(zero,d,s,r,m,t,c,f,dt,mirror,glass);
+                pc.outputs[mode] = float4(s, float(entries), d, r);
+            } else if (mode == 37u) pc.outputs[mode] = pointConsistency(zero, PN);
+        } else if (mode >= 40u && mode <= 44u) {
+            GpuMaterial smooth = authoredSmoothProbe(false);
+            if (mode == 40u || mode == 41u) {
+                uint front = 0u, frontDelta = 0u, backDelta = 0u, valid = 0u;
+                float minWeight = 1.0e30, maxWeight = 0.0, sumWeight = 0.0;
+                for (uint i = 0u; i < 256u; ++i) {
+                    RngState rng = makeRngState(7127u, i);
+                    BSDFSample sampled = sampleBSDF(smooth, PN, PN, PT, PB, PN, PT, PB, false, rng);
+                    if (sampled.pdf > 0.0) ++valid;
+                    if (sampled.direction.z > 0.0 && sampled.lobeAlpha < 0.5) {
+                        ++front;
+                        if (sampled.isDelta) ++frontDelta;
+                        minWeight = min(minWeight, sampled.weight.x);
+                        maxWeight = max(maxWeight, sampled.weight.x);
+                        sumWeight += sampled.weight.x;
+                    }
+                    if (sampled.direction.z < 0.0 && sampled.isDelta) ++backDelta;
+                }
+                if (mode == 40u) pc.outputs[mode] = float4(float(front), float(frontDelta), float(backDelta), float(valid));
+                else pc.outputs[mode] = float4(minWeight, maxWeight, sumWeight / max(front, 1u), float(front));
+            } else {
+                GpuMaterial control = authoredSmoothProbe(mode == 42u);
+                if (mode == 43u) control.transmissionColorWeight.w = 0.0;
+                if (mode == 44u) control.specularColorWeight.w = 0.0;
+                pc.outputs[mode] = pointConsistency(control, PN);
+            }
+        }
+        return;
+    }
+    if (mode == 13u || mode == 29u) {
+        pc.outputs[mode] = float4(0, 0, 0, -2); // q=1 cannot terminate: u is always <1
+        return;
+    }
+    if (mode < 16u) {
+        uint index = mode >> 1u;
+        bool survive = (mode & 1u) == 0u;
+        pc.outputs[mode] = mediumCase(index, survive);
+        return;
+    }
+    uint local = mode - 16u;
+    uint index = local >> 1u;
+    bool survive = (local & 1u) == 0u;
+    pc.outputs[mode] = surfaceCase(index, survive);
+}

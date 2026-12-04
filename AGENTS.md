@@ -55,9 +55,12 @@ renderers are described in
 - **Validation stays on.** Context creation enables `VK_LAYER_KHRONOS_validation` by
   default and fails when the layer is missing. The test fixtures and every tool keep
   it on. A validation message is a defect to fix, not noise.
-- **Post-processing stages are presentation.** The denoiser is never applied to a
+- **Post-processing stages are presentation.** By default the denoiser is not applied to a
   capture (`--output`) or with `--no-postfx`, and it does not converge with the sample
-  count. Do not put it on the capture path and do not describe it as converging. The
+  count. `--denoise-capture` explicitly opts offline presentation into the shared denoiser;
+  the PNG and `<stem>_denoised.exr` are both exported from the denoised linear image, while
+  the primary EXR is always exported from the raw HDR estimator image. Never make
+  it part of a reference/parity EXR and do not describe it as converging. The
   lens glare (`--glare`) does not converge either, because it estimates nothing: it is
   added by the tone mapper, so it is in the PNG of a capture and in the window and never
   in the EXR; `--no-postfx` turns it off. Distance haze is not a post-process: it is part

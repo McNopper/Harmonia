@@ -27,6 +27,7 @@ class VulkanFaultScope {
         vkDestroyImageView = m_destroyView;
         vkDestroyPipeline = m_destroyPipeline;
         vkCreateSwapchainKHR = m_createSwapchain;
+        vkGetPhysicalDeviceFormatProperties = m_formatProperties;
         s_active = nullptr;
     }
     void arm() noexcept {
@@ -43,6 +44,7 @@ class VulkanFaultScope {
         m_destroyView = vkDestroyImageView;
         m_destroyPipeline = vkDestroyPipeline;
         m_createSwapchain = vkCreateSwapchainKHR;
+        m_formatProperties = vkGetPhysicalDeviceFormatProperties;
         s_active = this;
         vkWaitSemaphores = wait;
         vkQueueSubmit2 = submit;
@@ -55,6 +57,7 @@ class VulkanFaultScope {
         vkDestroyImageView = destroyView;
         vkDestroyPipeline = destroyPipeline;
         vkCreateSwapchainKHR = createSwapchain;
+        vkGetPhysicalDeviceFormatProperties = formatProperties;
         m_installed = true;
     }
     static VkResult cleanupForTest(VkDevice device) noexcept {
@@ -75,6 +78,9 @@ class VulkanFaultScope {
     bool failSwapchain = false, swapchainInjected = false;
     std::uint32_t swapchainCalls = 0;
     VkDevice deviceForReset = VK_NULL_HANDLE;
+    // Test-only format query fault: clear both required NRD image capabilities.
+    VkFormat unsupportedFormat = VK_FORMAT_UNDEFINED;
+    bool formatInjected = false;
 
   private:
     static VKAPI_ATTR VkResult VKAPI_CALL compute(VkDevice device,
@@ -194,6 +200,17 @@ class VulkanFaultScope {
         s_active->protectDestruction(device);
         s_active->m_destroyPipeline(device, pipeline, allocator);
     }
+    static VKAPI_ATTR void VKAPI_CALL formatProperties(VkPhysicalDevice device,
+                                                       VkFormat format,
+                                                       VkFormatProperties* properties) {
+        auto& self = *s_active;
+        self.m_formatProperties(device, format, properties);
+        if (format == self.unsupportedFormat) {
+            self.formatInjected = true;
+            properties->optimalTilingFeatures &=
+                ~(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+        }
+    }
     static VKAPI_ATTR VkResult VKAPI_CALL createSwapchain(VkDevice device,
                                                           const VkSwapchainCreateInfoKHR* info,
                                                           const VkAllocationCallbacks* allocator,
@@ -221,6 +238,7 @@ class VulkanFaultScope {
     PFN_vkDestroyImageView m_destroyView{};
     PFN_vkDestroyPipeline m_destroyPipeline{};
     PFN_vkCreateSwapchainKHR m_createSwapchain{};
+    PFN_vkGetPhysicalDeviceFormatProperties m_formatProperties{};
 };
 
 // Disables the VK5 pipeline-binary cache for the lifetime of a fault-injection run.

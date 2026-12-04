@@ -276,6 +276,12 @@ VkResult TriangleMesh::refitBlas(const DeviceContext& ctx, const core::CommandPo
     return pool.endOneShot(*cmd);
 }
 
+void TriangleMesh::releaseStaticBuildInputs() noexcept {
+    if (!m_dynamic) {
+        m_mesh = {};
+    }
+}
+
 VkAccelerationStructureInstanceKHR TriangleMesh::makeInstance(std::uint32_t instanceCustomIndex,
                                                               const Transform& transform) const noexcept {
     return VkAccelerationStructureInstanceKHR{

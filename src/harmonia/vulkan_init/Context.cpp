@@ -273,6 +273,8 @@ namespace {
         ctx.shaderSubgroupUniformControlFlowSupported = capabilities.shaderSubgroupUniformControlFlowSupported;
         ctx.shaderQuadControlSupported = capabilities.shaderQuadControlSupported;
         ctx.pipelineBinarySupported = capabilities.pipelineBinarySupported;
+        ctx.shaderStorageImageWriteWithoutFormatSupported =
+            supported.features2.features.shaderStorageImageWriteWithoutFormat == VK_TRUE;
         ctx.asyncComputeQueueFamily = queues.asyncComputeFamily;
     }
     return result;

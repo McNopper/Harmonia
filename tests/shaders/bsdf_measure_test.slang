@@ -247,6 +247,21 @@ float4 sampledCoatAndBaseGreen(GpuMaterial full, GpuMaterial coatOnly, float3 wo
     return sums/float(batchCount*sampleCount);
 }
 
+GpuMaterial makeGlossyDiffuseProbe(float3 color, float baseWeight, float specularWeight) {
+    GpuMaterial probe={};
+    probe.baseColorWeight=float4(color,baseWeight);
+    probe.baseMetalnessDiffRough=float4(0,0,0,0);
+    probe.specularColorWeight=float4(1,1,1,specularWeight);
+    probe.specularRoughAnisoIor=float4(.3,0,1.5,0);
+    probe.transmissionColorWeight=float4(1,1,1,0);
+    probe.subsurfaceColorWeight=float4(1,1,1,0);
+    probe.coatColorWeight=float4(1,1,1,0);
+    probe.fuzzColorWeight=float4(1,1,1,0);
+    probe.textureIndices=probe.textureIndices2=probe.textureIndices3=probe.textureIndices4=kNoTexture.xxxx;
+    probe.opacityFlagsPad=float4(1,0,0,0);
+    return probe;
+}
+
 /// Actual smooth dispersion must produce three geometrically distinct Snell
 /// clusters on both sides of a solid interface. Expected directions use literal
 /// IORs and the library refract(), not the production dispersion helper.
@@ -296,7 +311,59 @@ float4 dispersiveDirectionClusters(bool exiting) {
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=161u) return;
+    if (mode>=168u) return;
+    if(mode==167u) {
+        // AOV conservation + routing: each contribution lands in exactly ONE bucket and
+        // sum(buckets) == sum(contributions). See Harmonia/LIGHT_PATH_AOV_DESIGN.md.
+        AovBuckets a;
+        a.diffuseDirect = 0.0.xxx;      a.diffuseIndirect = 0.0.xxx;
+        a.glossyDirect = 0.0.xxx;       a.glossyIndirect = 0.0.xxx;
+        a.transmissionDirect = 0.0.xxx; a.transmissionIndirect = 0.0.xxx;
+        a.environment = 0.0.xxx;        a.emit = 0.0.xxx;
+        const float3 c0 = float3(1, 2, 3), c1 = float3(4, 5, 6), c2 = float3(7, 8, 9), c3 = float3(10, 11, 12);
+        aovAccumSurface(a, 0u, 0u, false, c0); // diffuse DIRECT
+        aovAccumSurface(a, 1u, 2u, false, c1); // glossy   INDIRECT (depth>=1)
+        aovAccumSurface(a, 2u, 0u, false, c2); // transmission DIRECT
+        aovAccumSurface(a, 0u, 3u, true,  c3); // camera-ray EMIT
+        const float3 totalIn = c0 + c1 + c2 + c3;
+        const float3 totalOut = a.diffuseDirect + a.diffuseIndirect + a.glossyDirect + a.glossyIndirect
+                              + a.transmissionDirect + a.transmissionIndirect + a.environment + a.emit;
+        const float conservationError = maxComp(abs(totalIn - totalOut));
+        const float routingError = maxComp(abs(a.diffuseDirect - c0)) + maxComp(abs(a.glossyIndirect - c1))
+                                 + maxComp(abs(a.transmissionDirect - c2)) + maxComp(abs(a.emit - c3));
+        pc.outputs[mode] = float4(conservationError, routingError, maxComp(abs(totalIn)), 1.0);
+        return;
+    }
+    if(mode==166u) {
+        // Adjoint control for the reference non-reciprocal substrate coupling.
+        // Subtract the identical spec-only material on both sides so the check
+        // isolates diffuse transport even if specular compensation is directional.
+        const GpuMaterial full=makeGlossyDiffuseProbe(1.0.xxx,1,1);
+        const GpuMaterial specular=makeGlossyDiffuseProbe(1.0.xxx,0,1);
+        const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+        const float3 wo=normalize(float3(1,0,1)),wi=normalize(float3(.2,0,1));
+        const float3 diffuseR=evalBSDF(full,wo,wi,n,t,b,n,t,b,false,false)
+            -evalBSDF(specular,wo,wi,n,t,b,n,t,b,false,false);
+        const float3 diffuseA=evalBSDF(full,wi,wo,n,t,b,n,t,b,false,true)
+            -evalBSDF(specular,wi,wo,n,t,b,n,t,b,false,true);
+        const float error=maxComp(abs(diffuseR-diffuseA))/max(maxComp(abs(diffuseR)),1e-6);
+        const float guard=min(maxComp(abs(diffuseR)),maxComp(abs(diffuseA)));
+        pc.outputs[mode]=float4(error,guard,maxComp(abs(diffuseR)),maxComp(abs(diffuseA)));
+        return;
+    }
+    if(mode>=161u) {
+        const bool grey=mode==163u;
+        const bool specularOnly=mode==164u;
+        const bool noInterface=mode==165u;
+        GpuMaterial probe=makeGlossyDiffuseProbe(
+            grey ? .5.xxx : 1.0.xxx,
+            specularOnly ? 0 : 1,
+            noInterface ? 0 : 1);
+        const float3 wo=mode==162u ? normalize(float3(1,0,1)) : float3(0,0,1);
+        const float3 energy=sphericalDirectionalAlbedo(probe,wo,false);
+        pc.outputs[mode]=float4(energy,0);
+        return;
+    }
     if(mode==158u || mode==159u) {
         pc.outputs[mode]=dispersiveDirectionClusters(mode==159u);
         return;
@@ -1124,7 +1191,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         return;
     }
     if (mode==73u) {
-        GpuMaterial thin=makeThinProbe(0,.5,1,1.0.xxx);
+        // A continuous (slightly rough) probe set: at roughness zero the solid no-film
+        // reflection is a discrete Fresnel event (SmoothSingular owns that delta), so
+        // evalBSDF(solid)=0 and cannot yield the microfacet scale. Matching roughness
+        // keeps one shared peak; the thin-film blend is roughness-independent.
+        GpuMaterial thin=makeThinProbe(.1,.5,1,1.0.xxx);
         GpuMaterial solid=thin;
         solid.opacityFlagsPad.w=0;
         GpuMaterial thinFilm=thin;
@@ -1177,7 +1248,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         return;
     }
     if (mode==69u) {
-        GpuMaterial thin=makeThinProbe(0,.5,1,1.0.xxx);
+        // Use a continuous (slightly rough) thin/solid pair. At roughness zero the solid
+        // dielectric reflection is a discrete Fresnel event (SmoothSingular owns that delta),
+        // so evalBSDF(solid)=0 and cannot serve as a reference. The reflection blend
+        // lerp(F,Rwindow,transmission) is a normal-incidence Fresnel ratio and therefore
+        // roughness-independent; matching roughness makes the GGX peaks cancel exactly.
+        GpuMaterial thin=makeThinProbe(.1,.5,1,1.0.xxx);
         GpuMaterial solid=thin;
         solid.opacityFlagsPad.w=0;
         float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);

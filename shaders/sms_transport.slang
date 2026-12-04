@@ -4,6 +4,7 @@
 import common;
 import math;
 import bsdf;
+import medium_walk;
 __exported import sms_solver;
 
 bool smsUntexturedOpaqueCaster(GpuMaterial mat) {
@@ -77,4 +78,37 @@ float3 smsDeltaResponse(GpuMaterial mat, float3 wo, float3 normal, uint event, f
     float F = fresnelDielectric(abs(dot(normal,wo)), eta);
     float3 tint = mat.transmissionParams.x > 1.0e-4 ? 1.0.xxx : saturate3(mat.transmissionColorWeight.xyz);
     return event == kSmsReflection ? F.xxx : (1.0 - F) * transmissionRadianceScale(eta) * tint;
+}
+
+bool smsVolumeBoundarySupported(GpuMaterial mat, float3 sigmaT, float eta) {
+    // This exact predicate is shared by PT emitter ownership and compute projection.
+    // Albedo/g belong to the collision prefix; extinction/eta own boundary transport.
+    if (!smsUntexturedOpaqueCaster(mat) || !smsNonEmissive(mat) ||
+        mat.subsurfaceColorWeight.w <= 0.0 || mat.transmissionColorWeight.w > 0.0 ||
+        mat.coatColorWeight.w != 0.0 || mat.fuzzColorWeight.w != 0.0 || mat.opacityFlagsPad.w > 0.5)
+        return false;
+    MediumState state;
+    bool hasMedium, supported;
+    return mediumParametersForMaterial(mat, hasMedium, supported, state) && hasMedium && supported &&
+        all(state.sigmaT == sigmaT) && state.eta == eta;
+}
+
+float smsVolumeExitResponse(float cosI, float etaTOverI) {
+    // Unlike the legacy air-relative wrapper, this explicit form handles a real
+    // interior->exterior crossing without inventing TIR for a valid exit.
+    float F = fresnelDielectricBetween(cosI, 1.0 / etaTOverI, 1.0);
+    return (1.0 - F) * transmissionRadianceScale(etaTOverI);
+}
+
+// One already-solved non-grazing volume connection. collisionPrefix owns the
+// camera distance sampling and sigma_s exactly once; cosForward is measured from
+// the incident photon travel direction to the camera continuation. LeOverPdf is
+// emitted radiance divided by the emitter area-selection density.
+float3 smsVolumeSingleBoundaryRadiance(float3 collisionPrefix, float cosForward, float g,
+    float3 sigmaT, float distance, float cosBoundary, float etaTOverI,
+    float geometric, float3 LeOverPdf) {
+    float phase = evalHenyeyGreenstein(cosForward, g);
+    float response = smsVolumeExitResponse(cosBoundary, etaTOverI);
+    float3 transmittance = exp(-max(sigmaT, 1.0e-6.xxx) * distance);
+    return collisionPrefix * phase * response * transmittance * geometric * LeOverPdf;
 }

@@ -135,6 +135,12 @@ std::expected<Swapchain, VkResult> Swapchain::create(const DeviceContext& ctx,
     swapchain.m_format = chosenFormat->format;
     swapchain.m_colorSpace = chosenFormat->colorSpace;
     swapchain.m_extent = clampExtent(capabilities, extent);
+    // A minimized surface can report 0×0 even while SDL retains its previous
+    // window size. Never pass that extent to vkCreateSwapchainKHR; recreation
+    // treats OUT_OF_DATE as retryable suspension and keeps the old swapchain.
+    if (swapchain.m_extent.width == 0U || swapchain.m_extent.height == 0U) {
+        return std::unexpected(VK_ERROR_OUT_OF_DATE_KHR);
+    }
 
     // MOD4 v1: the fence/release half of VK_KHR_swapchain_maintenance1 is enabled (see
     // Swapchain::present / recreate) — per-present fences + image release let the resize
@@ -317,7 +323,8 @@ VkResult Swapchain::acquireNextImage(VkSemaphore signalSemaphore, std::uint32_t&
     return result;
 }
 
-VkResult Swapchain::present(VkQueue queue, std::uint32_t imageIndex, VkSemaphore waitSemaphore) {
+VkResult
+Swapchain::present(VkQueue queue, std::uint32_t imageIndex, VkSemaphore waitSemaphore, bool recordPresentTiming) {
     // MOD6 / VK_KHR_present_id2: tag this present with a monotonic ID so
     // VK_KHR_present_wait2 can later block until it is on-screen (CPU-side present pacing —
     // the foundation for I6 frames-per-flip). The v1 pair (VK_KHR_present_id/wait) is dropped.
@@ -361,9 +368,11 @@ VkResult Swapchain::present(VkQueue queue, std::uint32_t imageIndex, VkSemaphore
         .swapchainCount = 1U,
         .pFences = &presentFence,
     };
-    // VK18 (2026 revision): record this present's stage timings (no target-time
-    // scheduling — the query-only adoption; I-track target scheduling comes later).
-    const bool chainPresentTiming = m_ctx != nullptr && m_ctx->presentTimingSupported && m_presentTimingEnabled;
+    // VK18 (2026 revision): record stage timings only when the application
+    // explicitly consumes them. Requesting records without draining the finite
+    // queue eventually rejects presents with PRESENT_TIMING_QUEUE_FULL.
+    const bool chainPresentTiming =
+        recordPresentTiming && m_ctx != nullptr && m_ctx->presentTimingSupported && m_presentTimingEnabled;
     const VkPresentTimingInfoEXT timingInfo{
         .sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT,
         .pNext = nullptr,

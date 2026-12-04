@@ -96,19 +96,32 @@ int App::run(Config&& config) {
     m_stagePipelineFailed = false;
     m_config = std::move(config);
     m_defaultStages = m_config.stages;
+    m_frameTimingLog = core::getEnvString("HARMONIA_FRAME_TIMING") == std::optional<std::string>{"1"};
+
+    // Stage 1 exposes the shared selection, but deliberately has no NRD
+    // production adapter. Reject an active request before SDL/Vulkan bootstrap;
+    // raw-only capture and --no-postfx never request NRD execution.
+    if (m_config.requestsDenoising() && m_config.denoiser.backend == pipeline::DenoiserBackend::NRD) {
+        core::Logger::error("NRD denoiser backend requested, but no production NRD adapter is available; "
+                            "refusing to render or export a substituted A-SVGF/raw/OIDN result");
+        return 1;
+    }
 
     if (!bootstrap()) {
         return 1;
     }
+    logStartupProgress("bootstrap_complete");
     if (!onInitialize()) {
         core::Logger::error("Renderer initialization failed");
         return 1;
     }
+    logStartupProgress("renderer_initialized");
     core::Logger::info("Renderer: {}", renderer().name());
 
     if (!loadScene(m_config.sceneFile)) {
         return 1;
     }
+    logStartupProgress("scene_ready");
 
     if (!m_config.outputFile.empty()) {
         return renderOffscreen();
@@ -135,6 +148,8 @@ bool App::bootstrap() {
         core::Logger::error("SDL_CreateWindow failed: {}", SDL_GetError());
         return false;
     }
+    m_windowCreatedNs = SDL_GetTicksNS();
+    logStartupProgress("window_created");
 
     auto context = vulkan_init::Context::create(vulkan_init::Context::Config{
         .appName = m_config.title,
@@ -263,6 +278,17 @@ void App::logGpuClockCalibration() noexcept {
     core::Logger::info("Calibrated GPU clock: {:.4f} ns/tick, GPU<->host max deviation {} ns", periodNs, maxDeviation);
 }
 
+double App::windowAgeMilliseconds() const noexcept {
+    if (m_windowCreatedNs == 0U) {
+        return 0.0;
+    }
+    return static_cast<double>(SDL_GetTicksNS() - m_windowCreatedNs) / 1.0e6;
+}
+
+void App::logStartupProgress(std::string_view phase) const noexcept {
+    core::Logger::info("startup: {} window_age_ms={:.3f}", phase, windowAgeMilliseconds());
+}
+
 void App::logGpuMemoryBudget() noexcept {
     // VK21 (VK_EXT_memory_budget): per-heap VRAM budget vs current usage at startup —
     // the grounding for the offscreen-capture guard in renderOffscreen().
@@ -375,6 +401,15 @@ bool App::rebuildStagePipeline() {
         }
     }
 
+    if (m_config.stages.denoiser && m_config.denoiser.backend == pipeline::DenoiserBackend::NRD) {
+        // Also guard scene-stage overrides applied after App::run's early
+        // validation. NRD must never be routed through the A-SVGF pass.
+        core::Logger::error("NRD denoiser backend selected, but its production adapter is unavailable; "
+                            "refusing to substitute the A-SVGF stage");
+        m_stagePipelineFailed = true;
+        return false;
+    }
+
     if (m_config.stages.denoiser && m_denoisedImage.isValid()) {
         const std::filesystem::path shaderPath = std::filesystem::path(HARMONIA_SHADER_DIR) / "denoiser.spv";
         auto denoiserPass = pipeline::SceneOutputCopyPass::create(m_context.deviceContext(),
@@ -446,23 +481,15 @@ bool App::rebuildStagePipeline() {
 /// a contract violation — @ref App::loadScene aborts the scene load.
 bool App::applySceneStageConfig(const scene::SceneLoader::SceneConfig& sceneConfig) {
     m_config.stages = m_defaultStages;
-    // Two-tier output contract: the denoiser is an INTERACTIVE presentation filter only.
-    // An offscreen capture (--output) is the scene-referred *estimator result* — the
-    // artifact used for Hyperion/Theia parity and for reference screenshots — so the
-    // denoiser is identity there by default, for BOTH renderers. --no-postfx requests
-    // the same raw-estimator identity in the interactive window.
-    //
-    // Why this must be the default rather than an opt-out flag: the shared a-trous filter
-    // has a FIXED PIXEL RADIUS, so the amount of image structure it destroys depends on
-    // render resolution. A denoised render therefore does NOT converge to the true image
-    // as samples/resolution increase (measured: Hyperion 320x240 disagreed with its own
-    // 4x-supersampled result by 13.7/255 on background detail, and was spp-independent).
-    // It is also applied ASYMMETRICALLY — Theia feeds it A-SVGF gradient/variance guidance
-    // so detail survives, while Hyperion's single-frame offscreen render is smeared — which
-    // made the "ground truth" the blurrier image and produced background-dependent parity
-    // errors (env-lit regions off by 12-21/255 while flat geometry matched).
-    // Explicit scene/render-preset config below still wins.
-    if (!m_config.outputFile.empty() || m_config.noPostfx) {
+    // Two-tier output contract: a capture's EXR is always the raw estimator
+    // result. By default its PNG is raw too, so reference/parity captures cannot
+    // silently acquire the fixed-radius A-SVGF presentation filter. The owner-
+    // requested --denoise-capture mode opts the offline PNG and a separate
+    // <stem>_denoised.exr into the same denoised linear source used by the window;
+    // AppOffscreen.cpp still exports the primary EXR from m_hdrImage. --no-postfx
+    // always selects the raw path.
+    const bool rawOnlyOutput = m_config.noPostfx || (!m_config.outputFile.empty() && !m_config.denoiseCapture);
+    if (rawOnlyOutput) {
         m_config.stages.denoiser = false;
     }
     // --no-postfx forces off every post-processing stage: the window shows the
@@ -480,17 +507,15 @@ bool App::applySceneStageConfig(const scene::SceneLoader::SceneConfig& sceneConf
         m_config.stages.tonemapper = *sceneConfig.tonemapperStageEnabled;
     }
 
-    // H-05 seam guard: explicit scene config "wins" above — but a denoiser
-    // enabled for an offscreen capture / --no-postfx run violates the two-tier
-    // output contract: the EXR (and the matching PNG) must be the raw
-    // scene-referred estimator result, not a presentation-filtered image.
-    // Refuse the configuration instead of silently writing a filtered artifact.
-    if ((m_config.noPostfx || !m_config.outputFile.empty()) && m_config.stages.denoiser) {
+    // H-05 seam guard: an explicitly enabled scene denoiser may not silently
+    // change a raw-only capture/window. --denoise-capture is the deliberate
+    // exception because its EXR is still exported from the unfiltered HDR image.
+    if (rawOnlyOutput && m_config.stages.denoiser) {
         core::Logger::error(
-            "Scene config enables the denoiser stage while {} is active — the two-tier output contract "
-            "requires the raw scene-referred estimator result (the shared denoiser is a presentation-only "
-            "filter with a fixed pixel radius that never converges). Remove 'enable_denoiser_stage' (or the "
-            "'[render] stages.denoiser' toggle) from the scene / render preset.",
+            "Scene config enables the denoiser stage while {} is active — the raw-output contract "
+            "requires the unfiltered scene-referred estimator result. Remove 'enable_denoiser_stage' "
+            "(or '[render] stages.denoiser'), or use --denoise-capture for denoised presentation outputs "
+            "with a separate raw primary EXR.",
             !m_config.outputFile.empty() ? "--output" : "--no-postfx");
         return false;
     }
@@ -576,6 +601,7 @@ std::filesystem::path App::resolveScenePath(const std::filesystem::path& sceneFi
 
 bool App::loadScene(const std::filesystem::path& sceneFile) {
     const std::filesystem::path resolved = resolveScenePath(sceneFile);
+    logStartupProgress("scene_load_begin");
 
     if (core::waitDeviceQuiescent(m_context.deviceContext().device) != VK_SUCCESS) {
         m_stagePipelineFailed = true;
@@ -594,6 +620,7 @@ bool App::loadScene(const std::filesystem::path& sceneFile) {
         core::Logger::error("Scene load failed: {}", resolved.string());
         return false;
     }
+    logStartupProgress("scene_geometry_loaded");
 
     m_workingColorSpace = sceneConfig->workingColorSpace;
     m_tonemapper = sceneConfig->tonemapper.value_or(0U);
@@ -668,6 +695,7 @@ bool App::loadScene(const std::filesystem::path& sceneFile) {
         core::Logger::error("Renderer scene setup failed: {}", resolved.string());
         return false;
     }
+    logStartupProgress("renderer_scene_ready");
 
     if (!createDenoisedImage() || !createToneMapper()) {
         return false;

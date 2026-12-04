@@ -1,5 +1,9 @@
 #include "harmonia/core/DescriptorBufferWriter.hpp"
 
+#include <algorithm>
+#include <limits>
+#include <numeric>
+
 #include "harmonia/core/Logger.hpp"
 
 namespace harmonia::core {
@@ -8,6 +12,36 @@ bool DescriptorBufferWriter::init(const DeviceContext& ctx,
                                   VkDescriptorSetLayout setLayout,
                                   std::uint32_t numBindings,
                                   const char* name) {
+    std::vector<std::uint32_t> bindings(numBindings);
+    std::iota(bindings.begin(), bindings.end(), 0U);
+    return init(ctx, setLayout, bindings, name);
+}
+
+bool DescriptorBufferWriter::init(const DeviceContext& ctx,
+                                  VkDescriptorSetLayout setLayout,
+                                  std::span<const std::uint32_t> bindingIndices,
+                                  const char* name) {
+    shutdown();
+    if (!ctx.isValid() || ctx.physicalDevice == VK_NULL_HANDLE || setLayout == VK_NULL_HANDLE ||
+        bindingIndices.empty() || vkGetDescriptorSetLayoutSizeEXT == nullptr ||
+        vkGetDescriptorSetLayoutBindingOffsetEXT == nullptr) {
+        return false;
+    }
+
+    const auto maximum = std::max_element(bindingIndices.begin(), bindingIndices.end());
+    if (*maximum == std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+    m_bindingOffsets.resize(static_cast<std::size_t>(*maximum) + 1U);
+    m_bindingDeclared.resize(m_bindingOffsets.size(), false);
+    for (const std::uint32_t binding : bindingIndices) {
+        if (m_bindingDeclared[binding]) {
+            shutdown();
+            return false;
+        }
+        m_bindingDeclared[binding] = true;
+    }
+
     // Query descriptor buffer properties.
     VkPhysicalDeviceDescriptorBufferPropertiesEXT props{};
     props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT;
@@ -24,46 +58,51 @@ bool DescriptorBufferWriter::init(const DeviceContext& ctx,
     m_combinedImgSamplerDescSize = props.combinedImageSamplerDescriptorSize;
     m_accelStructDescSize = props.accelerationStructureDescriptorSize;
 
-    // Query layout size and per-binding offsets.
+    // Query layout size and only the declared (possibly sparse) binding offsets.
     vkGetDescriptorSetLayoutSizeEXT(ctx.device, setLayout, &m_layoutSize);
-    m_bindingOffsets.resize(numBindings);
-    for (std::uint32_t i = 0; i < numBindings; ++i) {
-        vkGetDescriptorSetLayoutBindingOffsetEXT(ctx.device, setLayout, i, &m_bindingOffsets[i]);
+    for (const std::uint32_t binding : bindingIndices) {
+        vkGetDescriptorSetLayoutBindingOffsetEXT(ctx.device, setLayout, binding, &m_bindingOffsets[binding]);
     }
 
-    // Create a host-visible descriptor buffer.
+    // Create a host-visible descriptor buffer. Zero storage makes partially
+    // bound, shader-unreferenced slots deterministic; active descriptors are
+    // still written explicitly below through the typed methods.
     auto buf =
         Buffer::create(ctx,
                        std::max<VkDeviceSize>(m_layoutSize, 256),
                        VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                        VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                        name);
-    if (!buf) {
-        Logger::error(
-            "DescriptorBufferWriter: failed to create buffer '{}': VkResult {}", name, static_cast<int>(buf.error()));
+    if (!buf || buf->mappedData() == nullptr) {
+        Logger::error("DescriptorBufferWriter: failed to create mapped buffer '{}'", name);
         return false;
     }
     m_buffer = std::move(*buf);
+    std::memset(m_buffer.mappedData(), 0, static_cast<std::size_t>(m_layoutSize));
     return true;
 }
 
 void DescriptorBufferWriter::shutdown() {
     m_buffer = {};
     m_bindingOffsets.clear();
+    m_bindingDeclared.clear();
     m_layoutSize = 0;
 }
 
 VkDeviceSize DescriptorBufferWriter::bindingOffset(std::uint32_t binding) const {
-    if (binding >= m_bindingOffsets.size()) {
-        Logger::error("DescriptorBufferWriter: binding {} out of range ({})", binding, m_bindingOffsets.size());
+    if (binding >= m_bindingOffsets.size() || !m_bindingDeclared[binding]) {
+        Logger::error("DescriptorBufferWriter: binding {} is not declared", binding);
         return 0;
     }
     return m_bindingOffsets[binding];
 }
 
 void DescriptorBufferWriter::writeRaw(VkDeviceSize offset, const void* data, std::size_t size) {
-    if (!m_buffer.mappedData()) {
-        Logger::error("DescriptorBufferWriter: buffer not mapped");
+    if (m_buffer.mappedData() == nullptr || data == nullptr || offset > m_layoutSize || size > m_layoutSize - offset) {
+        Logger::error("DescriptorBufferWriter: invalid descriptor write (offset={} size={} capacity={})",
+                      offset,
+                      size,
+                      m_layoutSize);
         return;
     }
     std::memcpy(static_cast<std::uint8_t*>(m_buffer.mappedData()) + offset, data, size);

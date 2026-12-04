@@ -151,13 +151,13 @@ void mediumScatterEvent(inout float3 throughput, inout RngState seed, inout bool
     mediumCollisionWeight(throughput, sigmaT, mediumAlbedo, freeDist);
 
     float q = saturate(maxComp(throughput));
-    if (randFloat(seed) > q) {
+    if (q <= 0.0 || randFloat(seed) > q) {
         terminated = true;
         outOrigin  = rayOrigin;
         outDir     = rayDir;
         return;
     }
-    throughput /= max(q, 1.0e-3);
+    throughput /= q;
 
     float3 scatterPos = rayOrigin + rayDir * freeDist;
     outDir   = sampleHenyeyGreenstein(rayDir, g, randFloat2(seed));

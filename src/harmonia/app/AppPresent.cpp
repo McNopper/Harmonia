@@ -171,6 +171,10 @@ std::optional<std::uint32_t> App::acquireFrame(std::uint32_t slot) noexcept {
 }
 
 void App::recordDisplayBarriers(VkCommandBuffer cmd, std::uint32_t imageIndex) noexcept {
+    // The acquire wait and the layout transition must use the same stage scope:
+    // the layout transition itself must be ordered after the acquire operation.
+    const VkPipelineStageFlags2 imageAcquireStage =
+        hasTonemapStage() ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     const std::array preToneMapBarriers{
         core::imageBarrier(sceneOutputImage().handle(),
                            VK_IMAGE_LAYOUT_GENERAL,
@@ -182,7 +186,7 @@ void App::recordDisplayBarriers(VkCommandBuffer cmd, std::uint32_t imageIndex) n
         core::imageBarrier(m_swapchain.image(imageIndex),
                            m_frameSync.swapchainLayout(imageIndex),
                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                           VK_PIPELINE_STAGE_2_NONE,
+                           imageAcquireStage,
                            0,
                            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT),
@@ -259,9 +263,29 @@ VkResult App::submitDisplay(std::uint32_t slot, std::uint32_t imageIndex, std::u
 }
 
 void App::presentAndHandleResize(std::uint32_t imageIndex) noexcept {
-    const VkResult result = m_swapchain.present(
-        m_context.deviceContext().graphicsQueue, imageIndex, m_frameSync.renderComplete(imageIndex));
+    const VkResult result = m_swapchain.present(m_context.deviceContext().graphicsQueue,
+                                                imageIndex,
+                                                m_frameSync.renderComplete(imageIndex),
+                                                m_presentTimingLog);
+    if (!m_firstPresentLogged) {
+        m_firstPresentLogged = true;
+        core::Logger::info("startup: first_present_returned window_age_ms={:.3f} VkResult={}",
+                           windowAgeMilliseconds(),
+                           static_cast<int>(result));
+    }
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+        m_frameSync.setSwapchainLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        const VkExtent2D extent = windowPixelExtent(m_window);
+        handleResize(extent.width, extent.height);
+        return;
+    }
+    if (result == VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT) {
+        // The timing request is rejected but its semaphore wait is enqueued.
+        // Do not retry the present or acquire more images. Drain completed
+        // records, then use the existing bounded failed-present/rebuild path
+        // to release the still-acquired image and retire the old swapchain.
+        core::Logger::warn("Present timing queue full; draining records and rebuilding the swapchain");
+        static_cast<void>(m_swapchain.pollPresentTiming());
         m_frameSync.setSwapchainLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         const VkExtent2D extent = windowPixelExtent(m_window);
         handleResize(extent.width, extent.height);
@@ -319,8 +343,14 @@ int App::mainLoop() {
                 continue;
             }
             if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
+                core::Logger::info("Interactive quit requested: {}",
+                                   event.type == SDL_EVENT_QUIT ? "SDL_EVENT_QUIT" : "Escape");
                 m_running = false;
-            } else if (event.type == SDL_EVENT_WINDOW_RESIZED || event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+            } else if (event.type == SDL_EVENT_WINDOW_RESIZED || event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+                       event.type == SDL_EVENT_WINDOW_RESTORED) {
+                // Restoring a minimized window can retain the same SDL pixel size,
+                // so no RESIZED/PIXEL_SIZE_CHANGED event is emitted. Recreate the
+                // suspended surface explicitly on RESTORED.
                 const VkExtent2D extent = windowPixelExtent(m_window);
                 handleResize(extent.width, extent.height);
             }
@@ -336,7 +366,11 @@ int App::mainLoop() {
         lastTick = now;
         onUpdate(dtSeconds);
 
-        if (!m_running || m_swapchain.extent().width == 0U || m_swapchain.extent().height == 0U) {
+        const VkExtent2D currentWindowExtent = windowPixelExtent(m_window);
+        if (!m_running || m_windowSuspended || currentWindowExtent.width == 0U || currentWindowExtent.height == 0U) {
+            // A minimized window has no drawable. Keep the previous swapchain
+            // intact for the restore/resize event instead of recreating 0×0 images.
+            std::this_thread::yield();
             continue;
         }
 
@@ -344,6 +378,13 @@ int App::mainLoop() {
         const std::uint32_t slot = m_frameSync.currentSlot();
         const auto renderValue = renderSceneReferred();
         if (!renderValue) {
+            core::Logger::error("Scene-referred frame failed: VkResult {} after {} rendered frames / {} flips",
+                                static_cast<int>(renderValue.error()),
+                                m_pacingRenderedFrames,
+                                m_pacingFlippedFrames);
+            if (renderValue.error() == VK_ERROR_DEVICE_LOST) {
+                vulkan_init::reportDeviceFault(m_context.deviceContext());
+            }
             static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
             return 1;
         }
@@ -373,13 +414,21 @@ int App::mainLoop() {
         std::this_thread::yield();
     }
 
+    core::Logger::info("Interactive render loop ended: rendered {} frames, flipped {} flips, stage failure={}",
+                       m_pacingRenderedFrames,
+                       m_pacingFlippedFrames,
+                       m_stagePipelineFailed);
     if (core::waitDeviceQuiescent(m_context.deviceContext().device) != VK_SUCCESS)
         return 1;
     return m_stagePipelineFailed ? 1 : 0;
 }
 
 void App::handleResize(std::uint32_t w, std::uint32_t h) {
-    if (w == 0U || h == 0U || m_context.deviceContext().device == VK_NULL_HANDLE) {
+    if (m_context.deviceContext().device == VK_NULL_HANDLE) {
+        return;
+    }
+    if (w == 0U || h == 0U) {
+        m_windowSuspended = true;
         return;
     }
 
@@ -410,12 +459,23 @@ void App::handleResize(std::uint32_t w, std::uint32_t h) {
         .width = w,
         .height = h,
     };
-    if (m_swapchain.recreate(newExtent) != VK_SUCCESS) {
-        core::Logger::error("presentation::Swapchain recreate failed");
+    const VkResult recreateResult = m_swapchain.recreate(newExtent);
+    if (recreateResult == VK_ERROR_OUT_OF_DATE_KHR) {
+        if (!m_windowSuspended) {
+            core::Logger::info("Interactive window suspended: surface has no drawable extent after {} rendered frames",
+                               m_pacingRenderedFrames);
+        }
+        m_windowSuspended = true;
+        return;
+    }
+    if (recreateResult != VK_SUCCESS) {
+        core::Logger::error("presentation::Swapchain recreate failed: VkResult {}", static_cast<int>(recreateResult));
         m_stagePipelineFailed = true;
         m_running = false;
         return;
     }
+    const bool resumed = m_windowSuspended;
+    m_windowSuspended = false;
 
     if (core::waitDeviceQuiescent(m_context.deviceContext().device) != VK_SUCCESS) {
         m_stagePipelineFailed = true;
@@ -456,6 +516,9 @@ void App::handleResize(std::uint32_t w, std::uint32_t h) {
 
     renderer().onResize(m_swapchain.extent());
     onResized(m_swapchain.extent());
+    if (resumed) {
+        core::Logger::info("Interactive window resumed after {} rendered frames", m_pacingRenderedFrames);
+    }
 }
 
 } // namespace harmonia::app

@@ -37,6 +37,14 @@ class DescriptorBufferWriter {
     /// @return true on success
     bool init(const DeviceContext& ctx, VkDescriptorSetLayout setLayout, std::uint32_t numBindings, const char* name);
 
+    /// Sparse-layout variant: query only the declared binding indices. Binding
+    /// numbers need not be dense (for example NRD uses sampled binding 20 and
+    /// storage binding 3). Duplicate or unbound writes are rejected.
+    bool init(const DeviceContext& ctx,
+              VkDescriptorSetLayout setLayout,
+              std::span<const std::uint32_t> bindingIndices,
+              const char* name);
+
     /// Release the descriptor buffer.
     void shutdown();
 
@@ -123,6 +131,7 @@ class DescriptorBufferWriter {
     Buffer m_buffer;
     VkDeviceSize m_layoutSize = 0;
     std::vector<VkDeviceSize> m_bindingOffsets; ///< per-binding byte offsets in the descriptor buffer
+    std::vector<bool> m_bindingDeclared;        ///< sparse layouts: only these binding indices are valid
     VkDeviceSize m_storageBufDescSize = 0;
     VkDeviceSize m_uniformBufDescSize = 0;
     VkDeviceSize m_storageImgDescSize = 0;

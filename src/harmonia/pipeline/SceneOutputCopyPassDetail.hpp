@@ -34,6 +34,7 @@ struct alignas(16) DenoiserPushConstants {
     std::uint32_t perturbedMode = 0U;   ///< 1 = this dispatch filters the perturbed input (Eq. 13 probe)
     std::uint32_t sampleCount = 0U;     ///< current accumulated sample count I
     std::uint32_t prevSampleCount = 0U; ///< previous frame's count (Eq. 7 curve second point)
+    std::uint32_t prefilterMode = 0U;   ///< 1 = isolated-outlier prefilter before spatial/temporal passes
 };
 
 [[nodiscard]] inline float clamp01(float value) noexcept {

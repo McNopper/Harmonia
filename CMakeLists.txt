@@ -255,12 +255,77 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(slang_math)
 
+# ── NVIDIA Real-Time Denoisers (native host API, no NRI) ─────────────────────
+# Pin immutable archives, not a moving branch/tag. NRD's own declaration of
+# MathLib uses the v11 tag; declaring the dependency here first replaces that
+# declaration with the reviewed commit resolved by the external NRD proof.
+FetchContent_Declare(
+    mathlib
+    DOWNLOAD_EXTRACT_TIMESTAMP 1
+    DOWNLOAD_NO_PROGRESS 1
+    URL "https://github.com/NVIDIA-RTX/MathLib/archive/f8a21ea27028f34864f725f65b260a9384d75acb.zip"
+)
+FetchContent_Declare(
+    nrd
+    DOWNLOAD_EXTRACT_TIMESTAMP 1
+    DOWNLOAD_NO_PROGRESS 1
+    URL "https://github.com/NVIDIA-RTX/NRD/archive/8f12a22fc90e6a3c7f5da4c9c3103633c842963a.zip"
+)
+
+# Match the externally validated ReLAX host/SPIR-V proof. NRD's custom NVIDIA
+# RTX SDK license and third-party notices remain separate from Harmonia's MIT
+# license; see THIRD-PARTY-NOTICES.md and licenses/NVIDIA-RTX-SDK.txt.
+set(NRD_STATIC_LIBRARY ON CACHE BOOL "Build NRD as a static library" FORCE)
+set(NRD_NRI OFF CACHE BOOL "NRD native API without NRI" FORCE)
+set(NRD_EMBEDS_DXBC_SHADERS OFF CACHE BOOL "NRD does not embed DXBC" FORCE)
+set(NRD_EMBEDS_DXIL_SHADERS OFF CACHE BOOL "NRD does not embed DXIL" FORCE)
+set(NRD_EMBEDS_SPIRV_SHADERS ON CACHE BOOL "NRD embeds SPIR-V" FORCE)
+set(NRD_SUPPORTS_VIEWPORT_OFFSET OFF CACHE BOOL "NRD viewport offsets disabled" FORCE)
+set(NRD_SUPPORTS_CHECKERBOARD OFF CACHE BOOL "NRD checkerboard disabled" FORCE)
+set(NRD_SUPPORTS_HISTORY_CONFIDENCE OFF CACHE BOOL "NRD confidence inputs disabled" FORCE)
+set(NRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX OFF CACHE BOOL "NRD disocclusion mix disabled" FORCE)
+set(NRD_SUPPORTS_ANTIFIREFLY ON CACHE BOOL "NRD anti-firefly support" FORCE)
+set(NRD_SUPPORTS_QUAD_INTRINSICS OFF CACHE BOOL "NRD quad intrinsics disabled; no derivative extension" FORCE)
+set(REBLUR_PERFORMANCE_MODE OFF CACHE BOOL "ReBLUR performance mode disabled" FORCE)
+set(NRD_NORMAL_ENCODING 2 CACHE STRING "R10_G10_B10_A2_UNORM normals and material IDs" FORCE)
+set(NRD_ROUGHNESS_ENCODING 1 CACHE STRING "Linear roughness" FORCE)
+set(NRD_SHADERS_PATH "${CMAKE_BINARY_DIR}/nrd-shaders" CACHE STRING "NRD generated shader directory" FORCE)
+
+# Use the SDK compiler selected by Harmonia rather than downloading an unrelated
+# compiler or finding FXC. A missing SDK DXC is a hard configure error.
+set(SHADERMAKE_FIND_COMPILERS ON CACHE BOOL "ShaderMake compiler discovery" FORCE)
+set(SHADERMAKE_FIND_FXC OFF CACHE BOOL "Do not find FXC" FORCE)
+set(SHADERMAKE_FIND_DXC OFF CACHE BOOL "Do not download DXC" FORCE)
+set(SHADERMAKE_FIND_DXC_VK ON CACHE BOOL "Use Vulkan SDK DXC" FORCE)
+set(SHADERMAKE_FIND_SLANG OFF CACHE BOOL "Use Harmonia's existing Slang" FORCE)
+if(WIN32)
+    set(_harmonia_nrd_dxc "${VULKANSDK_BIN_DIR}/dxc.exe")
+else()
+    set(_harmonia_nrd_dxc "${VULKANSDK_BIN_DIR}/dxc")
+endif()
+if(NOT EXISTS "${_harmonia_nrd_dxc}")
+    message(FATAL_ERROR "NRD SPIR-V build requires Vulkan SDK DXC at: ${_harmonia_nrd_dxc}")
+endif()
+set(SHADERMAKE_DXC_VK_PATH "${_harmonia_nrd_dxc}" CACHE FILEPATH "DXC used for NRD SPIR-V" FORCE)
+unset(_harmonia_nrd_dxc)
+
+FetchContent_MakeAvailable(nrd)
+
+# NRD v4.18.0 adds -mssse3 only for non-MSVC frontends, while MathLib's
+# intrinsics require it under ClangCL too. Keep the workaround on NRD alone.
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    target_compile_options(NRD PRIVATE -mssse3)
+endif()
+
 set(HARMONIA_SHADER_OUTPUT_DIR "${CMAKE_BINARY_DIR}/shaders")
 set(HARMONIA_ENTRY_SHADERS
     accumulation.slang
     sms_queue_control.slang
     sms_queue_validate.slang
     denoiser.slang
+    nrd_pack.slang
+    nrd_compose.slang
     tonemap_vert.slang
     tonemap.slang
     glare.slang:prefilterMain
@@ -339,6 +404,10 @@ set(HARMONIA_passes_SOURCES
     src/harmonia/pipeline/AccumulationPass.cpp
     src/harmonia/pipeline/GlarePass.cpp
     src/harmonia/pipeline/SmsPass.cpp
+    src/harmonia/pipeline/DenoisingResources.cpp
+    src/harmonia/pipeline/NrdAdapter.cpp
+    src/harmonia/pipeline/NrdVulkanAdapter.cpp
+    src/harmonia/pipeline/NrdGuidePipeline.cpp
     src/harmonia/pipeline/SceneOutputCopyPass.cpp
     src/harmonia/pipeline/SceneOutputCopyPassDenoise.cpp
     src/harmonia/pipeline/SceneOutputCopyPassDN3.cpp
@@ -381,7 +450,15 @@ find_package(tomlplusplus CONFIG REQUIRED)
 set(HARMONIA_SHADER_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
     CACHE INTERNAL "Harmonia Slang shader source directory for consumer include paths")
 set(COMPILE_SLANG_SHADER_ROOT "${HARMONIA_SHADER_SOURCE_DIR}")
+# NRD guide entries include the unmodified pinned helper and its generated
+# configuration; no NRD formula is copied into Harmonia's shader modules.
+set(COMPILE_SLANG_EXTRA_INCLUDE_DIRS "${nrd_SOURCE_DIR}/Shaders")
+set(COMPILE_SLANG_EXTRA_DEPENDS
+    "${nrd_SOURCE_DIR}/Shaders/NRD.hlsli"
+    "${nrd_SOURCE_DIR}/Shaders/NRDConfig.hlsli")
 compile_slang_shaders(harmonia_shaders "${HARMONIA_SHADER_OUTPUT_DIR}" ${HARMONIA_ENTRY_SHADERS})
+unset(COMPILE_SLANG_EXTRA_DEPENDS)
+unset(COMPILE_SLANG_EXTRA_INCLUDE_DIRS)
 unset(COMPILE_SLANG_SHADER_ROOT)
 
 add_library(harmonia_vocab STATIC ${HARMONIA_vocab_SOURCES})
@@ -407,7 +484,7 @@ add_library(harmonia::scene_rt ALIAS harmonia_scene_rt)
 target_link_libraries(harmonia_scene_rt PUBLIC harmonia::scene harmonia::rt)
 add_library(harmonia_passes STATIC ${HARMONIA_passes_SOURCES})
 add_library(harmonia::passes ALIAS harmonia_passes)
-target_link_libraries(harmonia_passes PUBLIC harmonia::scene harmonia::core OpenImageIO::OpenImageIO)
+target_link_libraries(harmonia_passes PUBLIC harmonia::scene harmonia::core OpenImageIO::OpenImageIO NRD)
 add_library(harmonia_app STATIC ${HARMONIA_app_SOURCES})
 add_library(harmonia::app_layer ALIAS harmonia_app)
 target_link_libraries(harmonia_app PUBLIC harmonia::passes harmonia::scene_rt)

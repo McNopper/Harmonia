@@ -95,7 +95,7 @@ scan: src
 extensions: .hpp, .cpp
 exclude: build, _deps, .git
 unclassified: error
-external: OpenImageIO, SDL3, aether, gtest, slang-math, sys, toml++, vma, volk
+external: NRD, OpenImageIO, SDL3, aether, gtest, slang-math, sys, toml++, vma, volk
 forbidden: theia, hyperion
 quotes_relative: true
 repo_fallback: false

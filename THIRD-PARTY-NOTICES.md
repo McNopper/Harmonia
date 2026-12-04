@@ -3,6 +3,29 @@
 This file records the self-contained Philox adaptation introduced for SMS trials;
 it is not a full inventory of Harmonia's existing linked or fetched dependencies.
 
+## NVIDIA Real-Time Denoisers (NRD) — LicenseRef-NVIDIA-RTX-SDK
+
+NRD is fetched as a separate third-party dependency, not incorporated under Harmonia's MIT
+license. The native host integration pins NRD v4.18.0 commit
+[`8f12a22fc90e6a3c7f5da4c9c3103633c842963a`](https://github.com/NVIDIA-RTX/NRD/tree/8f12a22fc90e6a3c7f5da4c9c3103633c842963a).
+The complete custom NVIDIA RTX SDK license and supplement are in
+[`licenses/NVIDIA-RTX-SDK.txt`](licenses/NVIDIA-RTX-SDK.txt). That license, rather than MIT,
+governs NRD. This software contains source code provided by NVIDIA Corporation.
+
+The validated native build uses no NRI or vendor Vulkan extension. Its direct dependency notices
+are also retained:
+
+- ShaderMake commit `3f01623a76b092ac127d2debd79a672f55d77665`: MIT,
+  [`licenses/ShaderMake-MIT.txt`](licenses/ShaderMake-MIT.txt).
+- MathLib commit `f8a21ea27028f34864f725f65b260a9384d75acb`: MIT,
+  [`licenses/MathLib-MIT.txt`](licenses/MathLib-MIT.txt).
+- ShaderMake's argparse component: MIT, copyright Yecheng Fu,
+  [`licenses/ShaderMake-argparse-MIT.txt`](licenses/ShaderMake-argparse-MIT.txt).
+
+DXC is used from the selected Vulkan SDK at build time and is not vendored by Harmonia. Packages
+that separately redistribute a compiler or additional NRD sample code must carry those components'
+own applicable notices and terms.
+
 ## Random123 / Philox — BSD-3-Clause
 
 Algorithm/constants in `shaders/sms.slang` and known-answer data in

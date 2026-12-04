@@ -1,9 +1,59 @@
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <utility>
 #include <vector>
 
 #include "harmonia/app/App.hpp"
+
+namespace {
+
+class EmptySceneBuilder final : public harmonia::scene::ISceneBuilder {
+  public:
+    std::uint32_t addMaterial(harmonia::scene::Material&&) override { return 0; }
+    std::uint32_t addTexture(harmonia::scene::Texture&&) override { return 0; }
+    std::uint32_t addMesh(const harmonia::DeviceContext&,
+                          const harmonia::core::CommandPool&,
+                          harmonia::scene::MeshData&&,
+                          const harmonia::scene::MeshOpacity&,
+                          std::string_view) override {
+        return 0;
+    }
+    std::uint32_t addSphereMesh(const harmonia::DeviceContext&,
+                                const harmonia::core::CommandPool&,
+                                float,
+                                std::string_view) override {
+        return 0;
+    }
+    std::uint32_t addInstance(std::uint32_t, const harmonia::scene::Transform&, std::uint32_t, bool) override {
+        return 0;
+    }
+    const aether::OpacityMicromapData& addOpacityMicromap(aether::OpacityMicromapData&&) override { return m_omm; }
+
+  private:
+    aether::OpacityMicromapData m_omm;
+};
+
+class UnavailableBackendApp final : public harmonia::app::App {
+  public:
+    std::uint32_t initializeCalls = 0;
+
+  protected:
+    bool onInitialize() override {
+        ++initializeCalls;
+        return true;
+    }
+    harmonia::app::IRenderer& renderer() noexcept override { return m_renderer; }
+    harmonia::scene::ISceneBuilder& sceneBuilder() noexcept override { return m_scene; }
+    bool onSceneLoaded(const harmonia::scene::SceneLoader::SceneConfig&) override { return true; }
+
+  private:
+    harmonia::app::GreenScreenRenderer m_renderer;
+    EmptySceneBuilder m_scene;
+};
+
+} // namespace
 
 TEST(AppArgs, ParsesShutterAndTimeSamples) {
     harmonia::app::App::Config config;
@@ -322,6 +372,19 @@ TEST(AppArgs, ParsesDenoiserStrengthAndIterations) {
     EXPECT_EQ(i, 4);
 }
 
+TEST(AppArgs, EnablesDenoisedCapturePresentationOnlyWhenRequested) {
+    harmonia::app::App::Config config;
+    EXPECT_FALSE(config.denoiseCapture);
+
+    char arg0[] = "app";
+    char arg1[] = "--denoise-capture";
+    char* argv[] = {arg0, arg1};
+    int i = 1;
+    EXPECT_TRUE(harmonia::app::CliParser::applyCommonArg(config, i, 2, argv));
+    EXPECT_TRUE(config.denoiseCapture);
+    EXPECT_FALSE(config.noPostfx);
+}
+
 TEST(AppArgs, ParsesDenoiserHistoryOptions) {
     harmonia::app::App::Config config;
     config.denoiser.useHistory = true;
@@ -467,4 +530,93 @@ TEST(SequenceClock, RemainderGivesProportionalExposureWidths) {
             EXPECT_NEAR(t, expected, 1.0e-12) << "frame " << frame << ", stratum " << stratum;
         }
     }
+}
+
+TEST(AppArgs, DenoiserBackendDefaultsToAsvgf) {
+    const harmonia::app::App::Config config;
+    EXPECT_EQ(config.denoiser.backend, harmonia::pipeline::DenoiserBackend::ASVGF);
+    EXPECT_TRUE(config.stages.denoiser);
+}
+
+TEST(AppArgs, ParsesBothDenoiserBackendValues) {
+    harmonia::app::App::Config config;
+    char arg0[] = "app";
+    char arg1[] = "--denoiser-backend";
+    char asvgf[] = "asvgf";
+    char nrd[] = "nrd";
+    char* argv[] = {arg0, arg1, asvgf};
+    int i = 1;
+
+    ASSERT_TRUE(harmonia::app::CliParser::applyCommonArg(config, i, 3, argv));
+    EXPECT_EQ(config.denoiser.backend, harmonia::pipeline::DenoiserBackend::ASVGF);
+    EXPECT_EQ(i, 2);
+
+    argv[2] = nrd;
+    i = 1;
+    ASSERT_TRUE(harmonia::app::CliParser::applyCommonArg(config, i, 3, argv));
+    EXPECT_EQ(config.denoiser.backend, harmonia::pipeline::DenoiserBackend::NRD);
+    EXPECT_EQ(i, 2);
+}
+
+TEST(AppArgs, RejectsInvalidDenoiserBackendWithoutSelectingAsvgf) {
+    harmonia::app::App::Config config;
+    char arg0[] = "app";
+    char arg1[] = "--denoiser-backend";
+    char oidn[] = "oidn";
+    char uppercase[] = "NRD";
+    char empty[] = "";
+    for (char* invalid : {oidn, uppercase, empty}) {
+        SCOPED_TRACE(invalid);
+        char* argv[] = {arg0, arg1, invalid};
+        int i = 1;
+        EXPECT_FALSE(harmonia::app::CliParser::applyCommonArg(config, i, 3, argv));
+        EXPECT_EQ(config.denoiser.backend, harmonia::pipeline::DenoiserBackend::ASVGF);
+        EXPECT_EQ(i, 2) << "the invalid value is consumed, not reinterpreted as a scene";
+    }
+}
+
+TEST(AppArgs, MissingDenoiserBackendValueFails) {
+    harmonia::app::App::Config config;
+    char arg0[] = "app";
+    char arg1[] = "--denoiser-backend";
+    char* argv[] = {arg0, arg1};
+    int i = 1;
+    EXPECT_FALSE(harmonia::app::CliParser::applyCommonArg(config, i, 2, argv));
+    EXPECT_EQ(config.denoiser.backend, harmonia::pipeline::DenoiserBackend::ASVGF);
+    EXPECT_EQ(i, 1);
+}
+
+TEST(AppArgs, DenoisingRequestRespectsRawCaptureAndNoPostfx) {
+    harmonia::app::App::Config config;
+    config.denoiser.backend = harmonia::pipeline::DenoiserBackend::NRD;
+
+    config.outputFile = "raw.exr";
+    EXPECT_FALSE(config.requestsDenoising()) << "backend selection alone never opts a raw capture into denoising";
+
+    config.denoiseCapture = true;
+    EXPECT_TRUE(config.requestsDenoising());
+
+    config.noPostfx = true;
+    EXPECT_FALSE(config.requestsDenoising()) << "--no-postfx dominates --denoise-capture";
+
+    config.noPostfx = false;
+    config.stages.denoiser = false;
+    EXPECT_FALSE(config.requestsDenoising());
+}
+
+TEST(AppArgs, UnavailableNrdFailsBeforeAppInitializationAndExport) {
+    const std::filesystem::path output =
+        std::filesystem::temp_directory_path() / "harmonia_unavailable_nrd_must_not_export.exr";
+    std::error_code ec;
+    std::filesystem::remove(output, ec);
+
+    harmonia::app::App::Config config;
+    config.denoiser.backend = harmonia::pipeline::DenoiserBackend::NRD;
+    config.denoiseCapture = true;
+    config.outputFile = output;
+
+    UnavailableBackendApp app;
+    EXPECT_NE(app.run(std::move(config)), 0);
+    EXPECT_EQ(app.initializeCalls, 0U) << "the unavailable backend must fail before SDL/Vulkan bootstrap";
+    EXPECT_FALSE(std::filesystem::exists(output));
 }

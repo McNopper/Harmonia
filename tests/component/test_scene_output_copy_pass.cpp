@@ -300,6 +300,69 @@ TEST_F(VulkanFixture, SceneOutputCopyPass_ReducesNoiseAndPreservesDepthEdge) {
     EXPECT_GT(edgeOut, edgeIn * 0.65F) << "depth/normal edge should remain visible";
 }
 
+TEST_F(VulkanFixture, SceneOutputCopyPass_SuppressesIsolatedFireflyAndPreservesCoherentHighlight) {
+    constexpr VkExtent2D kExtent{16U, 16U};
+    auto hdr = harmonia::core::Image::create(deviceCtx(),
+                                             kExtent,
+                                             VK_FORMAT_R32G32B32A32_SFLOAT,
+                                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                             VK_IMAGE_ASPECT_COLOR_BIT,
+                                             "test.sceneoutput.firefly.hdr");
+    ASSERT_TRUE(hdr.has_value()) << static_cast<int>(hdr.error());
+    auto denoised = harmonia::core::Image::create(deviceCtx(),
+                                                  kExtent,
+                                                  VK_FORMAT_R32G32B32A32_SFLOAT,
+                                                  VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                                  VK_IMAGE_ASPECT_COLOR_BIT,
+                                                  "test.sceneoutput.firefly.denoised");
+    ASSERT_TRUE(denoised.has_value()) << static_cast<int>(denoised.error());
+
+    std::vector<sm::float4> pixels(static_cast<std::size_t>(kExtent.width) * kExtent.height,
+                                   sm::float4(0.2F, 0.2F, 0.2F, 1.0F));
+    const auto index = [](std::uint32_t x, std::uint32_t y) { return static_cast<std::size_t>(y) * kExtent.width + x; };
+    pixels[index(4U, 4U)] = sm::float4(1000.0F, 1000.0F, 1000.0F, 1.0F);
+    for (std::uint32_t y = 10U; y <= 12U; ++y) {
+        for (std::uint32_t x = 10U; x <= 12U; ++x) {
+            pixels[index(x, y)] = sm::float4(20.0F, 20.0F, 20.0F, 1.0F);
+        }
+    }
+    uploadRgbaImage(deviceCtx(), commandPool(), *hdr, pixels);
+
+    auto pass =
+        harmonia::pipeline::SceneOutputCopyPass::create(deviceCtx(),
+                                                        kExtent,
+                                                        std::filesystem::path(HARMONIA_SHADER_DIR) / "denoiser.spv",
+                                                        harmonia::pipeline::SceneOutputCopyPass::Settings{
+                                                            .strength = 0.75F,
+                                                            .iterations = 1U,
+                                                            .useHistory = false,
+                                                        });
+    ASSERT_TRUE(pass.has_value()) << static_cast<int>(pass.error());
+    pass->onResize(kExtent);
+    auto cmd = commandPool().beginOneShot();
+    ASSERT_TRUE(cmd.has_value()) << static_cast<int>(cmd.error());
+    const harmonia::pipeline::PassContext passContext{
+        .cmd = *cmd,
+        .frameIndex = 0,
+        .extent = kExtent,
+        .fixedView = true,
+        .accumulationResetToken = 1U,
+        .denoiserResetToken = 1U,
+        .hdrBuffer = &*hdr,
+        .denoised = &*denoised,
+        .swapchainView = VK_NULL_HANDLE,
+        .colorSpace = harmonia::utils::OutputColorSpace::eSDR,
+    };
+    pass->record(passContext);
+    ASSERT_EQ(commandPool().endOneShot(*cmd), VK_SUCCESS);
+    const auto output = readRgbaImage(deviceCtx(), commandPool(), *denoised);
+    ASSERT_EQ(output.size(), pixels.size());
+    EXPECT_LT(luminance(output[index(4U, 4U)]), 5.0F) << "isolated extreme firefly must be rejected";
+    EXPECT_GT(luminance(output[index(11U, 11U)]), 10.0F) << "coherent bright highlight must survive";
+}
+
 TEST_F(VulkanFixture, SceneOutputCopyPass_NoOpWhenDenoiserOutputMissing) {
     constexpr VkExtent2D kExtent{8U, 8U};
     constexpr VkClearColorValue kClear{.float32 = {0.25F, 0.5F, 0.75F, 1.0F}};

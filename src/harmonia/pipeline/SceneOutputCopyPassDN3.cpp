@@ -351,11 +351,11 @@ void SceneOutputCopyPass::recordPerturbedChain(VkCommandBuffer cmd,
                                                const core::Image& hdrOriginal,
                                                const DispatchGrid& grid,
                                                const DenoiseGuides& guides) noexcept {
-    // DN3-M2 perturbed chain (paper Eq. 13 probe, K = 1): the same atrous
-    // sequence applied to n + eps*b. Pass 0 reads the original input and adds
-    // the static hash draw inline; later passes ping-pong the two scratches.
-    // Final D' lands in m_perturbedOutput (round-trip copied when the pass
-    // count is even).
+    // DN3-M2 perturbed chain (paper Eq. 13 probe, K = 1): the complete filter
+    // applied to n + eps*b. Dispatch zero perturbs the original samples and runs
+    // the isolated-outlier prefilter into the work image; later passes retain
+    // the original atrous ping-pong parity without adding another perturbation.
+    // Final D' lands in m_perturbedOutput (round-trip copied for even counts).
     const std::uint32_t iterations = grid.iterations;
     const std::uint32_t groupsX = grid.groupsX;
     const std::uint32_t groupsY = grid.groupsY;
@@ -377,8 +377,10 @@ void SceneOutputCopyPass::recordPerturbedChain(VkCommandBuffer cmd,
         m_perturbedFirstUse = false;
     }
 
-    for (std::uint32_t passIndex = 0U; passIndex < iterations; ++passIndex) {
-        const bool writeToPerturbed = ((passIndex & 1U) == 0U);
+    const std::uint32_t dispatchCount = iterations + 1U;
+    for (std::uint32_t dispatchIndex = 0U; dispatchIndex < dispatchCount; ++dispatchIndex) {
+        const bool isPrefilter = dispatchIndex == 0U;
+        const bool writeToPerturbed = !isPrefilter && ((dispatchIndex & 1U) != 0U);
         const VkImageView dstView = writeToPerturbed ? m_perturbedOutput.view() : m_workImage.view();
         const VkImage dstImage = writeToPerturbed ? m_perturbedOutput.handle() : m_workImage.handle();
 
@@ -566,7 +568,7 @@ void SceneOutputCopyPass::recordPerturbedChain(VkCommandBuffer cmd,
             .applyHistory = 0U,
             .historyFirstUse = 0U,
             .iterations = iterations,
-            .passIndex = passIndex,
+            .passIndex = isPrefilter ? 0U : dispatchIndex - 1U,
             .hasMotionVectors = 0U,
             .computeGradient = 0U,
             .gradientFilterMode = 0U,
@@ -574,9 +576,10 @@ void SceneOutputCopyPass::recordPerturbedChain(VkCommandBuffer cmd,
             .hasGradientVariance = guides.hasGradientVariance ? 1U : 0U,
             .gradientAlpha = m_settings.gradientAlpha,
             .convergingMode = 1U, // mirror the clean chain (constant-W lerp skipped)
-            .perturbedMode = 1U,
+            .perturbedMode = isPrefilter ? 1U : 0U,
             .sampleCount = 0U,
             .prevSampleCount = 0U,
+            .prefilterMode = isPrefilter ? 1U : 0U,
         };
         vkCmdPushDescriptorSet(cmd,
                                VK_PIPELINE_BIND_POINT_COMPUTE,

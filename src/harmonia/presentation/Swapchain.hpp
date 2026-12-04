@@ -41,7 +41,8 @@ class Swapchain {
     ~Swapchain() = default;
 
     VkResult acquireNextImage(VkSemaphore signalSemaphore, std::uint32_t& outIndex);
-    VkResult present(VkQueue queue, std::uint32_t imageIndex, VkSemaphore waitSemaphore);
+    VkResult
+    present(VkQueue queue, std::uint32_t imageIndex, VkSemaphore waitSemaphore, bool recordPresentTiming = false);
     /// Block (up to @p timeoutNs) until the present tagged with @p presentId is on-screen.
     /// Requires VK_KHR_present_wait. Returns VK_SUCCESS when displayed, VK_TIMEOUT on expiry.
     VkResult waitForPresent(std::uint64_t presentId, std::uint64_t timeoutNs = UINT64_MAX);

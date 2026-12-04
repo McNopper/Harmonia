@@ -17,6 +17,20 @@ import common;
 import math;
 __exported import bsdf_shared;
 
+// A zero-roughness external solid dielectric reflection is a discrete Fresnel event.
+// Keep domains needing a different discrete Fresnel model on their existing continuous path.
+bool isDeltaSolidDielectricReflection(GpuMaterial mat, bool solidExiting, float effectiveRoughness, float metalWeight) {
+    if (solidExiting || mat.opacityFlagsPad.w > 0.5 || metalWeight > 0.0 ||
+        mat.specularColorWeight.w <= 0.0 || mat.thinFilmParams.z > 0.0 || mat.transmissionParams.z > 0.0 ||
+        effectiveRoughness >= kSmoothDielectricRoughness) {
+        return false;
+    }
+    const float coatEta = max(mat.coatRoughAnisoIorDark.z, 1.01);
+    const float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
+        max(mat.specularColorWeight.w, 0.0), coatEta, saturate(mat.coatColorWeight.w));
+    return abs(eta - 1.0) > 1.0e-6;
+}
+
 float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting = false, bool importance = false)
 {
     float3 Ns;
@@ -77,10 +91,25 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     float effSpecRough = openpbrEffectiveSpecularRoughness(baseRough, coatRough, saturate(mat.coatColorWeight.w));
     float alphaX;
     float alphaY;
-    computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
     float transmissionAlphaX;
     float transmissionAlphaY;
-    computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
+    if (mat.opacityFlagsPad.w > 0.5) {
+        // Cycles f93 thin-glass (closure.h:389): reflection and transmission both use
+        // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
+        // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
+        // Cycles additionally applies a Kulla-Conty transmission-alpha remap (~0.307 for the
+        // jar); it is intentionally NOT applied here because it sharpens transmission without
+        // Harmonia's analytic GGX compensation re-normalizing (0.6% energy inflation) and buys
+        // only +0.0001 SSIM. It needs the GGX-compensation/LUT alignment first.
+        const float thinAlpha = max(sqr(baseRough), 1.0e-8);
+        alphaX = thinAlpha;
+        alphaY = thinAlpha;
+        transmissionAlphaX = thinAlpha;
+        transmissionAlphaY = thinAlpha;
+    } else {
+        computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
+        computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
+    }
     float coatAlphaX;
     float coatAlphaY;
     computeAlpha(coatRough, coatAniso, coatAlphaX, coatAlphaY);
@@ -100,6 +129,7 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     bool glassMode;
     computeLobeWeights(mat, diffuseWeight, subsurfaceWeight, specularWeight, metalWeight, transmissionWeight, coatWeight, fuzzWeight, diffuseTransWeight, mirrorMode, glassMode);
     const float coatLobeWeight = solidExiting ? 0.0 : coatWeight;
+    const bool deltaDielectricReflection = isDeltaSolidDielectricReflection(mat, solidExiting, effSpecRough, metalWeight);
 
     if (mirrorMode) return 0.0.xxx; // the sampler's entire mirror event is discrete
 
@@ -138,15 +168,20 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         float3 glossyF82 = specColor;
         float specF0 = luminance(dielectricF0 * specColor);
         float specAlphaAvg = safeSqrt(alphaX * alphaY);
-        // Dielectric base diffuse/subsurface sit UNDER the specular layer: attenuate by the
-        // specular layer's directional albedo, symmetric in NoV/NoL so it stays reciprocal.
-        float diffuseUnderSpec = saturate(1.0 - fresnelGgxDirAlbedo(woL.z, specF0, specAlphaAvg)) *
-                                 saturate(1.0 - fresnelGgxDirAlbedo(wiL.z, specF0, specAlphaAvg));
+        // OpenPBR 1.1.2's glossy-diffuse reference reduction applies the
+        // view-side directional transmittance of the dielectric specular layer:
+        // f_spec + (1-E_spec(wo))*f_diffuse. This satisfies the stipulated
+        // normal-albedo constraint without an unnormalized reciprocal product.
+        // Importance paths evaluate the adjoint with wo/wi exchanged, hence the
+        // opposite one-sided factor here. Both paths share the same analytic E.
+        const float specularTransWo = saturate(1.0 - fresnelGgxDirAlbedo(woL.z, specF0, specAlphaAvg));
+        const float specularTransWi = saturate(1.0 - fresnelGgxDirAlbedo(wiL.z, specF0, specAlphaAvg));
+        const float diffuseUnderSpec = importance ? specularTransWi : specularTransWo;
 
         if (diffuseWeight > 0.0) {
             result += reflectionLayerScale * diffuseUnderSpec * diffuseWeight * evalDiffuse(baseColor, diffuseRough, woL, wiL);
         }
-        if (subsurfaceWeight > 0.0 && mat.opacityFlagsPad.w > 0.5) {
+        if (subsurfaceWeight > 0.0 && (mat.opacityFlagsPad.w > 0.5 || mat.subsurfaceRadiusScale.w <= 0.0)) {
             // Thin-walled subsurface only: a local diffuse reflection approximation (the sheet
             // has no interior volume to walk). OpenPBR 1.1.2 (#258/#321): the color is
             // subsurface_color applied EXACTLY ONCE (the pre-1.1.2 MaterialX graph squared it
@@ -164,7 +199,7 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         // MaterialX mixes the dielectric and conductor CLOSURES. Evaluate them separately:
         // base_weight lives only in metalWeight; using one internally metalness-blended eval
         // multiplied by (specularWeight + metalWeight) would leak base_weight into the dielectric.
-        if (specularWeight > 0.0) {
+        if (specularWeight > 0.0 && !deltaDielectricReflection) {
             // OpenPBR specular_color tints the initial reflection from above, not
             // reflection from the translucent/SSS interior on a solid exit. Evaluate
             // the physical Fresnel/thin-film response once, then tint only the opaque
@@ -178,9 +213,16 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
                 result += reflectionLayerScale * specularWeight *
                           (internalTransFraction + (1.0 - internalTransFraction) * specColor) * physicalReflection;
             } else {
+                // Thin-glass reflection weight stays specularWeight. A transmission_weight
+                // remap (matching Cycles closure.h:384) was tried and REVERTED: measured
+                // evidence shows the reflection is already 0.8-0.95x Cycles (not 2x dim),
+                // and with specular_ior~1.001 the base thin-sheet Fresnel is ~2.5e-7 so the
+                // visible reflection is coat-lobe dominated, not this term. It also tripped
+                // a Slang E99998 compiler crash in every expression form. The specular glint
+                // is irrelevant to the SSIM gate (glint ablation moves SSIM by <0.005).
                 result += reflectionLayerScale * specularWeight * evalReflectionMicrofacetThinFilm(eta, specColor, baseColor, glossyF82, 0.0, woL, wiL, alphaX, alphaY, mat.thinFilmParams.x, max(mat.thinFilmParams.y, 1.0), mat.thinFilmParams.z,
                     thinWalledMat ? saturate(mat.transmissionColorWeight.w) : 0.0,
-                    transColor, transmissionEtaS, thinWalledMat && isDeltaTransmission(mat), dispersedReflectionEta);
+                    transColor, transmissionEtaS, thinWalledMat, dispersedReflectionEta);
             }
         }
         if (metalWeight > 0.0) {
@@ -214,11 +256,15 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
             // direction mirrored across the sheet. The two-interface coefficient is view-dependent.
             const float3 wiReflected = float3(wiL.x, wiL.y, -wiL.z);
             // The exact two-interface ladder requires complementary coefficients
-            // from the SAME eta as thin-wall reflection. The absolute refraction eta
-            // remains in tint below, but using it for windowT would make R+T exceed one.
-            const float windowT = openpbrThinWallTransmittance(eta, woL.z);
+            // from the SAME eta as thin-wall reflection. Use the exact absorbing
+            // R/T ladder for rough sheets as well as smooth ones (Cycles f93
+            // bsdf_microfacet.h:1452-1515); the absolute refraction eta remains
+            // in tint below, but using it for the ladder would make R+T exceed one.
             const float3 tint = openpbrThinWallTransmissionTint(transColor, woL.z, transmissionEtaS);
-            const float3 coefficient = tint * windowT;
+            float3 absorbingR;
+            float3 absorbingT;
+            openpbrSmoothThinWallCoefficients(eta, woL.z, tint, absorbingR, absorbingT);
+            const float3 coefficient = absorbingT;
             // The coefficient is constant over the flipped lobe. Use the same single-scattering
             // GGX lobe as Adobe's ConstantReflectionCoefficient: Fresnel-keyed compensation can
             // push a near-unit window transmittance above one and violate the directional-albedo
@@ -295,14 +341,30 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
     float effSpecRough = openpbrEffectiveSpecularRoughness(baseRough, coatRough, saturate(mat.coatColorWeight.w));
     float alphaX;
     float alphaY;
-    computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
     float transmissionAlphaX;
     float transmissionAlphaY;
-    computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
+    if (mat.opacityFlagsPad.w > 0.5) {
+        // Cycles f93 thin-glass (closure.h:389): reflection and transmission both use
+        // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
+        // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
+        // Cycles additionally applies a Kulla-Conty transmission-alpha remap (~0.307 for the
+        // jar); it is intentionally NOT applied here because it sharpens transmission without
+        // Harmonia's analytic GGX compensation re-normalizing (0.6% energy inflation) and buys
+        // only +0.0001 SSIM. It needs the GGX-compensation/LUT alignment first.
+        const float thinAlpha = max(sqr(baseRough), 1.0e-8);
+        alphaX = thinAlpha;
+        alphaY = thinAlpha;
+        transmissionAlphaX = thinAlpha;
+        transmissionAlphaY = thinAlpha;
+    } else {
+        computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
+        computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
+    }
     float coatAlphaX;
     float coatAlphaY;
     computeAlpha(coatRough, coatAniso, coatAlphaX, coatAlphaY);
 
+    const bool deltaDielectricReflection = isDeltaSolidDielectricReflection(mat, solidExiting, effSpecRough, metalWeight);
     float sum = diffuseWeight + subsurfaceWeight + specularWeight + metalWeight + transmissionWeight + coatLobeWeight + fuzzWeight + diffuseTransWeight;
     if (sum <= 0.0) {
         return 0.0;
@@ -314,11 +376,11 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
         // Bulk (non-thin-walled) subsurface is a delta medium-entry on the sample side, so it
         // contributes NO continuous cosine pdf here (mirrors the transmission lobe); only
         // thin-walled subsurface keeps its diffuse cosine pdf.
-        float ssCosineWeight = (mat.opacityFlagsPad.w > 0.5) ? subsurfaceWeight : 0.0;
+        float ssCosineWeight = (mat.opacityFlagsPad.w > 0.5 || mat.subsurfaceRadiusScale.w <= 0.0) ? subsurfaceWeight : 0.0;
         pdf += (diffuseWeight + ssCosineWeight) * cosinePdf;
         // Fuzz uses its own LTC sheen pdf (matches the sampleSheenLtc sampler).
         pdf += fuzzWeight * sheenLtcPdf(woL, wiL, saturate(mat.fuzzRoughPad.x));
-        pdf += (specularWeight + metalWeight) * reflectionPdf(woL, wiL, alphaX, alphaY);
+        pdf += ((deltaDielectricReflection ? 0.0 : specularWeight) + metalWeight) * reflectionPdf(woL, wiL, alphaX, alphaY);
     } else {
         if (transmissionWeight > 0.0 && !isDeltaTransmission(mat)) {
             if (mat.opacityFlagsPad.w > 0.5) {
@@ -479,16 +541,32 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     float effSpecRough = openpbrEffectiveSpecularRoughness(baseRough, coatRough, saturate(mat.coatColorWeight.w));
     float alphaX;
     float alphaY;
-    computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
     float transmissionAlphaX;
     float transmissionAlphaY;
-    computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
+    if (mat.opacityFlagsPad.w > 0.5) {
+        // Cycles f93 thin-glass (closure.h:389): reflection and transmission both use
+        // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
+        // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
+        // Cycles additionally applies a Kulla-Conty transmission-alpha remap (~0.307 for the
+        // jar); it is intentionally NOT applied here because it sharpens transmission without
+        // Harmonia's analytic GGX compensation re-normalizing (0.6% energy inflation) and buys
+        // only +0.0001 SSIM. It needs the GGX-compensation/LUT alignment first.
+        const float thinAlpha = max(sqr(baseRough), 1.0e-8);
+        alphaX = thinAlpha;
+        alphaY = thinAlpha;
+        transmissionAlphaX = thinAlpha;
+        transmissionAlphaY = thinAlpha;
+    } else {
+        computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
+        computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
+    }
     float coatAlphaX;
     float coatAlphaY;
     computeAlpha(coatRough, coatAniso, coatAlphaX, coatAlphaY);
     const float coatDirectionalAlpha = coatRough <= 0.0
         ? 0.0
         : sqrt(max(coatAlphaX * coatAlphaY, 1.0e-8));
+    const bool deltaDielectricReflection = isDeltaSolidDielectricReflection(mat, solidExiting, effSpecRough, metalWeight);
     float3 cNs, cTs, cBs;
     orientFrame(wo, cN, cT, cB, cNs, cTs, cBs);
     const float3 woC = toLocal(wo, cTs, cBs, cNs);
@@ -554,7 +632,10 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         wiLocal = sampleSheenLtc(woL, saturate(mat.fuzzRoughPad.x), randFloat2(seed));
     } else if (lobe == 1u) {
         bool thinWalledSSS = mat.opacityFlagsPad.w > 0.5;
-        if (thinWalledSSS) {
+        // Zero MFP approaches the observed-color opaque diffuse slab. Keep eval, PDF,
+        // and sampling in the same continuous limit instead of entering a dense walk.
+        bool zeroRadiusSSS = !thinWalledSSS && mat.subsurfaceRadiusScale.w <= 0.0;
+        if (thinWalledSSS || zeroRadiusSSS) {
             // Thin sheet: no interior volume to walk through — keep the existing tinted
             // diffuse-reflection approximation (matches evalBSDF's thin-walled SSS lobe).
             wiLocal = sampleCosineHemisphere(randFloat2(seed));
@@ -618,6 +699,20 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         sample.direction = normalize(toWorld(wiC, cTs, cBs, cNs));
         haveCoatDir = true;
     } else if (lobe == 2u) {
+        if (deltaDielectricReflection) {
+            wiLocal = reflect(-woL, float3(0.0, 0.0, 1.0));
+            sample.direction = normalize(toWorld(wiLocal, Ts, Bs, Ns));
+            const float F = fresnelDielectric(abs(woL.z), eta);
+            // The lobe selection PMF is specularWeight/total. A discrete Fresnel
+            // event therefore carries total*F, with no continuous microfacet density.
+            const float3 value = reflectionLayerScale *
+                (total * F * saturate3(mat.specularColorWeight.xyz));
+            sample.weight = applyCoatDeltaAbsorption(value, mat, sample.direction, cNs, solidExiting, false);
+            sample.pdf = 1.0;
+            sample.isDelta = true;
+            sample.lobeAlpha = 0.0;
+            return sample;
+        }
         float3 m = sampleGGX_VNDF(woL, alphaX, alphaY, randFloat2(seed));
         wiLocal = reflect(-woL, m);
         if (wiLocal.z <= 0.0) {

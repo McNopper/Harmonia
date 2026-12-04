@@ -24,7 +24,7 @@ bool smsCapturePathReceiver(inout SmsPathState path,GpuMaterial material,uint re
     return true;
 }
 
-bool smsPathEmissionTail(SmsPathState path) { return path.kind==3u || path.kind==5u; }
+bool smsPathEmissionTail(SmsPathState path) { return path.kind==3u || path.kind==5u || path.kind==7u; }
 
 void smsAdvancePathSurface(inout SmsPathState path,SurfaceHit surface,PathState after,
     float3 rawGeoNormal,uint2 objectKey,uint remainingDepth,bool currentReceiver) {
@@ -50,8 +50,13 @@ void smsAdvancePathSurface(inout SmsPathState path,SurfaceHit surface,PathState 
 }
 
 void smsAdvancePathMediumBoundary(inout SmsPathState path,bool exited,uint2 objectKey,
-    bool pureAbsorption,float3 direction,float3 rawOutwardNormal) {
-    if (path.kind==4u)
+    bool pureAbsorption,float3 direction,float3 rawOutwardNormal,bool volumeSupported=false) {
+    if (path.kind==6u) {
+        // First post-capture bulk-medium exit. A matching finite emitter after
+        // this single boundary is SMS-owned; every other suffix remains PT-owned.
+        path.kind=exited && volumeSupported ? 7u : 0u;
+        path.casterKey=objectKey;
+    } else if (path.kind==4u)
         path.kind=exited && all(objectKey==path.casterKey) && pureAbsorption &&
             dot(direction,rawOutwardNormal)>0.0 ? 5u : 0u;
 }

@@ -67,6 +67,18 @@ The plans of the sibling repositories are `slang-math/PLAN.md`, `Aether/PLAN.md`
   includes the specification's opaque glossy-diffuse redistribution, with independent colored-
   specular/SSS/transmission/metal controls. Case 13 remains red because Adobe's `Ks`, roughness
   and `Eb` heuristics differ from the specification; the correction is not an Adobe-parity claim.
+- **Uncommitted thin-wall energy candidate:** exact coated rough-sheet directional-albedo tests
+  exposed non-complementary coated window coefficients and energy-inflating transmission
+  compensation. The candidate uses single-scattering constant-coefficient thin transmission and
+  derives `Twindow=1-Rwindow` from the same reflection eta; absolute refraction eta remains in
+  angular tint and solid transport. Smooth colored sheets now include absorption inside the
+  exact RGB inter-reflection ladder, with unbiased full/fractional delta ownership and black,
+  half-tint and clear known answers. Coated transmission delta/glass classification now uses the same
+  effective roughness as eval/PDF, including the solid Snell branch and exiting roughened transmission;
+  raw-smooth coated fixtures no longer take unintended delta paths. Restored-old-branch controls fail, final focused tests pass,
+  and Harmonia has only the two established diagnostics. Hyperion/Theia review, suites, parity and
+  native-view regeneration are still required before retention. Adobe jar-only agreement worsens
+  and is not used to revert the specification-derived correction.
 - **Release blocked / research consolidation:** dense binary64 bounded-VNDF quadrature (990
   training, 252 off-grid validation points) rejected both direct rational and endpoint-preserving
   Chebyshev replacement fits. The final SVD degree-10 candidate had held-out MAE .44583 and max
@@ -279,6 +291,28 @@ visibility defect is demonstrated by these residuals, and no tolerance is loosen
    parity and all three suites, then regenerate both renderer galleries under the existing
    gallery contract. Keep scene-specific assembly outside the repositories and commit reusable
    tools/tests with the corresponding general implementation.
+
+### Cycles OpenPBR raw parity (meetmat) — recorded defect, active
+
+A parity failure with a localized but not-yet-fixed cause, recorded here per §3 rule 1.
+
+- **Defect.** Against the Blender 5.4 f93 OpenPBR reference (meetmat, 320×180 / 256spp / seed
+  305419896 / depth 12, raw EXR), SSIM is 0.496163 vs the 0.6 gate. `mean_diff`, `rel_mse` and
+  `lum_hist_corr` pass; SSIM alone fails. The dominant cause is a concave nook at ~0.36× Cycles
+  (env-driven first bounce on the `nook→adjacent→window→env` path), plus a jar at ~0.68×.
+- **Reason it is not fixed at once.** The estimator is proven unbiased (BSDF-only vs MIS agree),
+  so this is a model/geometry difference on one path direction (`f_adjacent` / form factor on the
+  window→nook direction), not a sampling bias. 18 mechanisms were ruled out by direct test. The
+  exact sub-path needs a deterministic per-component readout that does not exist yet; noisy ON/OFF
+  differencing (~20 renders) already exhausted what it can show.
+- **Next action.** Build the shared **light-path AOV** (spec: `LIGHT_PATH_AOV_DESIGN.md`) in
+  `path_integrator.slang` — Cycles-compatible diffuse/glossy/transmission × direct/indirect +
+  environment/emit buckets, gated so the estimator stays untouched. It localizes the nook's
+  `diffuse_indirect` deficit deterministically, doubles as the lobe identity NRD needs, and is the
+  Theia↔Hyperion alignment readout. Then fix the localized factor in the owning shared code and
+  re-measure. The SSIM threshold must be calibrated against the measured 256spp noise floor
+  (two same-signal renders score 0.5758) rather than lowered by eye. Full evidence + plan:
+  external `SESSION_HANDOFF_20261203.md` and `PARITY_SPECULAR_CLOSURE_AND_NOISE_CEILING_20261203.md`.
 
 ### OpenPBR 1.2 switch-over
 

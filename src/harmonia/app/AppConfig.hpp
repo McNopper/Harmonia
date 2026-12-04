@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <string>
 
+#include "harmonia/pipeline/DenoiserBackend.hpp"
 #include "harmonia/pipeline/DenoiserDefaults.hpp"
 #include "harmonia/pipeline/PassContext.hpp"
 
@@ -17,6 +18,9 @@ struct AppConfig {
         bool tonemapper = true;
     };
     struct DenoiserOptions {
+        /// Startup-only backend selection. A-SVGF remains the safe default while
+        /// NRD's production adapter and real renderer guides are unavailable.
+        pipeline::DenoiserBackend backend = pipeline::DenoiserBackend::ASVGF;
         float strength = pipeline::kDenoiserStrength;
         std::uint32_t iterations = pipeline::kDenoiserIterations;
         bool useHistory = true;
@@ -49,6 +53,10 @@ struct AppConfig {
     std::filesystem::path assetsDir;  ///< canonical Aether asset collection
     std::filesystem::path sceneFile;  ///< a path, or a name / subdirectory path inside assetsDir
     std::filesystem::path outputFile; ///< non-empty: offscreen render (EXR + PNG), then exit
+    /// Opt in to the shared denoiser for offline presentation outputs. The PNG and
+    /// <stem>_denoised.exr share the denoised linear source; the primary EXR remains
+    /// the raw scene-referred estimator result; --no-postfx wins over this.
+    bool denoiseCapture = false;
     /// Force off all post-processing stages (the shared denoiser/A-SVGF stage,
     /// the lens glare and renderer-side TAA) so the displayed image is the raw
     /// estimator result — the same identity --output enforces for offscreen
@@ -126,6 +134,13 @@ struct AppConfig {
     std::uint32_t rngSeed = pipeline::kDefaultRngSeed;
     /// Optional stochastic debug path switch for renderer-side visualization/tests.
     bool rngDebug = false;
+
+    /// True when the current options request execution of the selected denoiser.
+    /// Backend selection alone does not opt a raw capture into presentation
+    /// denoising, and --no-postfx dominates every denoising request.
+    [[nodiscard]] bool requestsDenoising() const noexcept {
+        return stages.denoiser && !noPostfx && (outputFile.empty() || denoiseCapture);
+    }
 };
 
 } // namespace harmonia::app

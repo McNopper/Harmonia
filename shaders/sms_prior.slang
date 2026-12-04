@@ -74,6 +74,37 @@ bool smsSamplePrior(float4 u,SmsPriorEntry prior,SmsConditionalRegion region,uin
     return true;
 }
 
+// Volume light-directed prior: bootstrap from the frozen endpoints instead of
+// requiring an already-discovered root. A straight-hit geometric-normal tile is
+// the primary 3x3 hint; forward/opposite endpoint branches are a trace-failure
+// fallback. Arbitrary masks retain exact smsSamplePrior/region normalization.
+SmsPriorEntry smsVolumeLightPrior(float3 receiver, float3 light, uint n, int2 hintTile) {
+    SmsPriorEntry prior = {};
+    float3 edge = light - receiver;
+    if (n == 0u || n > 32u || !(dot(edge, edge) > 0.0)) return prior;
+    uint2 center = smsDirectionTile(normalize(edge), n);
+    // A single refractive exit can put the stationary root on the opposite
+    // azimuth branch from the straight receiver->light direction. Seed both
+    // branches; this is importance support, not a straight-shadow approximation.
+    uint2 centers[2] = {center, uint2(center.x, (center.y+n/2u)%n)};
+    uint branchCount = 2u;
+    if (all(hintTile >= 0)) {
+        centers[0] = uint2(hintTile) % n;
+        branchCount = 1u;
+    }
+    for (uint branch = 0u; branch < branchCount; ++branch) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                uint2 tile = uint2((int(centers[branch].x) + dx + int(n)) % int(n),
+                    (int(centers[branch].y) + dy + int(n)) % int(n));
+                uint index = tile.y*n + tile.x;
+                prior.mask[index/32u] |= 1u << (index%32u);
+            }
+        }
+    }
+    return prior;
+}
+
 uint smsPriorHash(uint key) { return (key*0x9E3779B9u)&(kSmsPriorSlots-1u); }
 SmsPriorEntry smsFindPrior(SmsPriorEntry* table,uint block,uint light) {
     uint key=light+1u,start=smsPriorHash(key);

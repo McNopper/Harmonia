@@ -184,7 +184,11 @@ frames into the HDR image and saves it:
   the chromaticities of the working color space) and a PNG with the same stem. The PNG
   is 8-bit sRGB and is produced by the same GPU tone mapper the interactive window
   uses; a CPU tone map is used only when the tone-mapper stage is unavailable.
-- The denoiser is off for every capture, whatever the `--denoiser-*` flags say.
+- The denoiser is off by default for every capture, whatever the `--denoiser-*` flags say.
+  `--denoise-capture` opts the **presentation outputs** into the same shared denoiser used by
+  the window: the PNG and an additional `<stem>_denoised.exr` are both exported from the
+  denoised scene-linear image. The primary EXR is still written from the raw HDR estimator
+  image. `--no-postfx` overrides the opt-in and forces the raw path.
 - The lens glare is in the PNG of a capture that asks for it with `--glare`, and in
   no EXR: the glare is computed after the EXR was written.
 - The capture runs at below-normal CPU priority so the desktop stays usable. A warning
@@ -243,16 +247,35 @@ on, with a four-digit frame index.
 
 ### Denoiser
 
-These flags tune the shared denoiser, which runs in the interactive window only.
+These flags tune the shared denoiser. It runs in the interactive window and, when
+`--denoise-capture` is explicitly requested, in the offline presentation path. The PNG and
+`<stem>_denoised.exr` are exports of the same denoised linear image; primary reference EXRs
+remain raw in every case.
 
 | Flag | Default | Effect |
 |------|---------|--------|
+| `--denoise-capture` | off | Opt offline presentation into the shared denoiser; exports the PNG and `<stem>_denoised.exr` from the same denoised linear image while the primary EXR stays raw. `--no-postfx` takes precedence |
+| `--denoiser-backend <asvgf\|nrd>` | `asvgf` | Startup-only backend selection shared by both renderer applications. The existing A-SVGF pass remains the default. An active `nrd` request currently fails before rendering/export because the production NRD adapter is not implemented; it never falls back to A-SVGF, raw output or OIDN. Invalid or missing values are command-line errors |
 | `--denoiser-strength <f>` | 0.45 | Strength of the spatial filter, clamped to 0 to 1 |
 | `--denoiser-iterations <n>` | 2 | Number of filter passes, clamped to 1 to 8 |
 | `--denoiser-history-blend <f>` | 0.15 | Weight of the previous frame's result, clamped to 0 to 1 |
 | `--denoiser-gradient-alpha <f>` | 0.2 | Weight of the previous frame's gradient estimate, clamped to 0 to 1 |
 | `--denoiser-history`, `--denoiser-no-history` | history on | Enable or disable the temporal blend |
 | `--denoiser-gradient`, `--denoiser-no-gradient` | gradient on | Enable or disable the adaptive gradient |
+
+Backend selection alone does not change the raw-capture defaults: an `--output` capture still
+requires `--denoise-capture` to run either presentation backend, and `--no-postfx` overrides both
+backend selection and that opt-in. Backend switching at interactive runtime is not supported.
+`pipeline::NrdAdapter` provides native NRD host ownership and dispatch planning.
+`pipeline::NrdVulkanAdapter` adds isolated, synchronous Vulkan ReLAX resource creation and
+execution for component tests using explicit synthetic images. `pipeline::DenoisingResources`
+defines the backend-neutral physical input, ownership and validation contract, and
+`pipeline::NrdGuidePipeline` uses the pinned NRD shader helpers for isolated packing,
+demodulation/remodulation and scene-linear composition. Unsupported transport has explicit
+`error` or `preserve` behavior; neither policy substitutes another backend or raw output.
+These synchronous test facilities do not generate renderer guides, execute a combined
+production pipeline, export renderer output or provide asynchronous frame integration, and
+do not make the unavailable production rendering path selectable.
 
 A value outside its range is clamped to the range. Theia replaces the default strength
 with 0.55 while its ReSTIR PT mode is on, unless another strength was given on the
@@ -283,10 +306,12 @@ reported as an error and the default stays unchanged. `--no-postfx` turns the gl
 
 | Variable | Effect |
 |----------|--------|
-| `HARMONIA_FRAME_TIMING=1` | With `--output`: wait for each accumulation frame and log its render time as `frame_timing_ms:<i>:<ms>`. Process start-up and image encoding are not included. Theia also logs extracting a node-bound camera's pose from the evaluated scene (`camera_timing_ms:<ms>`) and each animation tick (`tick_timing_ms: stamp <ms> \| tlas <ms>`, the second interval including transform/bounds synchronization) |
-| `HARMONIA_PRESENT_TIMING=1` | Log present-interval statistics every 120 presentation records: `[present-timing] n=<count> mean_interval=<ms> max_interval=<ms> incomplete=<count>`. Needs `VK_EXT_present_timing`; nothing is scheduled from these numbers |
+| `HARMONIA_FRAME_TIMING=1` | With `--output`: wait for each accumulation frame and log its render time as `frame_timing_ms:<i>:<ms>`. Process start-up and image encoding are not included. In the interactive loop, log the existing slot wait, nonblocking timeline queue depth and prior chain age for the first four frames as `frame_timing: wait ...`; this adds no GPU wait. Theia also logs extracting a node-bound camera's pose from the evaluated scene (`camera_timing_ms:<ms>`) and each animation tick (`tick_timing_ms: stamp <ms> \| tlas <ms>`, the second interval including transform/bounds synchronization) |
+| `HARMONIA_PRESENT_TIMING=1` | Request and drain `VK_EXT_present_timing` records, logging present-interval statistics every 120 records: `[present-timing] n=<count> mean_interval=<ms> max_interval=<ms> incomplete=<count>`. Records are not requested when this is off. A full timing queue drains its records and uses the bounded swapchain-rebuild recovery path; nothing is scheduled from these numbers |
 | `HARMONIA_PIPELINE_BINARY_CACHE` | Directory of the pipeline binary cache, or `off` / `0` to disable it. See [Pipeline binary cache](#pipeline-binary-cache) |
 | `HARMONIA_DN3M4_DIR` | Tests only: directory of the denoiser convergence test; see [tools/README.md](tools/README.md) |
+
+Every run logs bounded `startup:` milestones from SDL window creation through scene setup; the interactive path also logs the first present's return and its window age.
 
 At configure time CMake reads `VULKAN_SDK` (required) and the `win` preset reads
 `VCPKG_ROOT`.
@@ -547,8 +572,10 @@ link here.
 Conductor reflectance uses the OpenPBR generalized-Schlick **F82-tint** model
 (`base_color` = F0, `specular_color` = the 82° tint); specular/coat microfacets use GGX
 with the spec's anisotropy remapping plus Turquin/Kulla-Conty multiple-scattering energy
-compensation on both the reflection **and** the rough-transmission lobes (so rough glass
-does not lose energy). The F82 conductor Fresnel carries the
+compensation on reflection and solid rough-transmission lobes (so rough glass
+does not lose energy). Constant-coefficient rough thin-wall transmission instead uses
+single-scattering GGX: its coefficient already represents the two-interface window, and
+Fresnel-keyed compensation could push near-unit transmittance above unit directional energy. The F82 conductor Fresnel carries the
 `F90 = saturate(50·F0)` vanishing-interface fade (Lagarde/Frostbite — no lobe-weight gates).
 
 **The tangent frame of the anisotropy** is the tangent of the texture coordinates. OpenPBR's
@@ -577,8 +604,10 @@ state among the known limitations of `PLAN.md`: an emitter that is not a light s
 camera rays and after a perfect mirror bounce only.
 
 `transmission_weight` mixes the opaque and translucent dielectric substrates at every value in
-`[0,1]`; the primary dielectric reflection sits above their mixture. Only full transmission on a
-smooth nonmetallic dielectric uses the optimized Fresnel-split delta-glass path; rough full glass
+`[0,1]`; the primary dielectric reflection sits above their mixture. Only full transmission on an
+effectively smooth nonmetallic dielectric uses the optimized Fresnel-split delta-glass path. Smoothness,
+delta classification and `glassMode` all use the same coat-roughened effective roughness as eval/PDF;
+raw-smooth glass under a rough coat remains continuous, including exiting solid transmission. Rough full glass
 retains its GGX reflection. Fractional smooth/thin delta events carry the full-mixture value divided
 by their selection PMF and retain Fresnel transmission when the separate reflection owns reflection.
 `base_weight` scales the diffuse and metallic responses, not subsurface scattering or the dielectric
@@ -586,15 +615,27 @@ interface. Dielectric and conductor closures are evaluated separately so it cann
 These rules are resolved after texture evaluation and pinned by evaluation/sampling oracles.
 
 **Thin-walled dielectric** uses the two-interface internal-reflection series from OpenPBR
-1.1.2 and Adobe's reference: `R = 2F/(1+F)` and `T = (1-F)/(1+F)`. Smooth sheets keep an
-undeflected delta transmission; rough sheets use a flipped GGX transmission lobe with matching
+1.1.2 and Adobe's reference: clear sheets have `R = 2F/(1+F)` and `T = (1-F)/(1+F)`.
+For a smooth colored sheet with angle-adjusted single-pass absorption `c`, the exact RGB
+ladder is `T = c(1-F)^2/(1-F^2c^2)` and `R = F + FcT`; black sheets therefore retain only
+front-interface reflection. Fractional sheets carry `T` directly and use `R` only in their
+translucent reflection allocation. Full smooth glass selects reflection with probability
+`luminance(R)` and carries `R/pR` or `T/(1-pR)`, so colored absorption does not assume
+`R+T=1`. Clear sheets reduce to the complementary `Rwindow/Twindow` ownership.
+Smooth sheets keep undeflected delta transmission; rough sheets use a flipped GGX transmission lobe with matching
 evaluation/PDF, so ordinary transmitted NEE/MIS remains available. `transmission_color` is the
 normal-incidence absorption and is raised to the angle-dependent internal path length;
-`transmission_depth` is ignored. Coated sheets retain Adobe's distinct reflection and
-refraction IORs and the same absorption from either side; the optimized full-glass split divides
-its transmission conditional by `1-R` so those distinct IORs do not change energy ownership.
+`transmission_depth` is ignored. Coated sheets use the same coat-relative reflection eta
+for `F` in both the reflection and transmission ladders; clear and roughened clear-sheet
+coefficients therefore remain complementary, while smooth absorption is included exactly in
+`R` and `T`. The absolute refraction eta remains in the angular absorption path, while solid
+refraction continues to use it for bending. This avoids independently evaluating two
+non-complementary window coefficients. Absorption is identical from either side.
 The Fresnel-series reflection correction applies only to the translucent fraction of a
-partially transmitting sheet and is added after any thin-film reflection mix.
+partially transmitting sheet and is added after any thin-film reflection mix. An actual-shader
+four-batch directional-energy test covers the exact coated rough sheet, coat/transmission-off
+controls, grazing angles and both geometric sides; restored separate-eta and compensated
+negative controls fail the unchanged unit-energy bound.
 
 **Layer stacking** follows the official OpenPBR 1.1.2 albedo-scaling equation rather than
 a linear blend: `R_out = R_top + (1 − E_top(ωo))·R_base` (specification lines 187–194).
@@ -807,21 +848,36 @@ accumulation and an adaptive per-pixel gradient that reprojects history via moti
 (so camera motion does not reset the temporal history). It filters accumulated HDR with
 guide buffers (`gNormal`/`gDepth`) and blends history in fixed-view mode.
 
+Before the à-trous chain, an order-statistic prefilter rejects only an isolated bright impulse
+whose luminance exceeds 32 times that of its brightest valid 3×3 neighbor. It substitutes the
+actual median-luminance neighbor, preserving local chroma and the pixel's sample metadata. Any
+bright supporting neighbor makes the center ineligible, so coherent highlights, pairs and lines
+survive. A separate dispatch publishes these replacements before spatial filtering reads the
+image. This processing affects only the denoised presentation image, never the raw HDR input.
+
 **Two-tier output contract (presentation vs reference).** The à-trous kernel has a **fixed
 pixel radius**, so the structure it destroys scales with render resolution and does **not**
-vanish as samples increase — a denoised image is therefore **not** a converging image. The
-denoiser is an **interactive presentation stage only**: it is forced off for offscreen capture
-(`--output`) and with `--no-postfx`, in **both** renderers (`App.cpp`), so a capture is always
-the raw scene-referred estimator result that parity is measured against. Convergence to the
-reference comes from accumulation alone, not from the filter. Theia applies the same rule to
-its remaining presentation aids: the firefly clamps and the secondary-bounce
-roughness regularization switch off for `--output`, and camera jitter is forced on — the
-capture integrates the same pixel footprint as Hyperion's per-sample jitter and converges to
-the unclamped ground truth.
+vanish as samples increase — a denoised image is therefore **not** a converging image. By
+default the denoiser is forced off for offscreen capture (`--output`) and with `--no-postfx`,
+in **both** renderers (`App.cpp`), so those captures are the raw scene-referred estimator
+result that parity is measured against. Convergence to the reference comes from accumulation
+alone, not from the filter.
+
+For visual previews, `--denoise-capture` deliberately enables the same denoiser in the
+headless path. The tone-mapped PNG and an additional `<stem>_denoised.exr` are exported
+from the same denoised scene-linear image; the PNG is not an intermediate for the EXR.
+The primary EXR is exported separately from `m_hdrImage` and remains the raw estimator
+result. This opt-in does not change parity or reference-capture defaults. `--no-postfx`
+takes precedence and disables it. Theia applies
+the same raw-reference rule to its remaining presentation aids: firefly clamps and
+secondary-bounce roughness regularization switch off for `--output`, and camera jitter is
+forced on so the capture integrates the same pixel footprint as Hyperion's per-sample jitter.
 
 A scene or render preset that enables the denoiser stage explicitly
-(`enable_denoiser_stage`, or `stages.denoiser` in a `[render]` table) cannot be captured:
-the scene load stops with an error instead of writing a filtered image.
+(`enable_denoiser_stage`, or `stages.denoiser` in a `[render]` table) still cannot be used
+for a raw-only capture: the scene load stops with an error instead of writing a filtered
+image. The explicit `--denoise-capture` mode is the supported exception because its raw EXR
+is preserved independently.
 
 The runtime flags are listed under [Denoiser](#denoiser).
 
@@ -949,6 +1005,15 @@ where the row says so, the feature bit is supported. The flag is a member of
 | `VK_KHR_shader_subgroup_uniform_control_flow` | `shaderSubgroupUniformControlFlowSupported` | A shader may declare that its control flow is uniform across the subgroup |
 | `VK_KHR_shader_quad_control` | `shaderQuadControlSupported` | Quad operations in compute and ray-tracing shader stages |
 | `VK_KHR_pipeline_binary` | `pipelineBinarySupported` | The pipeline binary cache below |
+
+The NRD configuration additionally has one proven core requirement, not a vendor extension:
+`shaderStorageImageWriteWithoutFormat` is probed and enabled when advertised, with
+`DeviceContext::shaderStorageImageWriteWithoutFormatSupported` recording the result. The isolated
+`NrdVulkanAdapter` rejects its absence and verifies sampled/storage support for every external
+and internal-pool format, including `VK_FORMAT_A2B10G10R10_UNORM_PACK32`, the Vulkan spelling of
+NRD's R10 normal/roughness guide, and RGBA16 2.5D screen motion. Its native pipeline/dispatch
+tests and the separate `NrdGuidePipeline` packing/composition tests do not make either facility
+a production rendering backend.
 
 No shader in Harmonia uses these four capabilities. Slang 2026.17 exposes no intrinsic
 for the rotate operation.
@@ -1102,8 +1167,8 @@ repository's suite at a time, and never together with a render.
 ## Building
 
 **Requirements.** Windows or Linux, the Vulkan SDK 1.4 (it provides the headers, SDL3,
-VMA, volk and the Slang compiler `slangc`), CMake 3.28 or newer, Ninja, clang-cl with
-the MSVC or Visual Studio build tools (on Linux: GCC), vcpkg (it builds tomlplusplus and
+VMA, volk and the Slang compiler `slangc`; NRD's SPIR-V build uses its `dxc`), CMake 3.30
+or newer, Ninja, clang-cl with the MSVC or Visual Studio build tools (on Linux: GCC), vcpkg (it builds tomlplusplus and
 OpenImageIO), and Python 3 for the analysis tools. The `VULKAN_SDK` environment variable
 must point at the SDK.
 
@@ -1157,6 +1222,13 @@ in `CMakeLists.txt`. To build against working copies instead, configure with
 `-DFETCHCONTENT_SOURCE_DIR_SLANG_MATH=<path>`. The renderers read their assets from
 their own fetched copy of Aether, so editing an asset in a working tree has no effect
 until the renderer is configured this way too.
+
+NRD v4.18.0 is fetched as an immutable archive at commit
+`8f12a22fc90e6a3c7f5da4c9c3103633c842963a`; MathLib is locked to
+`f8a21ea27028f34864f725f65b260a9384d75acb`, and NRD's ShaderMake dependency is locked to
+`3f01623a76b092ac127d2debd79a672f55d77665`. The native build is static, SPIR-V-only and excludes
+NRI, DXBC/DXIL and quad intrinsics. Its custom license and dependency notices are listed in
+`THIRD-PARTY-NOTICES.md`; NRD is not relicensed under Harmonia's MIT license.
 
 The first configure builds OpenImageIO from source, which takes several minutes; later
 configures use the vcpkg binary cache.
@@ -1298,7 +1370,8 @@ documented in [Hyperion](https://github.com/McNopper/Hyperion/blob/main/README.m
 |---------|---------|
 | [Aether](https://github.com/McNopper/Aether) | Scene, material and preset file formats (TOML, OBJ) and the CPU-side asset loaders; GPU-independent data |
 | [slang-math](https://github.com/McNopper/slang-math) | Vector, quaternion and matrix types and math functions; header-only |
-| [Vulkan SDK](https://vulkan.lunarg.com/) | Vulkan 1.4 headers and loader, Slang compiler (`slangc`), SDL3, volk, VMA |
+| [Vulkan SDK](https://vulkan.lunarg.com/) | Vulkan 1.4 headers and loader, Slang compiler (`slangc`), DXC (`dxc`) for NRD's SPIR-V, SDL3, volk, VMA |
+| [NRD](https://github.com/NVIDIA-RTX/NRD/tree/8f12a22fc90e6a3c7f5da4c9c3103633c842963a) | Native ReLAX host planning plus isolated synchronous Vulkan execution, physical-guide packing and scene-linear composition at the pinned v4.18.0 commit; no NRI or production renderer backend |
 | vcpkg | [tomlplusplus](https://github.com/marzer/tomlplusplus) for TOML files; [OpenImageIO](https://openimageio.readthedocs.io/) for PNG, JPEG and EXR input and output (with EXR chromaticities) |
 | [Google Test](https://github.com/google/googletest) | The test framework; taken from vcpkg when installed, otherwise fetched |
 | [Slang](https://shader-slang.com/) | The shader language of the shared modules (compiled to SPIR-V) |

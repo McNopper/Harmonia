@@ -20,8 +20,8 @@ namespace harmonia::app {
     int height = 0;
     SDL_GetWindowSizeInPixels(window, &width, &height);
     return VkExtent2D{
-        .width = static_cast<std::uint32_t>(std::max(width, 1)),
-        .height = static_cast<std::uint32_t>(std::max(height, 1)),
+        .width = static_cast<std::uint32_t>(std::max(width, 0)),
+        .height = static_cast<std::uint32_t>(std::max(height, 0)),
     };
 }
 

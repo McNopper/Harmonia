@@ -295,6 +295,8 @@ class App {
     /// GPU<->host clock relationship and log it (exercises the extension's entry points).
     void logGpuClockCalibration() noexcept;
     void logGpuMemoryBudget() noexcept;
+    void logStartupProgress(std::string_view phase) const noexcept;
+    [[nodiscard]] double windowAgeMilliseconds() const noexcept;
 
     // VK18 (VK_EXT_present_timing) rolling cadence statistics — telemetry only.
     [[nodiscard]] bool rebuildStagePipeline();
@@ -338,6 +340,8 @@ class App {
     /// frames-per-flip contract check (N=1 → R≈F, N=4 → F≈R/4).
     std::uint64_t m_pacingRenderedFrames = 0;
     std::uint64_t m_pacingFlippedFrames = 0;
+    std::uint64_t m_windowCreatedNs = 0;
+    std::array<std::uint64_t, FrameSync::kFrameSlots> m_slotSubmittedNs{};
     std::vector<std::unique_ptr<pipeline::IRenderPass>> m_sceneStages;
     std::vector<std::unique_ptr<pipeline::IRenderPass>> m_displayStages;
     GreenScreenRenderer m_displayRenderer{};
@@ -373,6 +377,9 @@ class App {
     /// Interactive flip cadence counter for --frames-per-flip (I6).
     std::uint32_t m_framesSinceFlip = 0;
     bool m_presentTimingLog = false;
+    bool m_frameTimingLog = false;
+    bool m_firstPresentLogged = false;
+    bool m_windowSuspended = false;
     bool m_sceneOutputUsesDenoised = false;
     bool m_stagePipelineFailed = false;
     bool m_interactiveAccumulation = false;

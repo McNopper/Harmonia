@@ -40,6 +40,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     GpuMaterial mirror=material(3u),glass=material(2u),bulk=material(2u);
     bulk.transmissionParams.x=1.0;
     SmsPathState path=beginSmsPath();
+    if (mode>=16u) {
+        path=makeSmsPathState(6u,uint2(0,0),false);
+        bool supported=mode==16u || mode==18u;
+        bool exited=mode!=18u;
+        smsAdvancePathMediumBoundary(path,exited,uint2(7,1),false,float3(0,0,1),
+            float3(0,0,1),supported);
+        pc.outputs[id.x]=float4(smsPathEmissionTail(path)?1.0:0.0,float(path.kind),0,0);
+        return;
+    }
     if (mode==1u) advance(path,mirror,4u,kSpec);
     if (mode==5u) advance(path,mirror,4u,kSpec|kNull);
     if (mode==6u) advance(path,bulk,5u,kSpec|kTransmit|kInside|kScatter);

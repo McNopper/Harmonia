@@ -47,6 +47,9 @@ struct DeviceContext {
     bool shaderQuadControlSupported = false; ///< VK_KHR_shader_quad_control enabled (VK4).
     bool pipelineBinarySupported =
         false; ///< VK_KHR_pipeline_binary enabled (VK5 explicit pipeline-binary cache — investigation).
+    /// Core shaderStorageImageWriteWithoutFormat was advertised and enabled.
+    /// Required by NRD's format-agnostic storage-output shaders.
+    bool shaderStorageImageWriteWithoutFormatSupported = false;
 
     /// VK5: non-owning pointer to the App-owned pipeline-binary cache; null unless
     /// HARMONIA_PIPELINE_BINARY_CACHE=<dir> was set at startup (opt-in adoption).

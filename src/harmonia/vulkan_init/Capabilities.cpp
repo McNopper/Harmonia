@@ -379,6 +379,10 @@ namespace harmonia::vulkan_init {
     features.features2.features.shaderInt64 = supported.features2.features.shaderInt64;
     features.features2.features.fragmentStoresAndAtomics = VK_TRUE;
     features.features2.features.independentBlend = VK_TRUE;
+    // NRD's ReLAX storage-output shaders use StorageImageWriteWithoutFormat.
+    // Probe then enable the core feature; NRD activation checks it separately.
+    features.features2.features.shaderStorageImageWriteWithoutFormat =
+        supported.features2.features.shaderStorageImageWriteWithoutFormat;
 
     // scene::Mesh/task shaders are optional: required by Theia's rasterizer, unused by Hyperion's
     // path tracer. Enable them only when the device advertises support so the shared device

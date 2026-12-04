@@ -112,6 +112,10 @@ bool CliParser::applyCommonArg(AppConfig& config, int& i, int argc, char* const 
         config.noPostfx = true;
         return true;
     }
+    if (arg == "--denoise-capture") {
+        config.denoiseCapture = true;
+        return true;
+    }
     if (arg == "--glare") {
         // Lens glare of the presentation: the share of the light the lens
         // scatters from the bright parts of the frame that the tone mapper
@@ -177,6 +181,24 @@ bool CliParser::parseDenoiserArgs(AppConfig& config, int& i, int argc, char* con
         }
         return argv[++i];
     };
+
+    if (arg == "--denoiser-backend") {
+        const char* value = next("--denoiser-backend");
+        if (value == nullptr) {
+            return false;
+        }
+        const std::string_view backend = value;
+        if (backend == "asvgf") {
+            config.denoiser.backend = pipeline::DenoiserBackend::ASVGF;
+            return true;
+        }
+        if (backend == "nrd") {
+            config.denoiser.backend = pipeline::DenoiserBackend::NRD;
+            return true;
+        }
+        core::Logger::error("Invalid value for --denoiser-backend: '{}' (expected asvgf or nrd)", backend);
+        return false;
+    }
 
     if (arg == "--denoiser-strength") {
         if (const char* v = next("--denoiser-strength")) {

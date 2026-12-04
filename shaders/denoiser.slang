@@ -62,6 +62,7 @@ struct DenoiserPushConstants {
     uint perturbedMode;   // 1 = this dispatch is the perturbed chain (adds eps*b inline)
     uint sampleCount;     // current accumulated sample count I
     uint prevSampleCount; // previous frame's sample count (Eq. 7 curve second point)
+    uint prefilterMode;   // 1 = isolated-outlier prefilter before spatial/temporal passes
 };
 
 [[vk::push_constant]]
@@ -91,6 +92,74 @@ float3 perturbNoise(uint2 p) {
     s = (s ^ (s >> 13u)) * 1274126177u;
     const float3 e = float3(float(s & 0xFFu), float((s >> 8u) & 0xFFu), float((s >> 16u) & 0xFFu));
     return e / 127.5f - 1.0f.xxx;
+}
+
+float4 loadPrefilterSample(uint2 coord) {
+    float4 value = sanitize4(gInputHdr[coord]);
+    // DN3-M2: perturb the original samples before the complete filter chain so
+    // the divergence probe includes this nonlinear prefilter as well.
+    if (gDenoiser.perturbedMode != 0u) {
+        value.xyz += perturbNoise(coord);
+        value = sanitize4(value);
+    }
+    return value;
+}
+
+float4 prefilterIsolatedOutlier(uint2 pixel, uint width, uint height) {
+    const float4 center = loadPrefilterSample(pixel);
+    float4 neighborColors[8];
+    float neighborLumas[8];
+    int count = 0;
+    float maxNeighborLuma = 0.0f;
+
+    // Order-statistic impulse detection. A bright center is replaced only when
+    // even its brightest valid 3x3 neighbor is at least 32x darker. Thus one
+    // supporting neighbor preserves a bright line, pair, or coherent highlight.
+    // The replacement is an actual median-luminance neighbor, retaining local
+    // chroma; the center alpha (reservoir/sample metadata) is not filtered.
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) {
+                continue;
+            }
+            const int2 coordI = int2(pixel) + int2(x, y);
+            if (coordI.x < 0 || coordI.y < 0 || coordI.x >= int(width) || coordI.y >= int(height)) {
+                continue;
+            }
+            const uint2 coord = uint2(coordI);
+            const float4 value = loadPrefilterSample(coord);
+            const float luma = luminance(max(value.xyz, 0.0f.xxx));
+            neighborColors[count] = value;
+            neighborLumas[count] = luma;
+            maxNeighborLuma = max(maxNeighborLuma, luma);
+            ++count;
+        }
+    }
+    if (count == 0) {
+        return center;
+    }
+
+    // Insertion sort of the eight (fewer at image boundaries) neighbor lumas.
+    for (int i = 1; i < count; ++i) {
+        const float4 keyColor = neighborColors[i];
+        const float keyLuma = neighborLumas[i];
+        int j = i;
+        while (j > 0 && neighborLumas[j - 1] > keyLuma) {
+            neighborColors[j] = neighborColors[j - 1];
+            neighborLumas[j] = neighborLumas[j - 1];
+            --j;
+        }
+        neighborColors[j] = keyColor;
+        neighborLumas[j] = keyLuma;
+    }
+
+    const float centerLuma = luminance(max(center.xyz, 0.0f.xxx));
+    const float isolationRatio = 32.0f;
+    if (centerLuma > isolationRatio * max(maxNeighborLuma, 1.0e-4f)) {
+        const float4 medianNeighbor = neighborColors[count / 2];
+        return float4(medianNeighbor.xyz, center.w);
+    }
+    return center;
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
@@ -125,6 +194,13 @@ float3 perturbNoise(uint2 p) {
             }
         }
         gGradientVariance[pixel] = (gwsum > 1e-6f) ? (gacc / gwsum) : gPrevGradientVariance[pixel];
+        return;
+    }
+
+    // A separate dispatch publishes every rejection before any à-trous tap reads
+    // the image, preventing a rejected firefly from leaking into its neighbors.
+    if (gDenoiser.prefilterMode != 0u) {
+        gOutputHdr[pixel] = prefilterIsolatedOutlier(pixel, width, height);
         return;
     }
 
@@ -167,13 +243,13 @@ float3 perturbNoise(uint2 p) {
         const float depthSigma = (16.0f + gDenoiser.strength * 64.0f) / float(stepSize);
         float lumaSigma = (1.5f + (1.0f - gDenoiser.strength) * 8.0f) / float(stepSize);
 
-        // GI2.7: M-aware denoising. The HDR alpha channel carries the ReSTIR reservoir's
-        // effective sample count M (written by Theia's GI compute stage). High-M pixels
-        // are well-sampled → tighter luma edge stops (less over-smoothing of genuine
-        // detail). Low-M pixels are noisy → looser stops (more aggressive denoising).
-        // The sqrt scaling follows the standard error-monotonicity of MC integration
-        // (error ~ 1/sqrt(M)). Ref: Ouyang et al., "RTXDI" (I3D 2021), M-aware filtering.
-        const float centerM = max(center.w, 0.0f);
+        // GI2.7: M-aware denoising. The effective per-pixel sample count M drives the
+        // luma edge-stop and the DN3 blend. For ReSTIR (Theia) the HDR alpha carries the
+        // reservoir's per-pixel M; but for a uniform-spp path-tracer capture the accumulation
+        // averages alpha to ~1 (per-sample), which would read as a 1-sample frame and drive the
+        // filter to full blur (the "cartoon" over-smoothing). Use the accumulated sample count
+        // as the floor so a converged capture keeps its edge-stop and blends toward identity.
+        const float centerM = max(center.w, float(gDenoiser.sampleCount));
         const float mScale = saturate(sqrt(centerM / 32.0f)); // normalize to M_ref = 32
         lumaSigma *= max(mScale, 0.3f);                       // floor at 30% so low-M pixels still get filtered
 

@@ -171,6 +171,94 @@ bool smsGeometricTerm(float3 receiver, SmsManifoldVertex vertices[2], uint count
     return true;
 }
 
+// Fixed 6x6 elimination for the three-transmission volume suffix. Kept separate
+// from the incumbent 4x4 path so one/two-vertex arithmetic remains bit-identical.
+bool smsSolveManifoldSystemThree(inout float rows[36], inout float2 rhs[6]) {
+    for (uint col = 0u; col < 6u; ++col) {
+        uint pivot = col;
+        for (uint r = col + 1u; r < 6u; ++r)
+            if (abs(rows[r * 6u + col]) > abs(rows[pivot * 6u + col])) pivot = r;
+        float value = rows[pivot * 6u + col];
+        if (value == 0.0 || !isfinite(value)) return false;
+        if (pivot != col) {
+            for (uint c = 0u; c < 6u; ++c) {
+                float saved = rows[col * 6u + c];
+                rows[col * 6u + c] = rows[pivot * 6u + c];
+                rows[pivot * 6u + c] = saved;
+            }
+            float2 savedRhs = rhs[col];
+            rhs[col] = rhs[pivot];
+            rhs[pivot] = savedRhs;
+        }
+        for (uint c = 0u; c < 6u; ++c) rows[col * 6u + c] /= value;
+        rhs[col] /= value;
+        for (uint r = 0u; r < 6u; ++r) {
+            if (r == col) continue;
+            float scale = rows[r * 6u + col];
+            for (uint c = 0u; c < 6u; ++c) rows[r * 6u + c] -= scale * rows[col * 6u + c];
+            rhs[r] -= scale * rhs[col];
+        }
+    }
+    for (uint r = 0u; r < 6u; ++r) {
+        for (uint c = 0u; c < 6u; ++c)
+            if (!isfinite(rows[r * 6u + c])) return false;
+        if (!all(isfinite(rhs[r]))) return false;
+    }
+    return true;
+}
+
+// Return d(omega at receiver)/d(area at light) for an ALREADY SOLVED three-vertex
+// manifold. There is no receiver cosine: the same unprojected Jacobian applies to
+// a phase-function volume receiver and to a surface receiver before its BSDF cosine.
+bool smsGeometricTermThree(float3 receiver, SmsManifoldVertex vertices[3],
+    float3 light, float3 lightDu, float3 lightDv, out float geometric) {
+    geometric = 0.0;
+    float rows[36];
+    float2 rhs[6];
+    for (uint r = 0u; r < 6u; ++r) {
+        rhs[r] = 0.0.xx;
+        for (uint c = 0u; c < 6u; ++c) rows[r * 6u + c] = 0.0;
+    }
+    for (uint i = 0u; i < 3u; ++i) {
+        float3 previous = receiver;
+        float3 next = light;
+        float3 previousDu = 0.0.xxx, previousDv = 0.0.xxx;
+        float3 nextDu = lightDu, nextDv = lightDv;
+        if (i > 0u) {
+            previous = vertices[i - 1u].position;
+            previousDu = vertices[i - 1u].dpdu;
+            previousDv = vertices[i - 1u].dpdv;
+        }
+        if (i + 1u < 3u) {
+            next = vertices[i + 1u].position;
+            nextDu = vertices[i + 1u].dpdu;
+            nextDv = vertices[i + 1u].dpdv;
+        }
+        if (!smsAdmissibleEvent(previous, vertices[i], next)) return false;
+        SmsConstraintBlocks blocks;
+        if (!smsConstraintBlocks(previous, vertices[i], next, previousDu, previousDv, nextDu, nextDv, blocks))
+            return false;
+        for (uint r = 0u; r < 2u; ++r) {
+            for (uint c = 0u; c < 2u; ++c) {
+                rows[(2u * i + r) * 6u + 2u * i + c] = blocks.current[r][c];
+                if (i > 0u) rows[(2u * i + r) * 6u + 2u * i - 2u + c] = blocks.previous[r][c];
+                if (i + 1u < 3u) rows[(2u * i + r) * 6u + 2u * i + 2u + c] = blocks.next[r][c];
+                else rhs[2u * i + r][c] = -blocks.next[r][c];
+            }
+        }
+    }
+    if (!smsSolveManifoldSystemThree(rows, rhs)) return false;
+    float determinant = rhs[0].x * rhs[1].y - rhs[0].y * rhs[1].x;
+    float3 firstEdge = receiver - vertices[0].position;
+    float distance2 = dot(firstEdge, firstEdge);
+    if (!(distance2 > 0.0)) return false;
+    float solidAngle = abs(dot(firstEdge / sqrt(distance2), cross(vertices[0].dpdu, vertices[0].dpdv))) / distance2;
+    float result = abs(determinant) * solidAngle;
+    if (!isfinite(result) || result < 0.0) return false;
+    geometric = result;
+    return true;
+}
+
 // Pure interface factors, using the existing shared Fresnel function. Directions
 // point away from the vertex; normal faces incoming wo. Transmission rejection
 // on TIR is explicit: it must NOT silently change the requested chain topology.

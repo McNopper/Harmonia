@@ -3,6 +3,9 @@
 
 #include <volk/volk.h>
 
+#include <expected>
+#include <string_view>
+
 #include "harmonia/app/IFrameCompletion.hpp"
 #include "harmonia/utils/ColorSpace.hpp"
 #include "harmonia/utils/OutputColorSpace.hpp"
@@ -52,6 +55,29 @@ class IRenderer {
     /// Optional bounded-work continuation for this logical frame. Non-null means
     /// the host submits/waits for producer work, then drains it before accumulation.
     [[nodiscard]] virtual IFrameCompletion* frameCompletion() noexcept { return nullptr; }
+
+    /// Optional offscreen fault-localization hooks. Defaults are a zero-cost
+    /// pass-through for every renderer; Theia overrides them only in its explicit
+    /// stage-isolation diagnostic mode.
+    [[nodiscard]] virtual VkResult captureDiagnosticError() const noexcept { return VK_SUCCESS; }
+    /// Return true when the renderer logged and reported the failure itself.
+    virtual bool reportCaptureFailure(std::string_view operation, VkResult result) noexcept {
+        static_cast<void>(operation);
+        static_cast<void>(result);
+        return false;
+    }
+    /// Complete renderer-owned post passes before the shared scene stages.
+    [[nodiscard]] virtual std::expected<VkCommandBuffer, VkResult>
+    completeCaptureRendererStages(VkCommandBuffer cmd) noexcept {
+        return cmd;
+    }
+    virtual void endCaptureFrameDiagnostics(VkCommandBuffer cmd) noexcept { static_cast<void>(cmd); }
+    [[nodiscard]] virtual VkResult waitCaptureFrameDiagnostics(VkSemaphore timeline,
+                                                               std::uint64_t signalValue) noexcept {
+        static_cast<void>(timeline);
+        static_cast<void>(signalValue);
+        return VK_SUCCESS;
+    }
 
     /// renderer::Pipeline stage(s) that produce the renderer's final write into the
     /// target — used by the host for the pre-tonemap barrier.

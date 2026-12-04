@@ -124,8 +124,13 @@ VkImage SceneOutputCopyPass::recordSpatialPasses(VkCommandBuffer cmd,
     VkImageView currentSourceView = hdrBuffer.view();
     VkImage finalSource = currentSource;
 
-    for (std::uint32_t passIndex = 0U; passIndex < iterations; ++passIndex) {
-        const bool writeToDenoised = ((passIndex & 1U) == 0U);
+    // Dispatch zero publishes the isolated-outlier prefilter into the work
+    // image. Subsequent spatial passes retain the original ping-pong parity;
+    // binding 8 continues to reference the untouched raw input.
+    const std::uint32_t dispatchCount = iterations + 1U;
+    for (std::uint32_t dispatchIndex = 0U; dispatchIndex < dispatchCount; ++dispatchIndex) {
+        const bool isPrefilter = dispatchIndex == 0U;
+        const bool writeToDenoised = !isPrefilter && ((dispatchIndex & 1U) != 0U);
         const VkImageView dstView = writeToDenoised ? denoised.view() : m_workImage.view();
         finalSource = writeToDenoised ? denoised.handle() : m_workImage.handle();
 
@@ -313,7 +318,7 @@ VkImage SceneOutputCopyPass::recordSpatialPasses(VkCommandBuffer cmd,
             .applyHistory = 0U,
             .historyFirstUse = m_historyFirstUse ? 1U : 0U,
             .iterations = iterations,
-            .passIndex = passIndex,
+            .passIndex = isPrefilter ? 0U : dispatchIndex - 1U,
             .hasMotionVectors = 0U, // spatial passes never read motion vectors
             .computeGradient = 0U,  // gradient is computed in the temporal pass only
             .gradientFilterMode = 0U,
@@ -326,6 +331,7 @@ VkImage SceneOutputCopyPass::recordSpatialPasses(VkCommandBuffer cmd,
             .perturbedMode = 0U,
             .sampleCount = 0U,
             .prevSampleCount = 0U,
+            .prefilterMode = isPrefilter ? 1U : 0U,
         };
         vkCmdPushDescriptorSet(cmd,
                                VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -339,7 +345,7 @@ VkImage SceneOutputCopyPass::recordSpatialPasses(VkCommandBuffer cmd,
         currentSource = writeToDenoised ? denoised.handle() : m_workImage.handle();
         currentSourceView = writeToDenoised ? denoised.view() : m_workImage.view();
 
-        if (passIndex + 1U < iterations) {
+        if (dispatchIndex + 1U < dispatchCount) {
             const std::array passBarrier{
                 core::imageBarrier(currentSource,
                                    VK_IMAGE_LAYOUT_GENERAL,
@@ -374,7 +380,7 @@ void SceneOutputCopyPass::copyImageRoundTrip(VkCommandBuffer cmd,
                            VK_IMAGE_LAYOUT_GENERAL,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                           preSrcAccess,
+                           preSrcAccess | VK_ACCESS_2_SHADER_READ_BIT,
                            VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                            VK_ACCESS_2_TRANSFER_WRITE_BIT),
     };

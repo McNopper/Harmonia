@@ -413,6 +413,77 @@ SmsGeometryInput mirrorGeometry() {
     return input;
 }
 
+struct SmsThreeInput {
+    sm::float4 receiver, light, seed, distances, etas;
+};
+struct SmsThreeOutput {
+    sm::float4 root0, root1, root2, meta;
+};
+struct SmsThreeRootInput {
+    sm::float4 receiverTolerance;
+    std::array<std::uint32_t, 4> modes;
+};
+struct SmsThreeCase {
+    SmsThreeInput input;
+    std::array<sm::float3, 3> roots;
+    double geometric;
+};
+static_assert(sizeof(SmsThreeInput) == 80 && sizeof(SmsThreeOutput) == 64 && sizeof(SmsThreeRootInput) == 32);
+
+SmsThreeCase
+makeThreeCase(double degrees, sm::float2 seed, sm::float3 etas = sm::float3(2.0F / 3.0F, 1.5F, 2.0F / 3.0F)) {
+    constexpr std::array<double, 4> lengths{0.6, 0.15, 0.25, 1.1};
+    const double theta = degrees * std::numbers::pi / 180.0;
+    const std::array<double, 3> eta{etas.x, etas.y, etas.z};
+    std::array<double, 4> angles{};
+    angles[0] = theta;
+    for (std::size_t i = 0; i < 3; ++i)
+        angles[i + 1] = std::asin(std::sin(angles[i]) / eta[i]);
+    std::array<sm::float3, 3> roots{};
+    double x = 0.0;
+    double z = 0.0;
+    for (std::size_t i = 0; i < 3; ++i) {
+        x += lengths[i] * std::tan(angles[i]);
+        roots[i] = {static_cast<float>(x), 0, static_cast<float>(z)};
+        if (i < 2)
+            z -= lengths[i + 1];
+    }
+    x += lengths[3] * std::tan(angles[3]);
+    z -= lengths[3];
+    SmsThreeCase result{};
+    result.roots = roots;
+    result.input.receiver = {0, 0, static_cast<float>(lengths[0]), 3};
+    result.input.light = {static_cast<float>(x), 0, static_cast<float>(z), 0};
+    result.input.seed = sm::float4(seed, 0, 0);
+    result.input.distances = {static_cast<float>(lengths[0]),
+                              static_cast<float>(lengths[1]),
+                              static_cast<float>(lengths[2]),
+                              static_cast<float>(lengths[3])};
+    result.input.etas = sm::float4(etas, 0);
+    if (degrees == 0.0) {
+        double derivative = 0.0;
+        double product = 1.0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            derivative += lengths[i] / product;
+            if (i < 3)
+                product *= eta[i];
+        }
+        result.geometric = 1.0 / (derivative * derivative);
+    } else {
+        double radius = 0.0;
+        double derivative = 0.0;
+        double product = 1.0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            radius += lengths[i] * std::tan(angles[i]);
+            // d(theta_i)/d(theta_0) = cos(theta_0)/(product*cos(theta_i)).
+            derivative += lengths[i] * std::cos(theta) / (product * std::pow(std::cos(angles[i]), 3));
+            if (i < 3)
+                product *= eta[i];
+        }
+        result.geometric = std::sin(theta) / (radius * derivative);
+    }
+    return result;
+}
 void expectGeometric(const SmsGeometryOutput& output, double expected) {
     ASSERT_EQ(output.status.x, 1.0F);
     EXPECT_NEAR(output.value.x, expected, std::abs(expected) * 2.0e-5);
@@ -479,6 +550,59 @@ TEST_F(SmsFixture, SmsGeometryTwoInterfaceSlabMatchesIndependentSnellAreaFormula
     ASSERT_EQ(outputs.size(), expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i)
         expectGeometric(outputs[i], expected[i]);
+}
+
+TEST_F(SmsFixture, SmsGeometryThreeInterfaceVolumeTopologyMatchesIndependentAngularOracle) {
+    std::vector<SmsThreeInput> inputs;
+    std::vector<SmsThreeCase> cases;
+    for (double degrees : {0.0, 18.0, 32.0}) {
+        for (sm::float2 seed : {sm::float2(0.03F, -0.02F), sm::float2(-0.08F, 0.05F)}) {
+            cases.push_back(makeThreeCase(degrees, seed));
+            inputs.push_back(cases.back().input);
+        }
+    }
+    std::vector<SmsThreeOutput> outputs;
+    ASSERT_NO_FATAL_FAILURE((runCompute<SmsThreeInput, SmsThreeOutput>(inputs, outputs, "sms_three_test.spv")));
+    ASSERT_EQ(outputs.size(), cases.size());
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        ASSERT_EQ(outputs[i].meta.z, 1.0F) << "case " << i;
+        EXPECT_LE(outputs[i].meta.y, 1.0e-5F);
+        EXPECT_GT(outputs[i].meta.w, 1.0F);
+        const std::array roots{outputs[i].root0, outputs[i].root1, outputs[i].root2};
+        for (std::size_t root = 0; root < 3; ++root)
+            EXPECT_LE(sm::length(xyz(roots[root]) - cases[i].roots[root]), 4.0e-4F) << i << ":" << root;
+        EXPECT_NEAR(outputs[i].meta.x, cases[i].geometric, cases[i].geometric * 3.0e-4) << i;
+    }
+}
+
+TEST_F(SmsFixture, SmsGeometryThreeInterfaceInitialProjectionRejectsTir) {
+    auto testCase = makeThreeCase(18.0, {0.03F, -0.02F});
+    testCase.input.etas.x = 0.5F;
+    testCase.input.seed = {2.0F, 0, 0, 0}; // 73-degree seed: sin(theta) > etaTOverI, hence TIR.
+    const std::array inputs{testCase.input};
+    std::vector<SmsThreeOutput> outputs;
+    ASSERT_NO_FATAL_FAILURE((runCompute<SmsThreeInput, SmsThreeOutput>(inputs, outputs, "sms_three_test.spv")));
+    ASSERT_EQ(outputs.size(), 1U);
+    EXPECT_EQ(outputs[0].meta.z, 0.0F);
+    EXPECT_TRUE(std::isfinite(outputs[0].meta.x));
+    EXPECT_EQ(outputs[0].meta.x, 0.0F);
+}
+
+TEST_F(SmsFixture, SmsGeometryThreeInterfaceSolverRejectsSubsequentTirAndTopologyFaults) {
+    std::array<SmsThreeInput, 2> inputs{};
+    for (std::uint32_t fault = 1; fault <= 2; ++fault) {
+        auto testCase = makeThreeCase(18.0, {0.03F, -0.02F});
+        testCase.input.etas.w = static_cast<float>(fault);
+        inputs[fault - 1] = testCase.input;
+    }
+    std::vector<SmsThreeOutput> outputs;
+    ASSERT_NO_FATAL_FAILURE((runCompute<SmsThreeInput, SmsThreeOutput>(inputs, outputs, "sms_three_test.spv")));
+    ASSERT_EQ(outputs.size(), inputs.size());
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        EXPECT_EQ(outputs[i].meta.z, 0.0F) << "fault " << i + 1;
+        EXPECT_GT(outputs[i].meta.w, 1.0F) << "initial projection alone must not satisfy this control";
+        EXPECT_TRUE(std::isfinite(outputs[i].meta.x));
+    }
 }
 
 TEST_F(SmsFixture, SmsGeometryCurvedGlassMatchesIndependentFiniteDifferenceOracle) {
@@ -719,6 +843,25 @@ TEST_F(SmsFixture, SmsRootIdentityRejectsDistinctDirectionsTopologyAndSides) {
         EXPECT_EQ(outputs[i][0], i < 2 ? 1U : 0U) << i;
 }
 
+TEST_F(SmsFixture, SmsThreeRootIdentityCoversDirectionsTopologyAndInvalidInputs) {
+    std::array<SmsThreeRootInput, 13> inputs{};
+    for (std::uint32_t i = 0; i < inputs.size(); ++i) {
+        inputs[i].receiverTolerance = {0, 0, 1, 1.0e-4F};
+        inputs[i].modes = {i, 0, 0, 0};
+    }
+    inputs[1].receiverTolerance.w = 0.0F;
+    inputs[11].receiverTolerance.w = std::numeric_limits<float>::quiet_NaN();
+    inputs[12].receiverTolerance.w = -1.0F;
+    using Words = std::array<std::uint32_t, 4>;
+    std::vector<Words> outputs;
+    ASSERT_NO_FATAL_FAILURE((runCompute<SmsThreeRootInput, Words>(inputs, outputs, "sms_three_root_test.spv")));
+    ASSERT_EQ(outputs.size(), inputs.size());
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        const bool expected = i == 0 || i == 2; // exact identity and within-tolerance direction only
+        EXPECT_EQ(outputs[i][0], expected ? 1U : 0U) << "mode " << i;
+    }
+}
+
 TEST_F(SmsFixture, SmsMeasureDeltaEventsDoNotExposeContinuousNeeDensity) {
     using Words = std::array<std::uint32_t, 4>;
     std::vector<Words> inputs;
@@ -778,6 +921,52 @@ TEST_F(SmsFixture, SmsQueueGridAndPaddingMatchWideIntegerOracle) {
         if (index < count) {
             EXPECT_EQ(outputs[i][3], index) << i;
         }
+    }
+}
+
+TEST_F(SmsFixture, SmsVolumeSingleBoundaryRadianceMatchesIndependentNonGrazingValues) {
+    struct Probe {
+        sm::float4 settings;
+        sm::uint4 modes;
+    };
+    static_assert(sizeof(Probe) == 32);
+    const std::array inputs{Probe{{0, 0, 0, 0}, {3, 0, 0, 0}},
+                            Probe{{0, 0, 0, 0}, {3, 1, 0, 0}},
+                            Probe{{0, 0, 0, 0}, {3, 0, 1, 0}},
+                            Probe{{0, 0.8F, 0, 0}, {4, 0, 0, 0}},
+                            Probe{{0, 0.7F, 0, 0}, {4, 0, 0, 0}}};
+    std::vector<sm::float4> outputs;
+    ASSERT_NO_FATAL_FAILURE((runCompute<Probe, sm::float4>(inputs, outputs, "sms_transport_test.spv")));
+    ASSERT_EQ(outputs.size(), inputs.size());
+    const std::array expected{0.1711412939636212, 0.0939243335434237, 0.12380012584173987};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(outputs[i].x, expected[i], 3.0e-6) << i;
+        EXPECT_NEAR(outputs[i].y, expected[i], 3.0e-6) << i;
+        EXPECT_NEAR(outputs[i].z, expected[i], 3.0e-6) << i;
+        EXPECT_GT(outputs[i].x, 0.0F) << "The focused transport connection must be nonzero";
+    }
+    EXPECT_NEAR(outputs[3].x, 1.993182524501954, 3.0e-5);
+    EXPECT_GT(outputs[3].x, 0.0F);
+    EXPECT_EQ(outputs[4].x, 0.0F) << "The same setup beyond critical angle is an explicit TIR zero";
+}
+
+TEST_F(SmsFixture, SmsVolumeBoundarySupportMatchesOwnershipDomain) {
+    struct Probe {
+        sm::float4 settings;
+        sm::uint4 modes;
+    };
+    const std::array inputs{Probe{{0, 0, 0, 0}, {5, 0, 0, 0}},  // scattering transmission volume
+                            Probe{{0, 0, 0, 0}, {5, 1, 0, 0}},  // supported untextured bulk SSS
+                            Probe{{0, 0, 0, 0}, {5, 2, 0, 0}},  // coated bulk SSS
+                            Probe{{0, 0, 0, 0}, {5, 1, 1, 0}},  // extinction mismatch
+                            Probe{{0, 0, 0, 0}, {5, 1, 0, 1}}}; // textured bulk SSS
+    std::vector<sm::float4> outputs;
+    ASSERT_NO_FATAL_FAILURE((runCompute<Probe, sm::float4>(inputs, outputs, "sms_transport_test.spv")));
+    ASSERT_EQ(outputs.size(), inputs.size());
+    const std::array expected{false, true, false, false, false};
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        EXPECT_EQ(outputs[i].x, expected[i] ? 1.0F : 0.0F) << i;
+        EXPECT_GT(outputs[i].z, 0.0F) << "Every control must actually construct a medium";
     }
 }
 
@@ -945,6 +1134,25 @@ TEST_F(SmsFixture, SmsPartitionConditionalCoverIncludesSeamsPolesAndEquivalentDi
     }
 }
 
+TEST_F(SmsFixture, SmsVolumeLightPriorCoversIndependentSmallLightRoots) {
+    using Words = std::array<std::uint32_t, 4>;
+    std::array<Words, 9> inputs{};
+    for (std::uint32_t receiver = 0; receiver < 3; ++receiver) {
+        for (std::uint32_t light = 0; light < 3; ++light)
+            inputs[receiver * 3 + light] = {16, receiver, 4, light};
+    }
+    std::vector<sm::float4> outputs;
+    ASSERT_NO_FATAL_FAILURE((runCompute<Words, sm::float4>(inputs, outputs, "sms_prior_test.spv")));
+    ASSERT_EQ(outputs.size(), inputs.size());
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(outputs[i].x, 1.0F) << "straight-hit-normal support must cover the independent root tile";
+        EXPECT_EQ(outputs[i].y, 9.0F) << "one straight-hit-normal 3x3 branch at resolution 16";
+        EXPECT_NEAR(outputs[i].z, 1.0F, 1.0e-6F) << "full-domain prior mass remains normalized";
+        EXPECT_EQ(outputs[i].w, 0.0F) << "nonempty, non-full asymmetric prior";
+    }
+}
+
 TEST_F(SmsFixture, SmsPriorMixtureAndConditionalDensityMatchFiniteDomain) {
     using Words = std::array<std::uint32_t, 4>;
     std::vector<Words> inputs;
@@ -1008,10 +1216,28 @@ TEST_F(SmsFixture, SmsPathOwnershipMatchesActualSupportedEventPaths) {
     // D-R-L, S-D-R-L, D-TT-L, insufficient TT budget, later D,
     // null/scattering/pure-absorption prefix, direct/internal bulk exits,
     // wrong object, longer R chain, insufficient R budget, excluded tiny
-    // glass weight, termination and null continuation. No solve outcome enters.
-    constexpr std::array<std::uint32_t, 16> expectedKinds{3, 3, 5, 0, 0, 0, 0, 3, 5, 0, 0, 0, 0, 0, 0, 0};
-    constexpr std::array<bool, 16> expectedCapture{
-        true, true, true, true, false, false, false, true, true, true, true, true, false, true, true, true};
+    // glass weight, termination and null continuation. Volume modes cover a
+    // supported exit, unsupported-exit PT ownership, and internal reflection.
+    constexpr std::array<std::uint32_t, 19> expectedKinds{3, 3, 5, 0, 0, 0, 0, 3, 5, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0};
+    constexpr std::array<bool, 19> expectedCapture{true,
+                                                   true,
+                                                   true,
+                                                   true,
+                                                   false,
+                                                   false,
+                                                   false,
+                                                   true,
+                                                   true,
+                                                   true,
+                                                   true,
+                                                   true,
+                                                   false,
+                                                   true,
+                                                   true,
+                                                   true,
+                                                   false,
+                                                   false,
+                                                   false};
     std::vector<Words> inputs;
     inputs.reserve(expectedKinds.size());
     for (std::uint32_t mode = 0; mode < expectedKinds.size(); ++mode)
@@ -1021,7 +1247,8 @@ TEST_F(SmsFixture, SmsPathOwnershipMatchesActualSupportedEventPaths) {
     ASSERT_EQ(outputs.size(), inputs.size());
     for (std::size_t mode = 0; mode < outputs.size(); ++mode) {
         SCOPED_TRACE(mode);
-        EXPECT_EQ(outputs[mode].x, expectedKinds[mode] == 3 || expectedKinds[mode] == 5 ? 1.0F : 0.0F);
+        EXPECT_EQ(outputs[mode].x,
+                  expectedKinds[mode] == 3 || expectedKinds[mode] == 5 || expectedKinds[mode] == 7 ? 1.0F : 0.0F);
         EXPECT_EQ(outputs[mode].y, static_cast<float>(expectedKinds[mode]));
         EXPECT_EQ(outputs[mode].z, 0.0F);
         EXPECT_EQ(outputs[mode].w, expectedCapture[mode] ? 1.0F : 0.0F);

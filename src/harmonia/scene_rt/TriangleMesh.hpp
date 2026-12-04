@@ -37,6 +37,10 @@ class TriangleMesh final : public harmonia::scene::Geometry {
     /// buffer (requires `setDynamic(true)` before `buildBlas` - ALLOW_UPDATE).
     /// Success no-op for static meshes; handle/device address stay valid.
     [[nodiscard]] VkResult refitBlas(const DeviceContext& ctx, const core::CommandPool& pool) override;
+    /// Release the mesh-local vertex/index upload after the renderer's complete
+    /// static BLAS/TLAS build. Dynamic meshes retain those buffers for refits;
+    /// CPU MeshData, the BLAS, micromap and object bounds stay owned.
+    void releaseStaticBuildInputs() noexcept;
     [[nodiscard]] VkAccelerationStructureInstanceKHR
     makeInstance(std::uint32_t instanceCustomIndex,
                  const harmonia::scene::Transform& transform) const noexcept override;

@@ -70,6 +70,9 @@ bool samplePath(inout SMS_SCENE scene, float3 receiver, float3 light, float4 u,
     uint maxDepth,uint resolution,out SmsManifoldVertex root[2],out uint count) {
     root[0] = root[1] = (SmsManifoldVertex)0;
     count = 0u;
+#ifdef SMS_VOLUME
+    scene.volumeEta = 0.0; // incumbent surface topology, not a volume receiver
+#endif
     float z = 1.0 - 2.0*u.x, r = sqrt(max(0.0, 1.0-z*z)), phi = 2.0*kPi*u.y;
     SMS_HIT hit;
     if (!scene.trace(receiver, float3(r*cos(phi), r*sin(phi), z), kInf, hit)) return false;
@@ -140,6 +143,10 @@ bool contribution(SmsWorkRecord work, SmsManifoldVertex root[2], uint count, out
     SMS_FINISH_CONTRIBUTION(base,response,geometric,Le,pdf,prefix,value)
 }
 
+#ifdef SMS_VOLUME
+#include "sms_volume_compute.slang"
+#endif
+
 #ifndef SMS_HELPERS_ONLY
 #ifdef SMS_BUILD_PRIOR
 [shader("compute")]
@@ -158,13 +165,16 @@ void main(uint3 group : SV_GroupID,uint lane : SV_GroupIndex) {
     uint slot=(pixel.y*dimensions.x+pixel.x)*samples+sample;
     if (slot>=pc.capacity) { smsQueueCompletionError(pc,kSmsQueueInvalidWork); return; }
     SmsWorkRecord work=pc.work[slot];
+#ifdef SMS_VOLUME
+    if (smsIsVolumeReceiver(work)) return; // endpoint-directed prior needs no discovered-root history
+#endif
     if (smsPhase(work)!=kSmsInitial) return;
     float4 u=smsTrialSample(work.words[7].zw,uint2(lane,block),uint2(0xFFFFFFFDu,0));
     SMS_SCENE scene;
-    SmsManifoldVertex root[2]; uint count;
-    if (!samplePath(scene,smsReceiverPosition(work),smsLightPosition(work),u,work.words[13].w,1u,root,count)) return;
     uint n=work.words[12].w;
     if (n==0u || n>32u) { smsQueueCompletionError(pc,kSmsQueueInvalidWork); return; }
+    SmsManifoldVertex root[2]; uint count;
+    if (!samplePath(scene,smsReceiverPosition(work),smsLightPosition(work),u,work.words[13].w,1u,root,count)) return;
     uint2 tile=smsDirectionTile(normalize(root[0].position-smsReceiverPosition(work)),n);
     uint index=tile.y*n+tile.x,key=work.words[13].z+1u,start=smsPriorHash(key);
     SmsPriorEntry* table=(SmsPriorEntry*)pc.userData;
@@ -210,6 +220,13 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         return;
     }
     if (phase != kSmsInitial && phase != kSmsRepeat) { smsQueueError(pc, kSmsQueueInvalidWork); return; }
+#ifdef SMS_VOLUME
+    if (smsIsVolumeReceiver(work)) {
+        SMS_SCENE volumeScene;
+        computeVolumeWork(work, slot, volumeScene);
+        return;
+    }
+#endif
     SMS_SCENE scene;
     float3 receiver = smsReceiverPosition(work), light = smsLightPosition(work);
     SmsPriorEntry prior=framePrior(work,slot);

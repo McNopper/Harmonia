@@ -135,7 +135,7 @@ struct CameraData {
     float focusDistance = 0.0f;
     std::uint32_t frameIndex = 0;
     std::uint32_t maxDepth = 0;
-    float exposure = 0.0f; ///< pre-computed from EV100: 1 / (1.2 * 2^EV100)
+    float exposure = 0.0f; ///< pre-computed from EV100: 1 / 2^EV100 (Cycles film_exposure convention)
     float _padCam[3] = {};
 };
 

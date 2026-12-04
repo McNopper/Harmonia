@@ -14,8 +14,10 @@ float Camera::PhysicalCamera::ev100() const noexcept {
 }
 
 float Camera::PhysicalCamera::exposure() const noexcept {
-    // Standard photographic exposure: 1 / (1.2 × 2^EV100)
-    return 1.0f / (1.2f * std::exp2f(ev100()));
+    // Exposure multiplier matching Cycles' film_exposure convention (unity at EV100=0):
+    // 1 / 2^EV100. The photographic 1.2 calibration constant is deliberately NOT applied -
+    // it desynchronized the reference EXR from Cycles' film_exposure by 1/1.2 at EV100=0.
+    return 1.0f / std::exp2f(ev100());
 }
 
 Camera::Camera() noexcept : Camera(Params{}) {}
