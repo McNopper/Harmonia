@@ -6,6 +6,8 @@
 #include <slang-math/slang-math.hpp>
 #include <utility>
 
+#include "harmonia/utils/ColorSpace.hpp"
+
 namespace harmonia::renderer {
 
 float Camera::PhysicalCamera::ev100() const noexcept {
@@ -14,10 +16,15 @@ float Camera::PhysicalCamera::ev100() const noexcept {
 }
 
 float Camera::PhysicalCamera::exposure() const noexcept {
-    // Exposure multiplier matching Cycles' film_exposure convention (unity at EV100=0):
-    // 1 / 2^EV100. The photographic 1.2 calibration constant is deliberately NOT applied -
-    // it desynchronized the reference EXR from Cycles' film_exposure by 1/1.2 at EV100=0.
-    return 1.0f / std::exp2f(ev100());
+    // The photographic calibration 1 / (1.2 × 2^EV100): a luminance of 1.2 nits maps to the
+    // scene-referred value 1.0 at EV100 = 0. It is the conversion from photometric to
+    // radiometric units that the OpenPBR Surface specification refers to (Lagarde 2014), and it is
+    // the one exposure convention of the family - the renderers, the Blender exporter's light
+    // conversion and the Cycles reference bridge all apply it. It must not be replaced by
+    // 1 / 2^EV100 to match a reference renderer that does not model EV100: that rescales every
+    // scene by 1.2 against the format's photometric contract.
+    // The formula itself lives once, in utils::ColorSpace::ev100ToExposure.
+    return utils::ColorSpace::ev100ToExposure(ev100());
 }
 
 Camera::Camera() noexcept : Camera(Params{}) {}

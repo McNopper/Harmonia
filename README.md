@@ -557,7 +557,7 @@ parameters, so both renderers derive the same values:
 | Position and target | `[camera] translate`, and the forward direction of the rotation |
 | Up | The up direction of the rotation, else (0, 1, 0) |
 | Vertical field of view | `vertical_field_of_view`, else 39.1 degrees |
-| Exposure | `ev100` when the scene gives it, else the default physical camera (f/8, 1/100 s, ISO 100) |
+| Exposure | `ev100` when the scene gives it, else the default physical camera (f/8, 1/100 s, ISO 100). Every sample's radiance is multiplied by the photographic calibration `1 / (1.2 × 2^EV100)`, evaluated once in `utils::ColorSpace::ev100ToExposure`: a luminance of 1.2 nits is the scene-referred value 1.0 at EV100 = 0. This is the conversion the OpenPBR Surface specification refers to (Lagarde 2014) and the family's single exposure convention; a tool that reproduces a render elsewhere applies the same factor instead of the renderer changing its constant |
 | Near and far plane | Derived from the distance between camera and target |
 
 A camera bound to a node (`[camera] node = "<id>"`) is placed from that node's evaluated

@@ -118,12 +118,15 @@ inline constexpr float kPeakLuminanceSDRNits = 100.0f;     // sRGB / Rec.709
 [[nodiscard]] sm::float3 hlgOetf(sm::float3 E) noexcept;
 
 // ── Exposure ─────────────────────────────────────────────────────────────────
-// EV100 → linear exposure multiplier, matching Cycles' film_exposure convention
-// (unity at EV100=0): 1 / 2^EV100. The photographic 1.2 calibration constant is
-// deliberately not applied - it desynchronized the reference EXR from Cycles by 1/1.2.
-// Apply to linear Rec.2020 scene radiance before tone mapping.
+// EV100 → linear exposure multiplier: the photographic calibration 1 / (1.2 × 2^EV100).
+// A luminance of 1.2 nits maps to the scene-referred value 1.0 at EV100 = 0. This is the
+// conversion from photometric to radiometric units that the OpenPBR Surface specification refers
+// to (Lagarde 2014), and the family's single exposure convention: Camera::PhysicalCamera::exposure
+// evaluates it, and every tool that reproduces a render elsewhere (the Blender exporter's light
+// conversion, the Cycles reference bridge) applies the same factor. Apply to linear Rec.2020
+// scene radiance before tone mapping.
 [[nodiscard]] inline float ev100ToExposure(float ev100) noexcept {
-    return 1.0f / std::exp2(ev100);
+    return 1.0f / (1.2f * std::exp2(ev100));
 }
 
 } // namespace harmonia::utils::ColorSpace
