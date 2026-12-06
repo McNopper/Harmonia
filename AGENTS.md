@@ -102,8 +102,8 @@ renderers are described in
 - **Blender for the Cycles reference is 5.4 Alpha or newer — never 5.3 or earlier.** The objective is to
   "align Hyperion rendering with Cycles **from Blender 5.4**", so 5.4 is a hard requirement, not a
   preference. The parity truth is a Blender 5.4-alpha render (`C:\Temp\Pathtracing\blender-5.4.0-alpha+…`;
-  the active build is recorded in `work/blender54/blender_runtime.json`). Every Blender-side step (the
-  reference EXR, the Cycles AOV exports, `adapt_and_render.py`, `meetmat_aov_export.py`) must use 5.4-alpha
+  the active build is recorded in the work directory's blender_runtime.json file). Every Blender-side step (the
+  reference EXR, the Cycles AOV exports, the adapt-and-render and the meetMAT AOV export scripts) must use 5.4-alpha
   or newer. Never the system `C:\Program Files\Blender Foundation\Blender 5.3` or any 5.3-or-earlier build —
   it silently changes the reference and invalidates the comparison. If a tool resolves to 5.3-or-earlier,
   stop and switch builds.

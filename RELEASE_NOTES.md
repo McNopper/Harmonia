@@ -1,7 +1,50 @@
 # Release notes
 
-Notes exist for v1.0.0, v0.12.0 and v0.9.0. The complete list of releases is in
+Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. The complete list of releases is in
 [PLAN.md](PLAN.md), section 9.
+[PLAN.md](PLAN.md), section 9.
+
+## Harmonia v1.1.0-pre-alpha (2026-12-06): prerelease
+
+Minor release that follows Aether v1.1.0-pre-alpha: a material is OpenPBR Surface 1.1.2 exactly,
+and the shared loader and shaders read it as such. It is released together with Aether, Hyperion
+and Theia v1.1.0-pre-alpha and is a prerelease because the Shader Playground alignment is not
+complete.
+
+### Changes
+
+- **Units.** `MaterialLibrary` converts OpenPBR's lengths once, when it builds the `GpuMaterial`:
+  `transmission_depth` and `subsurface_radius` from centimetres to metres, `thin_film_thickness`
+  from micrometres to nanometres. No shader knows the OpenPBR units. Scenes whose libraries were
+  authored in OpenPBR's units all along (the probe and thin-film scenes, `dragon_teapot`) now show
+  their absorption and their thin film; they were rendered without them before.
+- **Texture maps.** `GpuMaterial` has 18 slots: the two maps of `specular_roughness` and
+  `base_metalness` themselves (`map_specular_roughness`, `map_base_metalness`) were added and are
+  read after the ORM map. The struct grows from 320 to 400 bytes; no existing offset moves.
+- **Vector inputs.** An authored `geometry_normal` replaces the shading normal and an authored
+  `geometry_tangent` starts the anisotropy frame; the coat frame takes `geometry_coat_normal` and
+  `geometry_coat_tangent` the same way.
+- **Every emitter is a light source.** Aether's `emission_as_light_source` is gone, and with it the
+  hit-only ownership of a textured emitter and the rescale of a mapped luminance whose scale was
+  zero to one: the luminance is the scale times the map. `Material::emissiveAsLightSource` is now
+  `hasConstantRadiance`, the property it always was: whether a constant radiance may stand for the
+  emitter in next-event estimation and a synthesized light.
+
+### Verification
+
+| Check | Result |
+|-------|--------|
+| Test suite | 440/440 |
+| Parity manifest (320×240, 256 samples, 256 frames) | 14 of 15 pass. `shaderball_transmission` fails Rel-MSE with 286.19 (limit 250) at a mean difference of 71.2, SSIM 0.8457 and histogram correlation 0.9060 - the same value as before this release. Known: the variance of the sun seen through rough glass, not bias. The limit is not changed |
+| Vulkan validation gate | 60/60 runs without a message |
+| Galleries | Hyperion 30/30 and Theia 30/30 scenes rendered |
+
+### Upgrade notes
+
+- Read material libraries in the Aether v1.1.0 format; a renderer built against Aether v1.0.0
+  and a v1.1.0 library do not match.
+- A textured emitter is no longer carried by camera and mirror paths alone: it is sampled like
+  any other emitter.
 
 ## Harmonia v1.0.0-pre-alpha (2026-11-28): prerelease
 

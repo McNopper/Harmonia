@@ -638,8 +638,8 @@ For a smooth colored sheet with angle-adjusted single-pass absorption `c`, the e
 ladder is `T = c(1-F)^2/(1-F^2c^2)` and `R = F + FcT`; black sheets therefore retain only
 front-interface reflection. Fractional sheets carry `T` directly and use `R` only in their
 translucent reflection allocation. Full smooth glass selects reflection with probability
-`luminance(R)` and carries `R/pR` or `T/(1-pR)`, so colored absorption does not assume
-`R+T=1`. Clear sheets reduce to the complementary `Rwindow/Twindow` ownership.
+`luminance(R)` and carries `R` / `pR` or `T` / `(1-pR)`, so colored absorption does not assume
+`R+T=1`. Clear sheets reduce to the complementary `Rwindow` / `Twindow` ownership.
 Smooth sheets keep undeflected delta transmission; rough sheets use a flipped GGX transmission lobe with matching
 evaluation/PDF, so ordinary transmitted NEE/MIS remains available. `transmission_color` is the
 normal-incidence absorption and is raised to the angle-dependent internal path length;
@@ -680,7 +680,7 @@ input, and an on/off probe proves that changing film parameters cannot perturb t
 
 **Coat darkening** implements the specification's recommended general model (lines 975–1011):
 `Ks` is directional `F(ωo, eta_c)`; `Kr` uses the printed hemispherical-Fresnel approximation
-from lines 1681–1689; `K = lerp(Ks, Kr, rb)`; `rb` follows the `rd/rm` equations using the
+from lines 1681–1689; `K = lerp(Ks, Kr, rb)`; `rb` follows the `rd` / `rm` equations using the
 coat-aware unmodulated normal-incidence `Fs`; and `Delta=(1-K)/(1-Eb*K)` is modulated by
 `coat_weight*coat_darkening`. `Eb` is the component-slab estimate in
 `openpbrBaseAlbedoEstimate`, including neutral nonabsorbing transmission. The official
@@ -789,10 +789,10 @@ with no sampling and no variance. Scattering media use the chromatic hero-wavele
 estimator.
 
 The acceptance hierarchy is explicit: the [OpenPBR 1.1.2 specification](https://github.com/AcademySoftwareFoundation/OpenPBR/blob/v1.1.2/index.html)
-and its [official `reference/open_pbr_surface.mtlx`](https://github.com/AcademySoftwareFoundation/OpenPBR/blob/v1.1.2/reference/open_pbr_surface.mtlx)
+and its [official OpenPBR reference implementation](https://github.com/AcademySoftwareFoundation/OpenPBR/blob/v1.1.2/reference/open_pbr_surface.mtlx)
 are normative. [MaterialX](https://github.com/AcademySoftwareFoundation/MaterialX) is checked
 separately for graph interpretation and shader generation; its separately maintained
-`libraries/bxdf/open_pbr_surface.mtlx` copy is not conflated with the official graph. Adobe
+own copy of the OpenPBR surface node definition is not conflated with the official graph. Adobe
 `openpbr-bsdf` identifies its parameter set as OpenPBR 1.1.1 and is used only for implementation
 comparisons and explicitly named differential diagnostics. Parameter names follow OpenPBR and
 `mx_*` names are retained where MaterialX supplies the relevant implementation technique.
