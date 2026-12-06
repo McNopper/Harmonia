@@ -79,6 +79,38 @@ TEST_F(ParityBatch1, ZeroRadiusSSS_NonzeroAndZeroWeightControlsPass) {
     EXPECT_EQ(values[36].w, 1.0F);
 }
 
+// The walk's exit gate (both renderers) classifies a walk by BSDFSample.mediumBulkSss and
+// never from the untextured material at the exit: that material's subsurface_weight is 0
+// whenever the weight exists only as a texture, which silently dropped the exit vertex's
+// light for every such material (crumpledPaper probe: parity 0.56 of Cycles). The flag must
+// be an exact function of the lobe that entered the medium.
+TEST_F(ParityBatch1, MediumEntry_FlagsBulkSubsurfaceAndOnlyBulkSubsurface) {
+    const auto values = runShader("parity_batch1_test.spv", 64U);
+    ASSERT_EQ(values.size(), 64U);
+    EXPECT_GT(values[45].x, 0.0F) << "the bulk-subsurface substrate enters the walk";
+    EXPECT_EQ(values[45].y, values[45].x) << "every bulk-subsurface entry is flagged bulk";
+    EXPECT_EQ(values[45].z, 0.0F) << "the flag never appears without a medium entry";
+    EXPECT_GT(values[46].x, 0.0F) << "a transmission-scatter volume enters the walk";
+    EXPECT_EQ(values[46].y, 0.0F) << "no volume entry is flagged bulk: its exit is a plain refraction";
+    EXPECT_EQ(values[46].z, 0.0F);
+}
+
+TEST_F(ParityBatch1, MediumWalk_WhiteFurnaceConservesEnergyPerChannel) {
+    const auto values = runShader("parity_batch1_test.spv", 64U);
+    ASSERT_EQ(values.size(), 64U);
+    // A non-absorbing ball returns the entry throughput in every channel, however unequal the
+    // per-channel extinction: the hero-channel event weights are a one-sample MIS estimator.
+    // Measured when the bulk-subsurface exit rule was introduced (walk ends at the first boundary
+    // contact); the renderer-level rig is the white furnace under tests/shaders' sphere.
+    for (const uint32_t mode : {47U, 48U, 49U}) {
+        SCOPED_TRACE(mode);
+        ASSERT_GT(values[mode].w, 0.999F) << "every walk ends at the boundary within the step budget";
+        for (const float channel : {values[mode].x, values[mode].y, values[mode].z}) {
+            EXPECT_NEAR(channel, 1.0F, 0.02F);
+        }
+    }
+}
+
 TEST_F(ParityBatch1, SmoothSingular_OwnsPartialSmoothSpecularEvents) {
     const auto values = runShader("parity_batch1_test.spv", 64U);
     ASSERT_EQ(values.size(), 64U);

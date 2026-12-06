@@ -142,7 +142,19 @@ set(COMPILE_SLANG_EXTRA_DEPENDS "${PROJECT_SOURCE_DIR}/shaders/bsdf.slang"
     "${PROJECT_SOURCE_DIR}/shaders/common.slang" "${PROJECT_SOURCE_DIR}/shaders/gpu_types.slang"
     "${PROJECT_SOURCE_DIR}/shaders/rng.slang" "${PROJECT_SOURCE_DIR}/shaders/aces.slang")
 compile_slang_shaders(harmonia_bsdf_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders"
-    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang"
+    # The measurement modes are spread over several entry points of the same file: one unsplit
+    # entry point does not compile at -O2 (mode table: bsdf_measure_test.slang, kBsdfMeasureParts).
+    # Every entry point is named explicitly, so no module carries the whole file.
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:main"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part02"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part03"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part04"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part05"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part06"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part07"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part08"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part09"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part10"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/parity_batch1_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/medium_state_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/aces_test.slang")

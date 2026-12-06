@@ -8,6 +8,11 @@ import photon_source;
 struct MeasurePush { float4* outputs; };
 [[vk::push_constant]] MeasurePush pc;
 
+/// True when `mode` lies in the inclusive range [first, last] of measurement modes.
+bool ownsMode(uint mode, uint first, uint last) {
+    return mode>=first && mode<=last;
+}
+
 GpuMaterial makeThinProbe(float roughness, float transmission, float specularWeight, float3 tint) {
     GpuMaterial probe={};
     probe.baseColorWeight=float4(1,1,1,0);
@@ -311,7 +316,7 @@ float4 dispersiveDirectionClusters(bool exiting) {
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
-    if (mode>=168u) return;
+    if (!ownsMode(mode,0u,11u) && !ownsMode(mode,151u,167u)) return;
     if(mode==167u) {
         // AOV conservation + routing: each contribution lands in exactly ONE bucket and
         // sum(buckets) == sum(contributions). See Harmonia/LIGHT_PATH_AOV_DESIGN.md.
@@ -512,6 +517,70 @@ void main(uint3 id : SV_DispatchThreadID) {
         pc.outputs[mode]=float4(valid,delta,nullSamples,nonFinite);
         return;
     }
+    GpuMaterial mat={};
+    mat.baseColorWeight=float4(1,1,1,1);
+    mat.specularColorWeight=float4(1,1,1,1);
+    mat.specularRoughAnisoIor=float4(mode==1u || mode==3u || mode==8u || mode==11u ? .2 : 0,0,1.5,0);
+    if (mode==5u) mat.specularRoughAnisoIor.x=.05;
+    if (mode==6u) mat.specularRoughAnisoIor.x=.049;
+    if (mode==7u) mat.transmissionParams.z=1;
+    mat.transmissionColorWeight=float4(1,1,1,1);
+    mat.coatColorWeight=float4(1,1,1,mode==4u || mode==9u ? .5 : 0);
+    mat.coatRoughAnisoIorDark=float4(.3,0,1.6,0);
+    mat.opacityFlagsPad=float4(1,mode==2u ? 3 : 2,0,mode==3u || mode==8u || mode==11u ? 1 : 0);
+    if (mode==8u) {
+        mat.opacityFlagsPad.y=0;
+        mat.transmissionColorWeight.w=.4;
+        mat.subsurfaceColorWeight=float4(1,1,1,.5);
+    }
+    if (mode==2u) { mat.baseMetalnessDiffRough.x=1; mat.transmissionColorWeight.w=0; }
+    float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+    float3 wo=mode>=10u ? float3(sqrt(.75),0,.5) : n;
+    float3 wi=mode==2u || mode==4u || mode==9u ? n : -n;
+    if (mode==10u) wi=reflect(-wo,n);
+    float3 coatN=mode==9u ? normalize(float3(0,1,1)) : n;
+    float3 coatB=mode==9u ? normalize(float3(0,1,-1)) : b;
+    float3 value=evalBSDF(mat,wo,wi,n,t,b,coatN,t,coatB,mode>=10u);
+    float pdf=pdfBSDF(mat,wo,wi,n,t,b,coatN,t,coatB,mode>=10u);
+    RngState rng=makeRngState(123u,0u);
+    BSDFSample sampled=sampleBSDF(mat,wo,n,t,b,coatN,t,coatB,mode>=10u,rng);
+    pc.outputs[mode]=float4(value.y,pdf,sampled.isDelta ? 1 : 0,sampled.pdf);
+}
+
+/// Entry-point split. Slang's aggressive optimization level (-O2, the level every shader
+/// of this repository is compiled at) is super-linear in the size of ONE entry point: with
+/// all mode blocks in a single `main`, the compile of this shader grew to 25 GB of memory
+/// and aborted with an internal error (slangc 2026.17), while the groups below compile in
+/// well under a minute each. The modes are therefore spread over `main` and the `partNN`
+/// entry points below. Every entry point gets the same dispatch (one thread per mode) and
+/// writes only the modes it owns. The C++ side dispatches every entry point and merges the
+/// outputs (`kBsdfMeasureParts` in `tests/component/test_bsdf_measure.cpp`). A new mode
+/// goes into the entry point whose range fits, or into a new one that is added here, in
+/// `tests/CMakeLists.txt` and in `kBsdfMeasureParts`. Mode table (entry point: modes):
+///   main    0-11, 151-167
+///   part02  102, 109-150
+///   part03  99-101, 103-108
+///   part04  91-98
+///   part05  83-90
+///   part06  73-82
+///   part07  64-72
+///   part08  54-63
+///   part09  40-53
+///   part10  12-39
+///
+/// Owning a range is enforced, not assumed. In the single-`main` chain every block ended in
+/// `return`, so a descending `mode >= k` block only ever saw the modes below the block before it.
+/// A split entry point is dispatched for every mode, so its first statement returns for every mode
+/// outside its range: otherwise its blocks run for higher modes too, and `runShaderParts` merges
+/// the modules in table order with the later row winning, so a leaking block silently replaces the
+/// results of the entry points before it. Every new entry point starts with the same `ownsMode`
+/// line, and its `kBsdfMeasureParts` position must follow the table order.
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part02(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,109u,150u) && mode!=102u) return;
     if (mode>=147u) {
         const float roughness=mode==147u ? 0 : .2;
         const float depth=mode==147u || mode==148u ? 0 : .01;
@@ -736,6 +805,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         pc.outputs[mode]=float4(deltaCount,rejectedTransmissionCount,validCount,nonFiniteCount);
         return;
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part03(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,99u,108u) || mode==102u) return;
     if (mode==103u) {
         // The separate continuous dielectric reflection owns the TIR direction and
         // therefore has nonzero value and density there even when transmission fails.
@@ -865,6 +941,13 @@ void main(uint3 id : SV_DispatchThreadID) {
             openpbrCoatDirectionalTransmittance(1.5,1,0,-.5));
         return;
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part04(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,91u,98u)) return;
     if (mode==98u) {
         GpuMaterial coated=makeSolidInteriorProbe();
         coated.specularRoughAnisoIor=float4(0,0,1.5,0);
@@ -993,6 +1076,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         pc.outputs[mode]=float4((coatedMean/uncoatedMean)/2,coatedMean,uncoatedMean,0);
         return;
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part05(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,83u,90u)) return;
     if (mode==90u) {
         GpuMaterial coated=makeCoatRatioProbe(.2,0,1.7);
         coated.coatColorWeight.xyz=.25.xxx;
@@ -1062,6 +1152,13 @@ void main(uint3 id : SV_DispatchThreadID) {
             openpbrCoatDirectionalTransmittance(1.7,0,.04,cos45));
         return;
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part06(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,73u,82u)) return;
     if (mode==82u) {
         GpuMaterial coated=makeThinProbe(0,.5,1,1.0.xxx);
         coated.coatColorWeight=float4(1,1,1,1);
@@ -1213,6 +1310,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         pc.outputs[mode]=float4(thinLayer/expected,expected,thinLayer,microfacetScale);
         return;
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part07(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,64u,72u)) return;
     if (mode==72u) {
         GpuMaterial probe=makeThinProbe(0,1,0,.64.xxx);
         probe.coatColorWeight=float4(1,1,1,1);
@@ -1336,6 +1440,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         pc.outputs[mode]=float4(count != 0u ? sum/count : 0,count,delta,0);
         return;
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part08(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,54u,63u)) return;
     if (mode==63u) {
         SurfaceHit surface={};
         surface.normal=float3(0,0,1);
@@ -1464,6 +1575,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         pc.outputs[mode]=float4(Ebase,1);
         return;
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part09(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,40u,53u)) return;
     if (mode==53u) {
         float3 n=float3(0,0,1);
         float3 ordinary=surfaceContinuationOrigin(0.0.xxx,n,float3(0,0,1),false);
@@ -1655,6 +1773,13 @@ void main(uint3 id : SV_DispatchThreadID) {
             reflectionCount != 0 ? reflectionSum/reflectionCount : 0,reflectionCount);
         return;
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part10(uint3 id : SV_DispatchThreadID) {
+    uint mode=id.x;
+    if (!ownsMode(mode,12u,39u)) return;
     if (mode>=30u) {
         // Differential probe against Adobe Eclair openpbr-bsdf c91aad1 (OpenPBR 1.1.1).
         // Each row matches tools/adobe_openpbr_probe.cpp; evalBSDF is f, while Adobe returns f*cos.
@@ -1785,32 +1910,4 @@ void main(uint3 id : SV_DispatchThreadID) {
         pc.outputs[mode]=float4(value.y,0,0,0);
         return;
     }
-    GpuMaterial mat={};
-    mat.baseColorWeight=float4(1,1,1,1);
-    mat.specularColorWeight=float4(1,1,1,1);
-    mat.specularRoughAnisoIor=float4(mode==1u || mode==3u || mode==8u || mode==11u ? .2 : 0,0,1.5,0);
-    if (mode==5u) mat.specularRoughAnisoIor.x=.05;
-    if (mode==6u) mat.specularRoughAnisoIor.x=.049;
-    if (mode==7u) mat.transmissionParams.z=1;
-    mat.transmissionColorWeight=float4(1,1,1,1);
-    mat.coatColorWeight=float4(1,1,1,mode==4u || mode==9u ? .5 : 0);
-    mat.coatRoughAnisoIorDark=float4(.3,0,1.6,0);
-    mat.opacityFlagsPad=float4(1,mode==2u ? 3 : 2,0,mode==3u || mode==8u || mode==11u ? 1 : 0);
-    if (mode==8u) {
-        mat.opacityFlagsPad.y=0;
-        mat.transmissionColorWeight.w=.4;
-        mat.subsurfaceColorWeight=float4(1,1,1,.5);
-    }
-    if (mode==2u) { mat.baseMetalnessDiffRough.x=1; mat.transmissionColorWeight.w=0; }
-    float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
-    float3 wo=mode>=10u ? float3(sqrt(.75),0,.5) : n;
-    float3 wi=mode==2u || mode==4u || mode==9u ? n : -n;
-    if (mode==10u) wi=reflect(-wo,n);
-    float3 coatN=mode==9u ? normalize(float3(0,1,1)) : n;
-    float3 coatB=mode==9u ? normalize(float3(0,1,-1)) : b;
-    float3 value=evalBSDF(mat,wo,wi,n,t,b,coatN,t,coatB,mode>=10u);
-    float pdf=pdfBSDF(mat,wo,wi,n,t,b,coatN,t,coatB,mode>=10u);
-    RngState rng=makeRngState(123u,0u);
-    BSDFSample sampled=sampleBSDF(mat,wo,n,t,b,coatN,t,coatB,mode>=10u,rng);
-    pc.outputs[mode]=float4(value.y,pdf,sampled.isDelta ? 1 : 0,sampled.pdf);
 }

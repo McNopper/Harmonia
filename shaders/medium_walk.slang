@@ -71,6 +71,18 @@ bool mediumIsPureAbsorber(float3 mediumAlbedo)
     return maxComp(mediumAlbedo) == 0.0;
 }
 
+/// True when a walk ray that reached its medium's boundary is at the object's EXTERIOR: the RAW
+/// outward-winding geometric normal points along the ray. A normal AGAINST the ray is an interior
+/// cavity wall of the same object (the walk in a shell reaching its inner shell): beyond it lies a
+/// cavity, which the dielectric sidedness contract cannot describe as "outside the medium" (a back
+/// face means "inside a solid"), so the walk reflects there instead of exiting. Energy stays
+/// conserved for hollow objects; only objects with interior cavities differ from the reference
+/// renderer, which exits into the cavity and re-enters through its wall.
+bool mediumAtExterior(float3 rayDir, float3 rawOutwardNormal)
+{
+    return dot(normalize(rayDir), rawOutwardNormal) >= 0.0;
+}
+
 /// Resolve a texture-mapped material's bulk medium for the runtime source-containment probe.
 /// This is not a nested-transport license: the caller rejects more than one active source medium.
 bool mediumParametersForMaterial(GpuMaterial mat, out bool hasMedium, out bool supported,

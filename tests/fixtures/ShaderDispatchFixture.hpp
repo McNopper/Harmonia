@@ -8,10 +8,13 @@
 
 #include <volk/volk.h>
 
+#include <array>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <gtest/gtest.h>
 #include <slang-math/slang-math.hpp>
+#include <span>
 #include <vector>
 
 #include "fixtures/VulkanTestFixture.hpp"
@@ -106,6 +109,32 @@ class ShaderDispatchFixture : public VulkanFixture {
         EXPECT_EQ(vmaInvalidateAllocation(ctx.allocator, output.allocation, 0, VK_WHOLE_SIZE), VK_SUCCESS);
         const auto* values = static_cast<const sm::float4*>(output.mapped);
         return {values, values + outputCount};
+    }
+
+    /// One dispatch of EVERY shader in @p shaderNames under the contract of runShader, merged into
+    /// one output row per mode. A test shader may spread its modes over several entry points, each
+    /// compiled into its own module (`file.slang:entry`, see bsdf_measure_test.slang); every module
+    /// then gets the same dispatch and writes only the modes it owns. The merged row of a mode is
+    /// the one module that wrote it; where none did it stays the 0xCD pattern of the buffer fill.
+    [[nodiscard]] std::vector<sm::float4> runShaderParts(std::span<const char* const> shaderNames,
+                                                         std::size_t outputCount) {
+        constexpr std::array<std::uint32_t, 4> kUnwrittenBits{0xCDCDCDCDU, 0xCDCDCDCDU, 0xCDCDCDCDU, 0xCDCDCDCDU};
+        static_assert(sizeof(sm::float4) == sizeof(kUnwrittenBits));
+        sm::float4 unwritten{};
+        std::memcpy(&unwritten, kUnwrittenBits.data(), sizeof(unwritten));
+        std::vector<sm::float4> merged(outputCount, unwritten);
+        for (const char* shaderName : shaderNames) {
+            const auto part = runShader(shaderName, outputCount);
+            if (part.size() != outputCount) {
+                return {};
+            }
+            for (std::size_t i = 0U; i < outputCount; ++i) {
+                if (std::memcmp(&part[i], &unwritten, sizeof(sm::float4)) != 0) {
+                    merged[i] = part[i];
+                }
+            }
+        }
+        return merged;
     }
 };
 

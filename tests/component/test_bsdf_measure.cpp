@@ -10,8 +10,22 @@
 
 #include "fixtures/ShaderDispatchFixture.hpp"
 
+/// `tests/shaders/bsdf_measure_test.slang` spreads its measurement modes over several entry
+/// points, one compiled module per entry point (mode table in the shader). Every test dispatches
+/// all of them and reads the rows of its modes.
+constexpr const char* kBsdfMeasureParts[] = {"bsdf_measure_test.main.spv",
+                                             "bsdf_measure_test.part02.spv",
+                                             "bsdf_measure_test.part03.spv",
+                                             "bsdf_measure_test.part04.spv",
+                                             "bsdf_measure_test.part05.spv",
+                                             "bsdf_measure_test.part06.spv",
+                                             "bsdf_measure_test.part07.spv",
+                                             "bsdf_measure_test.part08.spv",
+                                             "bsdf_measure_test.part09.spv",
+                                             "bsdf_measure_test.part10.spv"};
+
 TEST_F(ShaderDispatchFixture, BsdfMeasure_DiscreteEventsHaveNoContinuousDensity) {
-    const auto values = runShader("bsdf_measure_test.spv", 12U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 12U);
     ASSERT_EQ(values.size(), 12U);
     for (auto i : {0U, 2U, 6U, 10U}) {
         SCOPED_TRACE(i);
@@ -28,7 +42,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_DiscreteEventsHaveNoContinuousDensity)
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_PartialTransmissionMatchesOpenPbrSubstrateMixture) {
-    const auto values = runShader("bsdf_measure_test.spv", 30U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 30U);
     ASSERT_EQ(values.size(), 30U);
     // Independent scalar evaluation of OpenPBR 1.1.2:
     // D = 1-metalness, O = D * (1-transmission),
@@ -57,7 +71,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_PartialTransmissionMatchesOpenPbrSubst
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_BaseWeightDoesNotLeakIntoFractionalDielectricReflection) {
-    const auto values = runShader("bsdf_measure_test.spv", 30U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 30U);
     ASSERT_EQ(values.size(), 30U);
     ASSERT_GT(values[26].y, 1.0e-8F);
     // Mode 25: metalness=.5, base_weight=0. Mode 26: pure dielectric reference.
@@ -68,7 +82,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_BaseWeightDoesNotLeakIntoFractionalDie
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalDeltaTransmissionCarriesValueOverSelectionPmf) {
-    const auto values = runShader("bsdf_measure_test.spv", 30U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 30U);
     ASSERT_EQ(values.size(), 30U);
     // Conditional value of actual delta transmission samples. Fractional smooth (27) and
     // thin-walled (28) materials have specular=1, transmission=.5, total=1.5. At normal
@@ -90,7 +104,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalDeltaTransmissionCarriesValu
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTransport) {
-    const auto values = runShader("bsdf_measure_test.spv", 74U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 74U);
     ASSERT_EQ(values.size(), 74U);
 
     // Smooth fractional thin wall, eta=1.5 and transmission=.5: total=1.5 and
@@ -167,7 +181,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_SmoothAbsorbingThinWallMatchesExactFresnelLadder) {
-    const auto values = runShader("bsdf_measure_test.spv", 140U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 140U);
     ASSERT_EQ(values.size(), 140U);
     // OpenPBR 1.1.2 line 1270: the smooth absorbing sheet includes absorption
     // inside the inter-reflection series. With single-pass absorption c,
@@ -191,7 +205,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_SmoothAbsorbingThinWallMatchesExactFre
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesEffectiveRoughnessForDeltaClassification) {
-    const auto values = runShader("bsdf_measure_test.spv", 147U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 147U);
     ASSERT_EQ(values.size(), 147U);
     // OpenPBR 1.1.2 coat roughening feeds the dielectric transmission lobe.
     // Raw base roughness zero plus coat .1 at weight one is NOT smooth:
@@ -225,7 +239,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesEffectiveRoughne
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_DispersiveTransmissionMatchesContinuousEvalPdfSampling) {
-    const auto values = runShader("bsdf_measure_test.spv", 161U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 161U);
     ASSERT_EQ(values.size(), 161U);
     // OpenPBR permits stochastic wavelength selection. The complete estimator
     // must nevertheless expose the same continuous per-channel BTDF and average
@@ -303,7 +317,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_DispersiveTransmissionMatchesContinuou
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_GlossyDiffuseBaseSatisfiesAlbedoConstraint) {
-    const auto values = runShader("bsdf_measure_test.spv", 167U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 167U);
     ASSERT_EQ(values.size(), 167U);
     // OpenPBR 1.1.2 glossy-diffuse albedo constraint:
     // E=E_spec+(1-E_spec)*C. A white dielectric base with an active specular
@@ -346,7 +360,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_GlossyDiffuseBaseSatisfiesAlbedoConstr
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalBulkSubsurfaceEntryPreservesMixtureWeight) {
-    const auto values = runShader("bsdf_measure_test.spv", 157U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 157U);
     ASSERT_EQ(values.size(), 157U);
     // OpenPBR 1.1.2 "Reduction to a mixture of lobes" assigns (1-T)S to f_SSS.
     // Here S=1, specular=1 and total=2. At normal incidence F=.04, eta=1.5,
@@ -368,7 +382,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalBulkSubsurfaceEntryPreserves
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_BulkSubsurfaceEntryDoesNotDuplicateDielectricReflection) {
-    const auto values = runShader("bsdf_measure_test.spv", 49U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 49U);
     ASSERT_EQ(values.size(), 49U);
     ASSERT_GT(values[48].y, 0.0F) << "bulk-SSS entry was not exercised";
     // specular=1 and SSS=1 give total=2. At normal incidence F=.04 and eta=1.5,
@@ -382,7 +396,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_BulkSubsurfaceEntryDoesNotDuplicateDie
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_BulkSubsurfaceColorMapsToSingleScatterAlbedo) {
-    const auto values = runShader("bsdf_measure_test.spv", 48U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 48U);
     ASSERT_EQ(values.size(), 48U);
     ASSERT_GT(values[47].w, 0.0F) << "bulk-SSS medium entry was not exercised";
     // Cycles f93 van de Hulst albedo inversion (the designated raw-parity target),
@@ -393,7 +407,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_BulkSubsurfaceColorMapsToSingleScatter
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalSmoothTirRejectsTransmissionBranch) {
-    const auto values = runShader("bsdf_measure_test.spv", 109U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 109U);
     ASSERT_EQ(values.size(), 109U);
     ASSERT_GT(values[102].z, 0.0F) << "the fractional exiting sampler was not exercised";
     EXPECT_EQ(values[102].w, 0.0F) << "fractional TIR produced non-finite output";
@@ -430,7 +444,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalSmoothTirRejectsTransmission
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_RoughTransmissionTirIsNotADeltaEvent) {
-    const auto values = runShader("bsdf_measure_test.spv", 43U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 43U);
     ASSERT_EQ(values.size(), 43U);
     EXPECT_GT(values[42].y, 0.0F) << "rough exiting sampler was not exercised";
     EXPECT_EQ(values[42].z, 0.0F) << "rough TIR sampler produced a non-finite result";
@@ -439,7 +453,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_RoughTransmissionTirIsNotADeltaEvent) 
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_MediumExitInvertsEntryRadianceTransportOnlyOnExit) {
-    const auto values = runShader("bsdf_measure_test.spv", 42U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 42U);
     ASSERT_EQ(values.size(), 42U);
     ASSERT_GT(values[40].y, 0.0F) << "normal-incidence exit branch was not exercised";
     EXPECT_NEAR(values[40].x, 2.25F, 1.0e-6F) << "air<-glass exit applies eta^2";
@@ -479,7 +493,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_NestedMediumStackRestoresOuterAndUsesR
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_ContinuationOriginScalesWithFloatErrorWithoutMillimetreSkips) {
-    const auto values = runShader("bsdf_measure_test.spv", 54U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 54U);
     ASSERT_EQ(values.size(), 54U);
     // One 10um near-origin offset serves ordinary and medium continuations; the coordinate-aware
     // term keeps the same guard effective when an absolute 10um offset would round away.
@@ -491,7 +505,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ContinuationOriginScalesWithFloatError
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutralTransmission) {
-    const auto values = runShader("bsdf_measure_test.spv", 56U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 56U);
     ASSERT_EQ(values.size(), 56U);
     // OpenPBR 1.1.2 coat darkening: E_b is the normal-incidence albedo of the entire base,
     // blended from its component slabs. A fully transmitting dielectric must not have its
@@ -514,7 +528,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutral
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesOpaqueGlossyEnergy) {
-    const auto values = runShader("bsdf_measure_test.spv", 113U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 113U);
     ASSERT_EQ(values.size(), 113U);
     // OpenPBR 1.1.2 lines 658-671 and 1011: the opaque glossy-diffuse normal albedo is
     // E_glossy+(1-E_glossy)*base_color, before the subsurface/transmission/metal mixtures.
@@ -547,7 +561,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesOpaqueG
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuatesBaseByDirectionalAlbedo) {
-    const auto values = runShader("bsdf_measure_test.spv", 75U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 75U);
     ASSERT_EQ(values.size(), 75U);
     ASSERT_GT(values[74].w, 0.0F);
     // The original no-attenuation result was .80101495. With specular_weight=0 the spec
@@ -558,7 +572,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuatesBaseByDirectionalAlbedo)
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDirectionalTransmittanceMatchesAnalyticCompensatedAlbedo) {
-    const auto values = runShader("bsdf_measure_test.spv", 101U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 101U);
     ASSERT_EQ(values.size(), 101U);
     // OpenPBR 1.1.2 spec lines 187-194 define (1-Ecoat). Independently evaluate MaterialX's
     // analytic F0*A+F90*B fit with F90=1, then multiply by the same Turquin compensation used
@@ -587,7 +601,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDirectionalTransmittanceMatchesAna
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningMatchesSpecRecommendedModel) {
-    const auto values = runShader("bsdf_measure_test.spv", 89U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 89U);
     ASSERT_EQ(values.size(), 89U);
     // Official OpenPBR 1.1.2 spec lines 975-1009 and 1681-1689. These expectations are
     // independently computed from the printed equations, not from Adobe's darkening details.
@@ -615,7 +629,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningMatchesSpecRecommendedMod
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAbsorptionUsesSpecTwoPassTransport) {
-    const auto values = runShader("bsdf_measure_test.spv", 96U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 96U);
     ASSERT_EQ(values.size(), 96U);
     // OpenPBR 1.1.2 spec lines 1014-1024: coat_color=.25 means Tcoat=.5.
     // At eta=1.5 and equal 45-degree directions, mu_t=.881917103688 and
@@ -643,7 +657,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAbsorptionUsesSpecTwoPassTransport
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_SolidInteriorCoatOwnsOnlyTransmission) {
-    const auto values = runShader("bsdf_measure_test.spv", 102U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 102U);
     ASSERT_EQ(values.size(), 102U);
     // OpenPBR 1.1.2 lines 1421-1433: on a solid exit, base reflection uses internal Fresnel
     // but no exterior-coat/fuzz attenuation; only transmission is dimmed/roughened. The fuzz
@@ -674,7 +688,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_SolidInteriorCoatOwnsOnlyTransmission)
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatThinFilmDoesNotModifySeparateCoat) {
-    const auto values = runShader("bsdf_measure_test.spv", 101U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 101U);
     ASSERT_EQ(values.size(), 101U);
     // OpenPBR 1.1.2's reference graph places thin film on the base microfacet interface,
     // not coat_bsdf. The coat-only control contains no base closures and is bit-identical
@@ -684,7 +698,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatThinFilmDoesNotModifySeparateCoat)
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_WhiteLambertianHasUnitDirectionalAlbedo) {
-    const auto values = runShader("bsdf_measure_test.spv", 95U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 95U);
     ASSERT_EQ(values.size(), 95U);
     // At roughness zero Fujii single scattering is Lambertian and the
     // multi-scatter complement is exactly zero. A numerator epsilon must not
@@ -694,7 +708,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_WhiteLambertianHasUnitDirectionalAlbed
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayeringWhiteFurnaceUsesActualCompensatedLobe) {
-    const auto values = runShader("bsdf_measure_test.spv", 95U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 95U);
     ASSERT_EQ(values.size(), 95U);
     // OpenPBR 1.1.2 spec lines 187-196: with Esub=1, Elayer=Ecoat+(1-Ecoat)=1.
     // Ebase=1 also makes spec darkening exactly one. Cosine-weighted integration therefore
@@ -715,7 +729,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayeringWhiteFurnaceUsesActualComp
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedRoughThinWallDirectionalEnergyStaysConserving) {
-    const auto values = runShader("bsdf_measure_test.spv", 137U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 137U);
     ASSERT_EQ(values.size(), 137U);
     // OpenPBR 1.1.2 lines 187-196: directional albedo of a conserving coated
     // substrate is bounded by one. Average the actual sampler's f*|cos|/pdf
@@ -792,7 +806,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedRoughThinWallDirectionalEnergySt
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationUsesCoatFrameAndConsistentAnisotropicAlpha) {
-    const auto values = runShader("bsdf_measure_test.spv", 84U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 84U);
     ASSERT_EQ(values.size(), 84U);
     // Darkening is disabled so the transport ratio isolates 1-Ecoat. The isotropic and
     // anisotropic expectations independently include Harmonia's actual compensation and
@@ -809,7 +823,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationUsesCoatFrameAndConsist
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationSamplingMatchesSidednessAndCoatFrame) {
-    const auto values = runShader("bsdf_measure_test.spv", 84U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 84U);
     ASSERT_EQ(values.size(), 84U);
     ASSERT_GT(values[81].y, 0.0F);
     ASSERT_GT(values[81].z, 0.0F);
@@ -835,7 +849,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationSamplingMatchesSidednes
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayerAssemblyMatchesOwnedFactors) {
-    const auto values = runShader("bsdf_measure_test.spv", 78U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 78U);
     ASSERT_EQ(values.size(), 78U);
     for (uint32_t channel = 0; channel < 3U; ++channel) {
         const auto& v = values[75U + channel];
@@ -848,7 +862,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatLayerAssemblyMatchesOwnedFactors) 
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_PhotonFreeFlightWeightSeparatesScatteringAlbedo) {
-    const auto values = runShader("bsdf_measure_test.spv", 62U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 62U);
     ASSERT_EQ(values.size(), 62U);
     const sm::float3 sigmaT{2.0F, 3.0F, 4.0F};
     const sm::float3 albedo{0.25F, 0.5F, 0.75F};
@@ -864,7 +878,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_PhotonFreeFlightWeightSeparatesScatter
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_ImportanceTransportUsesAdjointDielectricBtdf) {
-    const auto values = runShader("bsdf_measure_test.spv", 61U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 61U);
     ASSERT_EQ(values.size(), 61U);
     ASSERT_GT(values[57].y, 0.0F);
     ASSERT_GT(values[58].y, 0.0F);
@@ -877,7 +891,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ImportanceTransportUsesAdjointDielectr
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_HenyeyGreensteinEvaluationMatchesNormalizedPhaseFunction) {
-    const auto values = runShader("bsdf_measure_test.spv", 61U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 61U);
     ASSERT_EQ(values.size(), 61U);
     EXPECT_NEAR(values[60].x, 1.0F / (4.0F * sm::pi<float>()), 1.0e-6F);
     EXPECT_NEAR(values[60].y, 1.5F / sm::pi<float>(), 1.0e-6F);
@@ -885,7 +899,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_HenyeyGreensteinEvaluationMatchesNorma
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_TransmittedVolumeEntryAndExitFollowRawSidedness) {
-    const auto values = runShader("bsdf_measure_test.spv", 63U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 63U);
     ASSERT_EQ(values.size(), 63U);
     EXPECT_EQ(values[62].x, 0.0F) << "smooth/rough transmission and bulk SSS exits must clear the medium";
     EXPECT_GT(values[62].y, 0.0F);
@@ -894,7 +908,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_TransmittedVolumeEntryAndExitFollowRaw
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_ShadowOriginFollowsReflectionOrTransmissionSide) {
-    const auto values = runShader("bsdf_measure_test.spv", 64U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 64U);
     ASSERT_EQ(values.size(), 64U);
     EXPECT_NEAR(values[63].x, 1.0e-3F, 1.0e-8F);
     EXPECT_NEAR(values[63].y, -1.0e-3F, 1.0e-8F);
@@ -903,7 +917,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ShadowOriginFollowsReflectionOrTransmi
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesAbsoluteInteriorIorForRefraction) {
-    const auto values = runShader("bsdf_measure_test.spv", 53U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 53U);
     ASSERT_EQ(values.size(), 53U);
     ASSERT_GT(values[52].z, 0.0F) << "coated transmission samples were not exercised";
     // Adobe Eclair openpbr_bsdf.h: weighted absolute interior IOR is 1.122112414 for
@@ -914,7 +928,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesAbsoluteInterior
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_TapeMatchesAdobeWithinTransportAndLayerApproximations) {
-    const auto values = runShader("bsdf_measure_test.spv", 52U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 52U);
     ASSERT_EQ(values.size(), 52U);
     constexpr float cos45 = 0.70710678F;
     constexpr float cosRefracted = 0.88168347F;
@@ -929,7 +943,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_TapeMatchesAdobeWithinTransportAndLaye
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_AdobeEclairDifferentialProbe) {
-    const auto values = runShader("bsdf_measure_test.spv", 52U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 52U);
     ASSERT_EQ(values.size(), 52U);
     // Adobe openpbr-bsdf c91aad1d1ce1693e803f039d7c92c2965c4eb013, OpenPBR 1.1.1.
     // Full-material values include Adobe's production multiple-scattering lobes and are a
@@ -1000,7 +1014,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_AdobeEclairDifferentialProbe) {
 /// (16, 17) the same two world directions swap roles, so the stretch follows the frame, not
 /// the world.
 TEST_F(ShaderDispatchFixture, BsdfMeasure_AnisotropyStretchesTheHighlightAlongTheTangent) {
-    const auto values = runShader("bsdf_measure_test.spv", 18U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 18U);
     ASSERT_EQ(values.size(), 18U);
     const auto specular = [&values](std::size_t mode) { return values[mode].x; };
     ASSERT_GT(specular(12), 0.0F);
@@ -1018,7 +1032,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_AovConservationAndRouting) {
     // The light-path AOV is a pure parallel decomposition: sum of all buckets equals the
     // tagged contributions (conservation) and each contribution lands in exactly one bucket.
     // See Harmonia/LIGHT_PATH_AOV_DESIGN.md.
-    const auto values = runShader("bsdf_measure_test.spv", 168U);
+    const auto values = runShaderParts(kBsdfMeasureParts, 168U);
     const auto& v = values[167];
     EXPECT_FLOAT_EQ(v.x, 0.0F) << "AOV buckets must sum to the tagged contributions (conservation)";
     EXPECT_FLOAT_EQ(v.y, 0.0F) << "each contribution must land in exactly one bucket (routing)";

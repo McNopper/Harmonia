@@ -194,9 +194,10 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
             // BRDF value here and contributes nothing to eval/NEE (evaluating the old
             // tinted-diffuse term for it would double-count and bias direct lighting against
             // the sampled walk). Cycles parity (kernel/integrator/subsurface.h
-            // subsurface_shader_data_setup): DIRECT light for bulk SSS is collected at the
-            // walk's EXIT point as a white-diffuse vertex (see shadeMediumBoundary /
-            // evalAnalyticLightNEE whiteDiffuseOverride), never at the entry vertex.
+            // subsurface_shader_data_setup): ALL light for bulk SSS is collected at the walk's
+            // EXIT point, a white-diffuse vertex that both renderers shade through
+            // integrateSurface with whiteDiffuseExitMaterial (Hyperion shadeBulkSssExit, Theia
+            // runMediumWalk), never at the entry vertex.
             result += reflectionLayerScale * diffuseUnderSpec * subsurfaceWeight * evalDiffuse(subsurfaceColor, diffuseRough, woL, wiL);
         }
         // MaterialX mixes the dielectric and conductor CLOSURES. Evaluate them separately:
@@ -500,6 +501,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     sample.mediumAlbedo = 0.0.xxx;
     sample.mediumG = 0.0;
     sample.mediumEta = 1.0;
+    sample.mediumBulkSss = false;
 
     if (abs(woL.z) <= kBsdfGrazingCosine) {
         return sample;
@@ -683,6 +685,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             sample.mediumAlbedo = sssSingleScatterAlbedo(mat.subsurfaceColorWeight.xyz, gss);
             sample.mediumG = gss;
             sample.mediumEta = transmissionEtaS; // walk boundary handler expects the medium's IOR (>1)
+            sample.mediumBulkSss = true;          // the exit of THIS walk is the white-diffuse vertex
             return sample;
         }
     } else if (lobe == 6u) {

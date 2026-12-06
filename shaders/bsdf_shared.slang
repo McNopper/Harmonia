@@ -26,6 +26,14 @@ struct BSDFSample {
     float3 mediumAlbedo; ///< per-channel single-scatter albedo (≈ subsurface_color / scatter)
     float  mediumG;      ///< Henyey-Greenstein anisotropy (subsurface_scatter_anisotropy)
     float  mediumEta;    ///< relative IOR of the medium's dielectric boundary (specular_ior)
+    /// True when `entersMedium` is a BULK SUBSURFACE walk (the lobe-1 substrate entry); false
+    /// for a transmission-scatter volume. Only the bulk walk's exit point is Cycles'
+    /// white-diffuse vertex (subsurface_shader_data_setup), so the classification must travel
+    /// WITH the walk. Re-deriving it at the exit from the untextured material loses every
+    /// material whose subsurface_weight exists only as a texture (host scalar 0): measured on
+    /// the crumpledPaper probe, the exit vertex then never collected the analytic light
+    /// (median 0.44x of the scalar-weight control).
+    bool   mediumBulkSss;
 };
 
 static const float kSmoothDielectricRoughness = 0.05;

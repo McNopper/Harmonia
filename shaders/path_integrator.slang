@@ -72,6 +72,36 @@ struct SurfaceHit {
     bool     matte;     ///< per-instance opaque primary-ray black holdout
 };
 
+/// The bulk-subsurface exit vertex's material: a pure Lambertian of unit albedo and full
+/// opacity with no dielectric interface (Cycles' `subsurface_shader_data_setup` replaces the
+/// shader at the walk's exit with `bsdf_diffuse_setup(sd, N, one_spectrum())`). The medium's
+/// color is NOT here - it rides the walk's throughput.
+GpuMaterial whiteDiffuseExitMaterial()
+{
+    GpuMaterial m;
+    m.baseColorWeight = float4(1.0, 1.0, 1.0, 1.0);
+    m.baseMetalnessDiffRough = float4(0.0, 0.0, 0.0, 0.0);
+    m.specularColorWeight = float4(1.0, 1.0, 1.0, 0.0); // specular_weight 0: zero Fresnel at every angle
+    m.specularRoughAnisoIor = float4(0.0, 0.0, 1.0, 0.0);
+    m.transmissionColorWeight = float4(1.0, 1.0, 1.0, 0.0);
+    m.transmissionParams = float4(0.0, 0.0, 0.0, 1.0);
+    m.transmissionScatter = float4(0.0, 0.0, 0.0, 0.0);
+    m.subsurfaceColorWeight = float4(1.0, 1.0, 1.0, 0.0);
+    m.subsurfaceRadiusScale = float4(1.0, 1.0, 1.0, 1.0);
+    m.textureIndices = uint4(kNoTexture, kNoTexture, kNoTexture, kNoTexture);
+    m.thinFilmParams = float4(0.0, 1.0, 0.0, 0.0);
+    m.coatColorWeight = float4(1.0, 1.0, 1.0, 0.0);
+    m.coatRoughAnisoIorDark = float4(0.0, 0.0, 1.6, 0.0);
+    m.fuzzColorWeight = float4(1.0, 1.0, 1.0, 0.0);
+    m.fuzzRoughPad = float4(0.5, 0.0, 0.0, 0.0);
+    m.emissionColorLum = float4(0.0, 0.0, 0.0, 0.0);
+    m.opacityFlagsPad = float4(1.0, 0.0, 0.0, 0.0); // geometry_opacity 1, flags 0, anisotropy 0, not thin-walled
+    m.textureIndices2 = uint4(kNoTexture, kNoTexture, kNoTexture, kNoTexture);
+    m.textureIndices3 = uint4(kNoTexture, kNoTexture, kNoTexture, kNoTexture);
+    m.textureIndices4 = uint4(kNoTexture, kNoTexture, kNoTexture, kNoTexture);
+    return m;
+}
+
 /// Mutable path-walk state. `nextOrigin`/`nextDirection` are written by
 /// integrateSurface and read back by the caller to spawn the continuation ray.
 /// Gap B: "no qualifying pair yet" sentinel for PathState.captureTarget (shared by
@@ -124,6 +154,10 @@ struct PathState {
     float3  mediumAlbedo;
     float   mediumG;
     float   mediumEta;
+    /// The walk entered through the bulk-subsurface substrate (BSDFSample.mediumBulkSss), not a
+    /// transmission volume. The walk driver's exit gate reads THIS - never the untextured
+    /// material at the exit, whose subsurface_weight is 0 whenever it is texture-mapped.
+    bool    mediumBulkSss;
     // GI-ENH (a): reconnection capture (Theia's path reservoir only — captureRe = 1 asks
     // integrateSurface to record its FIRST full surface vertex). Pure observability: no
     // RNG draw is added, removed or reordered, so deterministic replay is unaffected and
@@ -534,20 +568,7 @@ float3 evalEmissiveTriangleNEE<T : ITracer>(
 /// combined with the BSDF sampling strategy through the MIS balance heuristic.
 /// Returns the (throughput-free) radiance contribution; the caller scales by throughput.
 /// Ref: PBR Book 4e §13.4.3; Veach §9.2.
-/// True when the material's bulk (non-thin-walled) subsurface substrate is active - the
-/// walk whose exit point is Cycles' white-diffuse vertex (subsurface_shader_data_setup).
-/// Transmission volumes (transmission_scatter) exit as plain refractions and must NOT
-/// collect a diffuse exit vertex. bulk-SSS and a transmission volume never coexist
-/// (mediumParametersForMaterial rejects the combination).
-bool isOpenPbrBulkSss(GpuMaterial mat)
-{
-    float dW, ssW, spW, mW, tW, cW, fzW, dtW;
-    bool mirrorMode, glassMode;
-    computeLobeWeights(mat, dW, ssW, spW, mW, tW, cW, fzW, dtW, mirrorMode, glassMode);
-    return ssW > 0.0 && mat.opacityFlagsPad.w <= 0.5;
-}
-
-/// Rect-light quad frame shared by NEE and the BSDF-side light hit (MIS pairing).
+/// Rect-light quad frame shared for NEE and the BSDF-side light hit (MIS pairing).
 void rectLightFrame(GpuLight light, out float3 Ln, out float3 Lt, out float3 Lb)
 {
     Ln = normalize(light.direction);
@@ -609,15 +630,12 @@ float3 evalAnalyticRectLightHits(float3 rayOrigin, float3 rayDir, float bsdfPdf,
 }
 
 /// Direct illumination from the scene's analytic lights. Point, spot and directional lights
-/// are evaluated once; a rectangular light is sampled uniformly over its area. These lights
-/// have no geometry for BSDF rays to hit, so no MIS term is needed.
-/// whiteDiffuseOverride: evaluate a plain white Lambert response (weight 1) instead of the
-/// surface's BSDF - used at a bulk-SSS walk's exit point, where Cycles
-/// (kernel/integrator/subsurface.h subsurface_shader_data_setup) replaces the shader with a
-/// white diffuse BSDF so the medium's color rides the walk throughput alone.
+/// are evaluated once and are NEE-only (no ray can hit them). A rectangular light is sampled
+/// uniformly over its area. The response is always the BSDF of `surf`; a bulk-subsurface walk
+/// reaches these lights through its white-diffuse exit vertex, whose material is a unit
+/// Lambertian (whiteDiffuseExitMaterial) - there is no local subsurface term at the entry.
 float3 evalAnalyticLightNEE<T : ITracer>(
-    T tracer, SurfaceHit surf, StructuredBuffer<GpuLight> lights, uint lightCount, inout RngState seed,
-    bool whiteDiffuseOverride = false)
+    T tracer, SurfaceHit surf, StructuredBuffer<GpuLight> lights, uint lightCount, inout RngState seed)
 {
     float3 result = 0.0.xxx;
     for (uint i = 0u; i < lightCount; ++i) {
@@ -656,13 +674,9 @@ float3 evalAnalyticLightNEE<T : ITracer>(
             // balance heuristic with the area-sample solid-angle pdf vs this vertex's BSDF pdf.
             // Sharp lobes thus cede the highlight to the BSDF side instead of spiking per NEE
             // sample. Delta-surface pdfs are 0 -> NEE keeps full weight (no BSDF-side pairing).
-            // White-diffuse walk-exit vertices keep full weight too: their continuation is the
-            // unpaired refraction tail (walkExitTail suppresses the BSDF-side hit entirely).
             const float lightPdf = distSq / max(cosL * (4.0 * light.halfWidth * light.halfHeight), 1.0e-9);
-            const float bsdfPdf = whiteDiffuseOverride
-                ? 0.0
-                : pdfBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
-                          surf.coatN, surf.coatT, surf.coatB, surf.backface);
+            const float bsdfPdf = pdfBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
+                                          surf.coatN, surf.coatT, surf.coatB, surf.backface);
             if (bsdfPdf > 0.0) {
                 misWeight = lightPdf / (lightPdf + bsdfPdf);
             }
@@ -710,14 +724,11 @@ float3 evalAnalyticLightNEE<T : ITracer>(
         if (visibility <= 0.0) {
             continue;
         }
-        // Analytic lights are NEE-only and the medium walk never samples them; bulk-SSS
-        // direct light is collected at the walk's exit point instead (whiteDiffuseOverride),
-        // matching Cycles' subsurface_shader_data_setup. No local SSS term here.
-        // White-diffuse exit-vertex mode: f = 1/pi (the loop's abs(NdotL) supplies the cosine).
-        const float3 bsdfValue = whiteDiffuseOverride
-            ? kInvPi.xxx
-            : evalBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
-                       surf.coatN, surf.coatT, surf.coatB, surf.backface);
+        // The medium walk never samples analytic lights: a bulk-subsurface medium collects
+        // them at its white-diffuse exit vertex, whose unit Lambertian is evaluated here like
+        // any other surface (Cycles' subsurface_shader_data_setup), never at the entry vertex.
+        const float3 bsdfValue = evalBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
+                                          surf.coatN, surf.coatT, surf.coatB, surf.backface);
         result += bsdfValue * Li * abs(NdotL) * cosL * areaWeight * misWeight * visibility * fTerm;
     }
     return result;
@@ -1012,6 +1023,7 @@ void integrateSurface<T : ITracer>(
     state.mediumAlbedo   = bsdfSample.mediumAlbedo;
     state.mediumG        = bsdfSample.mediumG;
     state.mediumEta      = bsdfSample.mediumEta;
+    state.mediumBulkSss  = bsdfSample.mediumBulkSss;
     state.nextOrigin     = surfaceContinuationOrigin(surf.position, surf.geoNormal,
         bsdfSample.direction, bsdfSample.entersMedium);
     state.nextDirection  = normalize(bsdfSample.direction);

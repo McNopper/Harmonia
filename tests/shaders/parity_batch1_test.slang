@@ -8,13 +8,14 @@ struct MeasurePush { float4* outputs; };
 [[vk::push_constant]] MeasurePush pc;
 
 // These resources are never accessed: all corresponding counts/features are literal zero/false.
-StructuredBuffer<GpuEmissiveTriangle> dummyEmissive : register(t0);
-StructuredBuffer<float> dummyEmissiveCdf : register(t1);
-StructuredBuffer<float> dummyMarginalCdf : register(t2);
-StructuredBuffer<float> dummyConditionalCdf : register(t3);
-Texture2D<float4> dummyEnv : register(t4);
-SamplerState dummySampler : register(s0);
-StructuredBuffer<GpuLight> dummyLights : register(t5);
+// Explicit Vulkan bindings keep the compile warning-free (a D3D `register` alone has none).
+[[vk::binding(0, 0)]] StructuredBuffer<GpuEmissiveTriangle> dummyEmissive;
+[[vk::binding(1, 0)]] StructuredBuffer<float> dummyEmissiveCdf;
+[[vk::binding(2, 0)]] StructuredBuffer<float> dummyMarginalCdf;
+[[vk::binding(3, 0)]] StructuredBuffer<float> dummyConditionalCdf;
+[[vk::binding(4, 0)]] Texture2D<float4> dummyEnv;
+[[vk::binding(0, 0)]] SamplerState dummySampler;
+[[vk::binding(5, 0)]] StructuredBuffer<GpuLight> dummyLights;
 
 struct NoShadowTracer : ITracer {
     float traceTransmittance(float3 origin, float3 direction, float tMax) { return 1.0; }
@@ -175,6 +176,17 @@ GpuMaterial authoredSmoothProbe(bool rough) {
     return mat;
 }
 
+GpuMaterial transmissionVolumeProbe() {
+    GpuMaterial mat = diffuseProbe();
+    mat.baseColorWeight = float4(0.8, 0.8, 0.8, 1);
+    mat.specularColorWeight = float4(1, 1, 1, 1);
+    mat.specularRoughAnisoIor = float4(0, 0, 1.52, 0);
+    mat.transmissionColorWeight = float4(1, 1, 1, 1);
+    mat.transmissionParams = float4(0.01, 0, 0, 20); // transmission_depth > 0: a dielectric_volume interior
+    mat.transmissionScatter = float4(0.5, 0.5, 0.5, 0);
+    return mat;
+}
+
 float4 pointEvalPdf(GpuMaterial mat, float3 wo, float3 wi) {
     return float4(evalBSDF(mat, wo, wi, PN, PT, PB, PN, PT, PB, false),
                   pdfBSDF(mat, wo, wi, PN, PT, PB, PN, PT, PB, false));
@@ -223,12 +235,74 @@ float4 zeroRadiusDiffuseFingerprint() {
     return float4(maxEval, maxPdf, maxWeight, maxDirection);
 }
 
+/// White-furnace walk in an analytic ball: a non-absorbing medium (single-scatter albedo 1) of
+/// extinction `sigmaT` inside a SOLID sphere of radius 1.5 m, driven ONLY by the shared walk
+/// functions exactly as the renderers call them (free-flight sample, scatter event, boundary
+/// transmittance) and ended at the first boundary contact. Energy conservation requires the
+/// per-channel mean throughput at the end to equal the entry throughput (1), however unequal the
+/// per-channel extinction: each event weight is a one-sample MIS estimator whose mean is exactly
+/// the channel's own collision density or survival probability. A solid sphere matters: the
+/// recorded furnace rigs use the hollow shader ball, whose inner shell the walk meets as a
+/// cavity wall. Returns the mean throughput at the walk's end (RGB) and the fraction of walks
+/// that ended at the boundary. The step budget must exceed the diffuse exit time ~(R/mfp)^2 of
+/// the densest channel with a wide margin for its tail (sigma 5 -> mfp 0.2 m -> ~60 steps on
+/// average; sigma 8 still left 3.7% of the walks unfinished after 2048 steps).
+float4 mediumWalkFurnace(float3 sigmaT) {
+    const float radius = 1.5;
+    const uint walkCount = 16384u, maxSteps = 4096u;
+    float3 sum = 0.0.xxx;
+    uint ended = 0u;
+    for (uint w = 0u; w < walkCount; ++w) {
+        float3 throughput = 1.0.xxx;
+        RngState rng = makeRngState(90210u, w);
+        float3 position = 0.0.xxx;
+        float3 direction = sampleHenyeyGreenstein(float3(0, 0, 1), 0.0, randFloat2(rng));
+        float toBoundary = radius;
+        bool terminated = false;
+        for (uint s = 0u; s < maxSteps && !terminated; ++s) {
+            float freeDist = mediumSampleFreeFlight(sigmaT, 1.0.xxx, throughput, rng);
+            if (freeDist >= toBoundary) {
+                mediumBoundaryTransmittance(throughput, sigmaT, 1.0.xxx, false, toBoundary);
+                ++ended;
+                break;
+            }
+            float3 scatterOrigin, scatterDir;
+            mediumScatterEvent(throughput, rng, terminated, sigmaT, 1.0.xxx, 0.0,
+                               position, direction, freeDist, scatterOrigin, scatterDir);
+            position = scatterOrigin;
+            direction = scatterDir;
+            const float b = dot(position, direction);
+            toBoundary = -b + sqrt(max(b * b - (dot(position, position) - radius * radius), 0.0));
+        }
+        if (!terminated) { sum += throughput; }
+    }
+    return float4(sum / float(walkCount), float(ended) / float(walkCount));
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint mode = id.x;
     if (mode >= 64u) return;
     pc.outputs[mode] = float4(0, 0, 0, 0);
+    if (mode == 45u || mode == 46u) {
+        // Medium classification carried WITH the walk (BSDFSample.mediumBulkSss). The
+        // renderers' exit gate reads it instead of re-deriving bulk SSS from the untextured
+        // material at the exit, so it must be an exact function of the lobe that entered.
+        GpuMaterial mat = mode == 45u ? fixedSssProbe() : transmissionVolumeProbe();
+        uint entries = 0u, flagged = 0u, orphan = 0u;
+        for (uint i = 0u; i < 256u; ++i) {
+            RngState rng = makeRngState(7127u, i);
+            BSDFSample sampled = sampleBSDF(mat, PN, PN, PT, PB, PN, PT, PB, false, rng);
+            if (sampled.entersMedium) ++entries;
+            if (sampled.mediumBulkSss) { ++flagged; if (!sampled.entersMedium) ++orphan; }
+        }
+        pc.outputs[mode] = float4(float(entries), float(flagged), float(orphan), 0);
+        return;
+    }
+    if (mode == 47u) { pc.outputs[mode] = mediumWalkFurnace(float3(1, 2, 4)); return; }
+    if (mode == 48u) { pc.outputs[mode] = mediumWalkFurnace(float3(4, 4, 4)); return; }
+    if (mode == 49u) { pc.outputs[mode] = mediumWalkFurnace(float3(2, 3, 5)); return; }
     if (mode == 30u) { pc.outputs[mode] = zeroMediumCase(); return; }
     if (mode == 31u) { pc.outputs[mode] = zeroSurfaceCase(); return; }
     if (mode >= 32u) {
