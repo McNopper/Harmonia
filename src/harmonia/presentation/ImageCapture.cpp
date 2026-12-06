@@ -300,14 +300,10 @@ bool saveExrAov(const DeviceContext& ctx,
 
     // Combined (beauty) + the eight Cycles-compatible passes, each RGB -> 27 interleaved channels.
     OIIO::ImageSpec spec(w, h, 27, OIIO::TypeDesc::FLOAT);
-    spec.channelnames = {"Combined.R", "Combined.G", "Combined.B",
-                         "DiffDir.R",  "DiffDir.G",  "DiffDir.B",
-                         "DiffInd.R",  "DiffInd.G",  "DiffInd.B",
-                         "GlossDir.R", "GlossDir.G", "GlossDir.B",
-                         "GlossInd.R", "GlossInd.G", "GlossInd.B",
-                         "TransDir.R", "TransDir.G", "TransDir.B",
-                         "TransInd.R", "TransInd.G", "TransInd.B",
-                         "Env.R",      "Env.G",      "Env.B",
+    spec.channelnames = {"Combined.R", "Combined.G", "Combined.B", "DiffDir.R",  "DiffDir.G",  "DiffDir.B",
+                         "DiffInd.R",  "DiffInd.G",  "DiffInd.B",  "GlossDir.R", "GlossDir.G", "GlossDir.B",
+                         "GlossInd.R", "GlossInd.G", "GlossInd.B", "TransDir.R", "TransDir.G", "TransDir.B",
+                         "TransInd.R", "TransInd.G", "TransInd.B", "Env.R",      "Env.G",      "Env.B",
                          "Emit.R",     "Emit.G",     "Emit.B"};
     spec.attribute("chromaticities", OIIO::TypeDesc(OIIO::TypeDesc::FLOAT, 8), chroma);
 

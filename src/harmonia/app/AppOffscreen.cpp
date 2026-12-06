@@ -587,9 +587,12 @@ bool App::saveOffscreenOutputs(const std::filesystem::path& outputFile) {
                 for (float& f : aovBuckets) {
                     f *= invFrames;
                 }
-                ok = harmonia::presentation::ImageCapture::saveExrAov(
-                         m_context.deviceContext(), m_commandPool, estimatorImage, aovBuckets, aovPath,
-                         m_workingColorSpace) &&
+                ok = harmonia::presentation::ImageCapture::saveExrAov(m_context.deviceContext(),
+                                                                      m_commandPool,
+                                                                      estimatorImage,
+                                                                      aovBuckets,
+                                                                      aovPath,
+                                                                      m_workingColorSpace) &&
                      ok;
             }
         }
