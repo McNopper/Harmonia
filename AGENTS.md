@@ -99,6 +99,14 @@ renderers are described in
   optional capability follows the probe-then-enable pattern in
   `src/harmonia/vulkan_init/Capabilities.cpp` and is enabled only when its absence
   gives the same image.
+- **Blender for the Cycles reference is 5.4 Alpha or newer — never 5.3 or earlier.** The objective is to
+  "align Hyperion rendering with Cycles **from Blender 5.4**", so 5.4 is a hard requirement, not a
+  preference. The parity truth is a Blender 5.4-alpha render (`C:\Temp\Pathtracing\blender-5.4.0-alpha+…`;
+  the active build is recorded in `work/blender54/blender_runtime.json`). Every Blender-side step (the
+  reference EXR, the Cycles AOV exports, `adapt_and_render.py`, `meetmat_aov_export.py`) must use 5.4-alpha
+  or newer. Never the system `C:\Program Files\Blender Foundation\Blender 5.3` or any 5.3-or-earlier build —
+  it silently changes the reference and invalidates the comparison. If a tool resolves to 5.3-or-earlier,
+  stop and switch builds.
 - **Parity.** A change that can alter the image is compared against Hyperion with
   scene-referred EXR captures, never with PNG files. The comparison passes only when all
   four limits hold, at the budget of `tools/validation_manifest.toml`; the limits belong

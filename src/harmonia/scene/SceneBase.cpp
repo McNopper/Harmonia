@@ -451,8 +451,11 @@ const aether::OpacityMicromapData& SceneBase::addOpacityMicromap(aether::Opacity
 }
 
 VkResult SceneBase::build(const DeviceContext& ctx, const core::CommandPool& pool) {
+    // An instance-free scene is legal: a pure environment (IBL-only) render with
+    // no geometry at all. The buffer uploads are zero-size safe and the TLAS
+    // build accepts a zero-primitive build, so only the empty case is unusual.
     if (m_instances.empty()) {
-        return VK_ERROR_INITIALIZATION_FAILED;
+        core::Logger::info("SceneBase::build: no instances - building an empty TLAS (IBL-only scene)");
     }
     // ANI4+ANI5: materialize the merged deformation jobs + upload the skin and
     // morph buffers before any renderer-side buffer references them

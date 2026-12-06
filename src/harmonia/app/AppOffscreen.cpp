@@ -571,6 +571,28 @@ bool App::saveOffscreenOutputs(const std::filesystem::path& outputFile) {
                      m_context.deviceContext(), m_commandPool, sceneOutputImage(), denoisedPath, m_workingColorSpace) &&
                  ok;
         }
+
+        // Light-path AOV (LIGHT_PATH_AOV_DESIGN.md): write the eight Cycles-compatible buckets
+        // alongside the beauty as `<stem>_aov.exr` so a component split is directly comparable to
+        // a Cycles reference. The buckets are the accumulated sum across the capture's frames;
+        // divide by the frame count so they average to the beauty (conservation).
+        if (m_config.aov) {
+            std::filesystem::path aovPath = outputFile;
+            aovPath.replace_filename(outputFile.stem().string() + "_aov" + outputFile.extension().string());
+            std::vector<float> aovBuckets;
+            renderer().aovBuckets(aovBuckets);
+            const std::uint32_t frames = offscreenFrameCount();
+            if (!aovBuckets.empty() && frames > 0U) {
+                const float invFrames = 1.0F / static_cast<float>(frames);
+                for (float& f : aovBuckets) {
+                    f *= invFrames;
+                }
+                ok = harmonia::presentation::ImageCapture::saveExrAov(
+                         m_context.deviceContext(), m_commandPool, estimatorImage, aovBuckets, aovPath,
+                         m_workingColorSpace) &&
+                     ok;
+            }
+        }
     }
 
     // Tone-mapped PNG. To match the interactive window, run the SAME tone mapper operator

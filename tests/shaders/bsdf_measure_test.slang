@@ -1385,7 +1385,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     if (mode==61u) {
         float3 sigmaT=float3(2,3,4),albedo=float3(.25,.5,.75);
-        float3 freeWeight=mediumFreeFlightWeight(sigmaT,.2);
+        float3 freeWeight=mediumFreeFlightWeight(sigmaT,albedo,1.0.xxx,.2);
         float3 collision=1.0.xxx;
         mediumCollisionWeight(collision,sigmaT,albedo,.2);
         pc.outputs[mode]=float4(freeWeight.x,collision.x/freeWeight.x,

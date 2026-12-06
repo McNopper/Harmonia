@@ -20,6 +20,7 @@ std::expected<Descriptors, VkResult> Descriptors::create(const DeviceContext& ct
         VkDescriptorSetLayoutBinding{3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr},
         VkDescriptorSetLayoutBinding{4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr},
         VkDescriptorSetLayoutBinding{5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr},
+        VkDescriptorSetLayoutBinding{6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
     };
     const VkDescriptorSetLayoutCreateInfo set0Info{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -91,7 +92,7 @@ std::expected<Descriptors, VkResult> Descriptors::create(const DeviceContext& ct
     }
 
     // MOD1: descriptor buffers replace the pool + sets.
-    if (!descriptors.m_frameWriter.init(ctx, descriptors.m_set0Layout.get(), 6, "harmonia.set0.frame.descBuf") ||
+    if (!descriptors.m_frameWriter.init(ctx, descriptors.m_set0Layout.get(), 7, "harmonia.set0.frame.descBuf") ||
         !descriptors.m_sceneWriter.init(ctx, descriptors.m_set1Layout.get(), 11, "harmonia.set1.scene.descBuf")) {
         return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
     }
@@ -173,16 +174,22 @@ VkResult Descriptors::updateFrameSet(const DeviceContext& ctx,
                                      VkImageView hdrView,
                                      const core::Buffer& cameraBuffer,
                                      VkImageView gNormalView,
-                                     VkImageView gDepthView) {
+                                     VkImageView gDepthView,
+                                     const core::Buffer& aovBuffer) {
     // MOD1: set 0 per-frame writes via descriptor buffer.
     // Bindings match the set0 layout: 0=AS, 1=hdr storage image, 2=camera UBO,
-    // 4=gNormal storage image, 5=gDepth storage image.
+    // 4=gNormal storage image, 5=gDepth storage image, 6=light-path AOV storage buffer.
     m_frameWriter.writeAccelerationStructure(ctx, 0, tlas);
     m_frameWriter.writeStorageImage(ctx, 1, hdrView, VK_IMAGE_LAYOUT_GENERAL);
     m_frameWriter.writeUniformBufferHandle(ctx, 2, cameraBuffer);
     m_frameWriter.writeStorageImage(ctx, 3, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL); // unused (nullDescriptor)
     m_frameWriter.writeStorageImage(ctx, 4, gNormalView, VK_IMAGE_LAYOUT_GENERAL);
     m_frameWriter.writeStorageImage(ctx, 5, gDepthView, VK_IMAGE_LAYOUT_GENERAL);
+    if (aovBuffer.isValid()) {
+        m_frameWriter.writeStorageBufferHandle(ctx, 6, aovBuffer);
+    } else {
+        m_frameWriter.writeStorageBufferHandle(ctx, 6, VK_NULL_HANDLE, 0); // nullDescriptor (no AOV target)
+    }
     return VK_SUCCESS;
 }
 

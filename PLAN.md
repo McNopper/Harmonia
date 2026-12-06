@@ -313,6 +313,22 @@ A parity failure with a localized but not-yet-fixed cause, recorded here per §3
   re-measure. The SSIM threshold must be calibrated against the measured 256spp noise floor
   (two same-signal renders score 0.5758) rather than lowered by eye. Full evidence + plan:
   external `SESSION_HANDOFF_20261203.md` and `PARITY_SPECULAR_CLOSURE_AND_NOISE_CEILING_20261203.md`.
+- **Update 2026-12-05 — residual localized to hard-material energy/highlight, not scene/lighting.**
+  With the scene fixed (the Arnold-hidden `orangeJuice_grp` excluded from both renderers) and the
+  exposure aligned at `2^1.25`, denoised Cycles↔Hyperion SSIM is **0.84–0.95** across the four
+  ShaderPlayground views and the raw gap is Monte-Carlo **variance**, not bias. Two independent
+  formula audits (a clean-room MaterialX-reference audit and a Cycles-kernel-source audit) plus
+  controlled render experiments narrowed the remaining bias to **hard-material total-energy /
+  highlight behavior**. Dominant: the **rough thin-wall glass transmission** (green bottle ~0.5× of
+  Cycles) — the flipped-lobe transmission is not energy-normalized (integrates to ~0.72× its smooth-
+  sheet transmittance), while Cycles (`bsdf_microfacet.h:1549-1583`) uses Smith G2 + a Kulla-Conty
+  transmission-alpha remap + `energy_scale = 1/E(µ,α_t)`. Secondary findings: specular-lobe weight
+  `(1−m)(1−t)` and the `(1−E[fᴿ_spec])` substrate factor on transmission, multi-scatter Fss/E sources,
+  metal `base_weight` F0 placement, SSS boundary model, emission fuzz/coat attenuation, thin-film
+  µm/nm units, and `subsurface_radius`/`transmission_depth` cm-vs-m units. Full prioritized
+  step-by-step fix plan: external `OPENPBR_PARITY_PLAN.md` (work dir). Theia↔Hyperion mirrors the
+  same hard-material gaps (4/15 manifest pass; SSIM 0.84–0.95; `hist`/`relmse` fail on metals /
+  transmission / dielectrics / subsurface / emission).
 
 ### OpenPBR 1.2 switch-over
 

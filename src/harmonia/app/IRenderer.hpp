@@ -5,6 +5,7 @@
 
 #include <expected>
 #include <string_view>
+#include <vector>
 
 #include "harmonia/app/IFrameCompletion.hpp"
 #include "harmonia/utils/ColorSpace.hpp"
@@ -97,6 +98,12 @@ class IRenderer {
     /// (R32G32_SFLOAT). Populated by renderers that support camera/object motion
     /// vectors; defaults to null (denoiser falls back to static history lookup).
     [[nodiscard]] virtual VkImageView motionVectorView() const noexcept { return VK_NULL_HANDLE; }
+
+    /// Optional renderer-owned light-path AOV buckets (LIGHT_PATH_AOV_DESIGN.md) for the
+    /// multilayer-EXR capture: fills @p out with width*height*8*3 floats (row-major,
+    /// pixel*8 + bucket, RGB per bucket; bucket order diffuseDirect..emit), exposed and
+    /// divided by the sample count so the eight sum to the beauty. Default: unavailable (empty).
+    virtual void aovBuckets(std::vector<float>& out) const noexcept { out.clear(); }
 
     /// Called when the render target is resized.
     virtual void onResize(VkExtent2D extent) noexcept = 0;

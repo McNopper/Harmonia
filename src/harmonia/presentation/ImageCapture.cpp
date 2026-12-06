@@ -255,6 +255,99 @@ bool saveExr([[maybe_unused]] const DeviceContext& ctx,
     return true;
 }
 
+bool saveExrAov(const DeviceContext& ctx,
+                const core::CommandPool& pool,
+                const core::Image& hdrImage,
+                std::span<const float> buckets,
+                const std::filesystem::path& path,
+                utils::ColorSpace::WorkingColorSpace workingSpace) {
+    if (const auto violation = sceneExrContainerViolation(path)) {
+        core::Logger::error("harmonia::presentation::ImageCapture::saveExrAov: {}", *violation);
+        return false;
+    }
+    if (!ctx.isValid() || !hdrImage.isValid()) {
+        return false;
+    }
+    const int w = static_cast<int>(hdrImage.extent().width);
+    const int h = static_cast<int>(hdrImage.extent().height);
+    const std::size_t pixelCount = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    // Each pixel carries 8 buckets x RGB = 24 floats (index pixel*8 + bucket, RGB per bucket).
+    if (buckets.size() != pixelCount * 24) {
+        core::Logger::error("harmonia::presentation::ImageCapture::saveExrAov: bucket count {} != width*height*24 ({})",
+                            buckets.size(),
+                            pixelCount * 24);
+        return false;
+    }
+
+    vkDeviceWaitIdle(ctx.device);
+    auto readback = readBackHdr(ctx, pool, hdrImage);
+    if (!readback) {
+        core::Logger::error("harmonia::presentation::ImageCapture::saveExrAov: read-back failed: VkResult {}",
+                            static_cast<int>(readback.error()));
+        return false;
+    }
+    const auto* beauty = static_cast<const float*>(readback->mappedData());
+
+    // Rec.2020/Rec.709 D65 or ACEScg AP1 with the ACES D60 white point (same tagging as saveExr).
+    const float chromaRec2020[8] = {0.708f, 0.292f, 0.170f, 0.797f, 0.131f, 0.046f, 0.3127f, 0.3290f};
+    const float chromaRec709[8] = {0.640f, 0.330f, 0.300f, 0.600f, 0.150f, 0.060f, 0.3127f, 0.3290f};
+    const float chromaAp1[8] = {0.713f, 0.293f, 0.165f, 0.830f, 0.128f, 0.044f, 0.32168f, 0.33767f};
+    const float* chroma = chromaRec2020;
+    if (workingSpace == utils::ColorSpace::WorkingColorSpace::LinRec709)
+        chroma = chromaRec709;
+    else if (workingSpace == utils::ColorSpace::WorkingColorSpace::LinAcesCg)
+        chroma = chromaAp1;
+
+    // Combined (beauty) + the eight Cycles-compatible passes, each RGB -> 27 interleaved channels.
+    OIIO::ImageSpec spec(w, h, 27, OIIO::TypeDesc::FLOAT);
+    spec.channelnames = {"Combined.R", "Combined.G", "Combined.B",
+                         "DiffDir.R",  "DiffDir.G",  "DiffDir.B",
+                         "DiffInd.R",  "DiffInd.G",  "DiffInd.B",
+                         "GlossDir.R", "GlossDir.G", "GlossDir.B",
+                         "GlossInd.R", "GlossInd.G", "GlossInd.B",
+                         "TransDir.R", "TransDir.G", "TransDir.B",
+                         "TransInd.R", "TransInd.G", "TransInd.B",
+                         "Env.R",      "Env.G",      "Env.B",
+                         "Emit.R",     "Emit.G",     "Emit.B"};
+    spec.attribute("chromaticities", OIIO::TypeDesc(OIIO::TypeDesc::FLOAT, 8), chroma);
+
+    auto out = OIIO::ImageOutput::create(path.string());
+    if (!out || !out->open(path.string(), spec)) {
+        core::Logger::error("harmonia::presentation::ImageCapture::saveExrAov: OIIO failed to open '{}': {}",
+                            path.string(),
+                            OIIO::geterror());
+        return false;
+    }
+    if (out->spec().find_attribute("chromaticities") == nullptr) {
+        core::Logger::error(
+            "harmonia::presentation::ImageCapture::saveExrAov: writer dropped the scene-linear chromaticities "
+            "attribute for '{}' — refusing an untagged EXR",
+            path.string());
+        out->close();
+        return false;
+    }
+
+    // Interleave Combined (beauty, RGBA readback -> RGB) + the 8 buckets (RGB each) per pixel.
+    std::vector<float> interleaved(pixelCount * 27);
+    for (std::size_t p = 0; p < pixelCount; ++p) {
+        float* d = interleaved.data() + p * 27;
+        d[0] = beauty[p * 4 + 0];
+        d[1] = beauty[p * 4 + 1];
+        d[2] = beauty[p * 4 + 2];
+        for (std::size_t k = 0; k < 8; ++k) {
+            const float* b = buckets.data() + p * 24 + k * 3;
+            d[3 + k * 3 + 0] = b[0];
+            d[3 + k * 3 + 1] = b[1];
+            d[3 + k * 3 + 2] = b[2];
+        }
+    }
+    const OIIO::stride_t xstride = static_cast<OIIO::stride_t>(27 * sizeof(float));
+    out->write_image(OIIO::TypeDesc::FLOAT, interleaved.data(), xstride);
+    out->close();
+    core::Logger::info("Saved AOV EXR to {}", path.string());
+    return true;
+}
+
 bool saveSdrPng(const DeviceContext& ctx,
                 const core::CommandPool& pool,
                 const core::Image& sdrImage,

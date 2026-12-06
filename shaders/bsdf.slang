@@ -185,15 +185,18 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
             // Thin-walled subsurface only: a local diffuse reflection approximation (the sheet
             // has no interior volume to walk). OpenPBR 1.1.2 (#258/#321): the color is
             // subsurface_color applied EXACTLY ONCE (the pre-1.1.2 MaterialX graph squared it
-            // via an external branch multiplier — never repeat that), and subsurface_radius /
+            // via an external branch multiplier - never repeat that), and subsurface_radius /
             // subsurface_radius_scale are IGNORED in this mode (the MFP is infinitesimal), so
             // no radius modulation may tint the sheet. Roughness is base_diffuse_roughness
             // directly, both lobes (spec thin-walled section). BULK (non-thin-walled)
-            // subsurface is handled by the volumetric random walk on the BSDF-sample side — its
+            // subsurface is handled by the volumetric random walk on the BSDF-sample side - its
             // entry is a delta refractive event, so like the transmission lobe it has NO local
             // BRDF value here and contributes nothing to eval/NEE (evaluating the old
             // tinted-diffuse term for it would double-count and bias direct lighting against
-            // the sampled walk).
+            // the sampled walk). Cycles parity (kernel/integrator/subsurface.h
+            // subsurface_shader_data_setup): DIRECT light for bulk SSS is collected at the
+            // walk's EXIT point as a white-diffuse vertex (see shadeMediumBoundary /
+            // evalAnalyticLightNEE whiteDiffuseOverride), never at the entry vertex.
             result += reflectionLayerScale * diffuseUnderSpec * subsurfaceWeight * evalDiffuse(subsurfaceColor, diffuseRough, woL, wiL);
         }
         // MaterialX mixes the dielectric and conductor CLOSURES. Evaluate them separately:

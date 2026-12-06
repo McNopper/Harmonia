@@ -57,6 +57,10 @@ struct AppConfig {
     /// <stem>_denoised.exr share the denoised linear source; the primary EXR remains
     /// the raw scene-referred estimator result; --no-postfx wins over this.
     bool denoiseCapture = false;
+    /// Light-path AOV (LIGHT_PATH_AOV_DESIGN.md): decompose each path's radiance into the
+    /// Cycles-compatible buckets alongside the beauty and write them to `<stem>_aov.exr` on
+    /// capture. Instrumentation only; the estimator is bit-identical when off.
+    bool aov = false;
     /// Force off all post-processing stages (the shared denoiser/A-SVGF stage,
     /// the lens glare and renderer-side TAA) so the displayed image is the raw
     /// estimator result — the same identity --output enforces for offscreen

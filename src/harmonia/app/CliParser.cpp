@@ -116,6 +116,10 @@ bool CliParser::applyCommonArg(AppConfig& config, int& i, int argc, char* const 
         config.denoiseCapture = true;
         return true;
     }
+    if (arg == "--aov") {
+        config.aov = true;
+        return true;
+    }
     if (arg == "--glare") {
         // Lens glare of the presentation: the share of the light the lens
         // scatters from the bright parts of the frame that the tone mapper

@@ -851,7 +851,10 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_PhotonFreeFlightWeightSeparatesScatter
     const auto values = runShader("bsdf_measure_test.spv", 62U);
     ASSERT_EQ(values.size(), 62U);
     const sm::float3 sigmaT{2.0F, 3.0F, 4.0F};
-    const sm::float3 probabilities = sigmaT / 9.0F;
+    const sm::float3 albedo{0.25F, 0.5F, 0.75F};
+    // Channel selection follows the Cycles law (volume_sample_channel_pdf): with a unit
+    // throughput the probabilities are the normalized albedo.
+    const sm::float3 probabilities = albedo / 1.5F;
     const sm::float3 transmittance{std::exp(-0.4F), std::exp(-0.6F), std::exp(-0.8F)};
     const float pdf = sm::dot(probabilities, sigmaT * transmittance);
     EXPECT_NEAR(values[61].x, transmittance.x / pdf, 1.0e-6F);

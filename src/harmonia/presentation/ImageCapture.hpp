@@ -3,7 +3,9 @@
 
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "harmonia/GpuTypes.hpp"
 #include "harmonia/core/CommandPool.hpp"
@@ -39,6 +41,20 @@ bool saveExr(const DeviceContext& ctx,
              const core::Image& hdrImage,
              const std::filesystem::path& path,
              utils::ColorSpace::WorkingColorSpace workingSpace = utils::ColorSpace::WorkingColorSpace::LinRec2020);
+
+// Writes the light-path AOV decomposition (LIGHT_PATH_AOV_DESIGN.md) as a multilayer EXR that a
+// Cycles reference can be compared against channel-for-channel. Layers: `Combined` (the beauty,
+// read back from hdrImage) plus the eight Cycles-compatible passes DiffDir/DiffInd, GlossDir/
+// GlossInd, TransDir/TransInd, Env, Emit (each RGB). `buckets` is the host data of w*h*8 float3
+// (row-major, index pixel*8 + bucket, bucket order diffuseDirect..emit), already exposed and
+// divided by the sample count so the eight sum to Combined (conservation). Scene-referred and
+// chromaticities-tagged like saveExr; `buckets` must hold width*height*8*3 floats.
+bool saveExrAov(const DeviceContext& ctx,
+                const core::CommandPool& pool,
+                const core::Image& hdrImage,
+                std::span<const float> buckets,
+                const std::filesystem::path& path,
+                utils::ColorSpace::WorkingColorSpace workingSpace = utils::ColorSpace::WorkingColorSpace::LinRec2020);
 
 // H-05 seam guard — scene-referred EXR container contract.
 // The offscreen capture contract defines the EXR artifact as the pre-tonemap

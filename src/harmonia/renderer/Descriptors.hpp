@@ -45,13 +45,16 @@ class Descriptors {
     VkResult
     updateEnvImportance(const DeviceContext& ctx, const core::Buffer& marginalCdf, const core::Buffer& conditionalCdf);
 
-    /// MOD1: update set 0 (per-frame AS + images + camera UBO) via descriptor buffer.
+    /// MOD1: update set 0 (per-frame AS + images + camera UBO + AOV buffer) via descriptor buffer.
+    /// @p aovBuffer is the light-path AOV storage buffer (set-0 binding 6); an empty buffer writes a
+    /// null descriptor (renderers/tests without an AOV target keep the old 6-argument call).
     VkResult updateFrameSet(const DeviceContext& ctx,
                             VkAccelerationStructureKHR tlas,
                             VkImageView hdrView,
                             const core::Buffer& cameraBuffer,
                             VkImageView gNormalView,
-                            VkImageView gDepthView);
+                            VkImageView gDepthView,
+                            const core::Buffer& aovBuffer = {});
 
     /// MOD1: bind both descriptor buffers (set 0 + set 1). Replaces set1() + vkCmdBindDescriptorSets.
     void bindSceneSet(VkCommandBuffer cmd, VkPipelineBindPoint bindPoint) const;

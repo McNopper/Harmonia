@@ -165,6 +165,11 @@ struct PushConstants {
     /// Lens glare (the tone mapper): the share of the glare texture that is
     /// added to the frame before the tone curve. 0 = no glare.
     float glareStrength = 0.0f;
+    /// Light-path AOV (`LIGHT_PATH_AOV_DESIGN.md`): 1 = decompose each path's radiance into
+    /// the Cycles-compatible `AovBuckets` alongside the beauty. Pure instrumentation — when 0
+    /// the estimator is bit-identical and no bucket is written. Shared so both renderers gate
+    /// the same readout. Occupies the block's tail padding (offset 84), so sizeof stays 88.
+    std::uint32_t aovEnabled = 0;
 };
 
 /// TLAS instance mask bit used in TraceRay InstanceInclusionMask comparisons.
@@ -194,6 +199,7 @@ static_assert(offsetof(PushConstants, outputColorSpace) == 24);
 static_assert(offsetof(PushConstants, tonemapper) == 48);
 static_assert(offsetof(PushConstants, workingColorSpace) == 52);
 static_assert(offsetof(PushConstants, glareStrength) == 80);
+static_assert(offsetof(PushConstants, aovEnabled) == 84);
 
 } // namespace harmonia
 
