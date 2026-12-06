@@ -358,6 +358,11 @@ solid-angle PDF. `matte = true` on an instance/node is an opaque primary-camera-
 secondary and shadow rays still intersect it, and scalar or textured partial opacity is rejected.
 The holdout remains black through camera-haze composition and emits no SMS/ReSTIR contribution.
 
+A scene without any instance is legal: it is a pure environment render, image-based lighting and no
+geometry. `SceneBase::build` (`src/harmonia/scene/SceneBase.cpp`) accepts it, the renderer's scene
+builds an empty TLAS, and nothing in it is lit by a light or an emitter. A camera placement is still
+required.
+
 ### Textures: decoded sources and block-compressed DDS
 
 `Texture::loadFromFile` (`src/harmonia/scene/Texture.cpp`) takes one of two paths,
