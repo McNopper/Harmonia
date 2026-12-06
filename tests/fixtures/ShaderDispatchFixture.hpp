@@ -9,6 +9,7 @@
 #include <volk/volk.h>
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -120,8 +121,12 @@ class ShaderDispatchFixture : public VulkanFixture {
                                                          std::size_t outputCount) {
         constexpr std::array<std::uint32_t, 4> kUnwrittenBits{0xCDCDCDCDU, 0xCDCDCDCDU, 0xCDCDCDCDU, 0xCDCDCDCDU};
         static_assert(sizeof(sm::float4) == sizeof(kUnwrittenBits));
-        sm::float4 unwritten{};
-        std::memcpy(&unwritten, kUnwrittenBits.data(), sizeof(unwritten));
+        // The bit pattern through bit_cast, not memcpy: float4 is not trivially copyable, and GCC
+        // rejects a raw copy into it (-Wclass-memaccess).
+        sm::float4 unwritten{std::bit_cast<float>(kUnwrittenBits[0]),
+                             std::bit_cast<float>(kUnwrittenBits[1]),
+                             std::bit_cast<float>(kUnwrittenBits[2]),
+                             std::bit_cast<float>(kUnwrittenBits[3])};
         std::vector<sm::float4> merged(outputCount, unwritten);
         for (const char* shaderName : shaderNames) {
             const auto part = runShader(shaderName, outputCount);
