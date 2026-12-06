@@ -42,14 +42,25 @@ __exported import medium_state;
 /// walk weight 60/2/3 with the previous sigma_t-proportional choice vs 1.3/1.2/1.3 with this
 /// one (means 0.995-1.005, i.e. unbiased). Falls back to uniform when no channel carries
 /// weight (Cycles' degenerate case), so the density stays positive wherever the integrand is.
+///
+/// A uniform floor (kChannelProbFloor) keeps every channel's sampling mass. Without it a
+/// channel whose throughput decayed (chromatic albedo) loses its density and the
+/// censored-boundary factor T_c/sum(p*T) explodes for it at deep boundary hits - measured on
+/// the hotglue probe: correct bulk (median 0.93 vs Cycles) but red max 5.6e10 from 0.08% of
+/// pixels. The floor bounds one boundary event's factor by ~1/floor (23x after
+/// renormalization) and cuts the worst spikes to 9.4e4; its cost is a mild bulk shift
+/// (hotglue 0.932 -> 0.916, white furnace 0.997 -> 0.905 - the MC scatter-chain p50 drops
+/// 0.326 -> 0.289). The remaining deep-boundary tail is what the Dwivedi guidance removes
+/// (its walks exit early and never penetrate deep); see tail_policies.py for the measurements.
+static const float kChannelProbFloor = 0.05;
+
 float3 mediumChannelProbs(float3 sigmaT, float3 mediumAlbedo, float3 throughput)
 {
     float3 w = abs(throughput * mediumAlbedo);
     float s = w.x + w.y + w.z;
-    if (s > 0.0) {
-        return w / s;
-    }
-    return float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0);
+    float3 p = s > 0.0 ? w / s : float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0);
+    p = max(p, float3(kChannelProbFloor, kChannelProbFloor, kChannelProbFloor));
+    return p / (p.x + p.y + p.z);
 }
 
 /// True for a pure absorber (single-scatter albedo Λ == 0): no collision events exist, so
@@ -163,7 +174,7 @@ void mediumScatterEvent(inout float3 throughput, inout RngState seed, inout bool
 {
     mediumCollisionWeight(throughput, sigmaT, mediumAlbedo, freeDist);
 
-    float q = 1.0; // DIAGNOSTIC: RR off (variance-split discriminant)
+    float q = saturate(maxComp(throughput));
     if (q <= 0.0 || randFloat(seed) > q) {
         terminated = true;
         outOrigin  = rayOrigin;
