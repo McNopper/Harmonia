@@ -47,14 +47,17 @@ struct GpuMaterial {
     sm::float4 specularColorWeight;
     sm::float4 specularRoughAnisoIor;
     sm::float4 transmissionColorWeight;
-    sm::float4 transmissionParams;  ///< x = transmission_depth, y = (spec_roughness dup), z = dispersion_scale, w =
+    sm::float4 transmissionParams;  ///< x = transmission_depth in metres (OpenPBR stores centimetres; the
+                                    ///< loader converts), y = (spec_roughness dup), z = dispersion_scale, w =
                                     ///< dispersion_abbe_number
     sm::float4 transmissionScatter; ///< xyz = transmission_scatter (single-scatter albedo), w =
                                     ///< transmission_scatter_anisotropy (g)
     sm::float4 subsurfaceColorWeight;
-    sm::float4 subsurfaceRadiusScale;
-    sm::uint4 textureIndices; ///< bindless texture indices: [base_color, normal, orm, emission]; ~0u = none
-    sm::float4 thinFilmParams;
+    sm::float4 subsurfaceRadiusScale; ///< xyz = subsurface_radius_scale, w = subsurface_radius in metres (OpenPBR
+                                      ///< stores centimetres; the loader converts)
+    sm::uint4 textureIndices;  ///< bindless texture indices: [base_color, geometry_normal, orm, emission]; ~0u = none
+    sm::float4 thinFilmParams; ///< x = thin_film_thickness in nanometres (OpenPBR stores micrometres; the
+                               ///< loader converts), y = thin_film_ior, z = thin_film_weight
     sm::float4 coatColorWeight;
     sm::float4 coatRoughAnisoIorDark;
     sm::float4 fuzzColorWeight;
@@ -63,7 +66,8 @@ struct GpuMaterial {
         emissionColorLum; ///< xyz = emission_color (linear Rec.2020), w = emission_luminance in cd/m² (OpenPBR spec)
     sm::float4 opacityFlagsPad; ///< x = geometry_opacity, y = flags, z = subsurface_scatter_anisotropy, w =
                                 ///< geometry_thin_walled
-    sm::uint4 textureIndices2;  ///< bindless indices: [coat_normal, tangent, coat_tangent, opacity]; ~0u = none
+    sm::uint4 textureIndices2;  ///< bindless indices: [geometry_coat_normal, geometry_tangent, geometry_coat_tangent,
+                                ///< opacity]; ~0u = none
     sm::uint4 textureIndices3{~0u,
                               ~0u,
                               ~0u,
@@ -72,6 +76,14 @@ struct GpuMaterial {
                               ~0u,
                               ~0u,
                               ~0u}; ///< [transmission_color, transmission_scatter, emission_luminance, fuzz_weight]
+    sm::uint4 textureIndices5{~0u, ~0u, ~0u, ~0u}; ///< [specular_roughness, base_metalness, unused, unused]
+    /// OpenPBR's vector3 inputs, world space: geometry_normal, geometry_tangent,
+    /// geometry_coat_normal, geometry_coat_tangent. The zero vector is OpenPBR's default, the
+    /// unperturbed normal / tangent of the geometry.
+    sm::float4 geometryNormal{0.0F, 0.0F, 0.0F, 0.0F};
+    sm::float4 geometryTangent{0.0F, 0.0F, 0.0F, 0.0F};
+    sm::float4 geometryCoatNormal{0.0F, 0.0F, 0.0F, 0.0F};
+    sm::float4 geometryCoatTangent{0.0F, 0.0F, 0.0F, 0.0F};
 };
 
 // GpuInstance is renderer-specific (path-tracer index layout vs rasterizer meshlet
@@ -188,7 +200,7 @@ static_assert(std::is_trivially_copyable_v<CameraData>);
 static_assert(std::is_trivially_copyable_v<PushConstants>);
 
 static_assert(sizeof(GpuVertex) == 48);
-static_assert(sizeof(GpuMaterial) == 320);
+static_assert(sizeof(GpuMaterial) == 400);
 static_assert(sizeof(GpuLight) == 64);
 static_assert(sizeof(GpuEmissiveTriangle) == 80);
 static_assert(sizeof(CameraData) == 176);

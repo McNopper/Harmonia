@@ -58,27 +58,28 @@ namespace {
 
     // Base layer
     g.baseColorWeight = sm::float4(cc(p.base_color), p.base_weight);
+    // A textured emitter has no constant radiance: its emission is carried by the path that hits it.
     const bool texturedEmission = !p.map_emission_color.empty() || !p.map_emission_luminance.empty();
-    const bool hitOnlyTexturedEmission = texturedEmission && p.emission_as_light_source;
     g.baseMetalnessDiffRough =
-        sm::float4{p.base_metalness, p.base_diffuse_roughness, hitOnlyTexturedEmission ? 1.0f : 0.0f, 0.0f};
+        sm::float4{p.base_metalness, p.base_diffuse_roughness, texturedEmission ? 1.0f : 0.0f, 0.0f};
 
     // Specular
     g.specularColorWeight = sm::float4(cc(p.specular_color), p.specular_weight);
     g.specularRoughAnisoIor =
         sm::float4{p.specular_roughness, p.specular_roughness_anisotropy, std::max(p.specular_ior, 1.0f), 0.0f};
 
-    // Transmission
+    // Transmission. OpenPBR stores its lengths in centimetres; the shaders work in metres.
     g.transmissionColorWeight = sm::float4(cc(p.transmission_color), p.transmission_weight);
-    g.transmissionParams = sm::float4{p.transmission_depth,
+    g.transmissionParams = sm::float4{p.transmission_depth * aether::kMetresPerOpenPbrLength,
                                       p.specular_roughness,
                                       p.transmission_dispersion_scale,
                                       std::max(p.transmission_dispersion_abbe_number, 1.0f)};
     g.transmissionScatter = sm::float4(p.transmission_scatter, p.transmission_scatter_anisotropy);
 
-    // Subsurface: GpuMaterial packs the per-channel scale in xyz, scalar radius in w.
+    // Subsurface: GpuMaterial packs the per-channel scale in xyz, scalar radius (metres) in w.
     g.subsurfaceColorWeight = sm::float4(cc(p.subsurface_color), p.subsurface_weight);
-    g.subsurfaceRadiusScale = sm::float4(p.subsurface_radius_scale, p.subsurface_radius);
+    g.subsurfaceRadiusScale =
+        sm::float4(p.subsurface_radius_scale, p.subsurface_radius * aether::kMetresPerOpenPbrLength);
 
     // Texture indices (filled by SceneLoader later; sentinel = kNoTexture)
     g.textureIndices = sm::uint4{kNoTexture, kNoTexture, kNoTexture, kNoTexture};
@@ -86,8 +87,18 @@ namespace {
     g.textureIndices3 = sm::uint4{kNoTexture, kNoTexture, kNoTexture, kNoTexture};
     g.textureIndices4 = sm::uint4{kNoTexture, kNoTexture, kNoTexture, kNoTexture};
 
-    // Thin film
-    g.thinFilmParams = sm::float4{p.thin_film_thickness, std::max(p.thin_film_ior, 1.0f), p.thin_film_weight, 0.0f};
+    // Thin film. OpenPBR stores the thickness in micrometres; the shaders work in nanometres.
+    g.thinFilmParams = sm::float4{p.thin_film_thickness * aether::kNanometresPerOpenPbrThickness,
+                                  std::max(p.thin_film_ior, 1.0f),
+                                  p.thin_film_weight,
+                                  0.0f};
+
+    // OpenPBR's vector3 inputs. The zero vector is OpenPBR's default, the unperturbed normal /
+    // tangent of the geometry; the surface frame (surface.slang) applies an authored vector.
+    g.geometryNormal = sm::float4(p.geometry_normal, 0.0f);
+    g.geometryTangent = sm::float4(p.geometry_tangent, 0.0f);
+    g.geometryCoatNormal = sm::float4(p.geometry_coat_normal, 0.0f);
+    g.geometryCoatTangent = sm::float4(p.geometry_coat_tangent, 0.0f);
 
     // Coat
     g.coatColorWeight = sm::float4(cc(p.coat_color), p.coat_weight);
@@ -98,13 +109,10 @@ namespace {
     g.fuzzColorWeight = sm::float4(cc(p.fuzz_color), p.fuzz_weight);
     g.fuzzRoughPad = sm::float4{sm::saturate(p.fuzz_roughness), 0.0f, 0.0f, 0.0f};
 
-    // Emission
-    // A mapped emission luminance is a normalized texture times an authored scale. Legacy
-    // converted libraries omitted the scale and the shader replaced the zero default, so retain
-    // that behavior with an implicit scale of one. Unmapped materials use their scalar directly.
-    const float emissionLuminance =
-        !p.map_emission_luminance.empty() && p.emission_luminance == 0.0F ? 1.0F : p.emission_luminance;
-    g.emissionColorLum = sm::float4(cc(p.emission_color), std::max(emissionLuminance, 0.0f));
+    // Emission. OpenPBR: the luminance is emission_luminance; with a mapped luminance it is the
+    // material's scale times the map (the shaders multiply the two). The product is the luminance,
+    // so a scale of zero emits nothing.
+    g.emissionColorLum = sm::float4(cc(p.emission_color), std::max(p.emission_luminance, 0.0f));
 
     // The glass flag advertises the exact full-dielectric R+T path to SMS. Fractional transmission
     // remains a layered substrate mixture; computeLobeWeights resolves the same condition again
@@ -115,7 +123,7 @@ namespace {
 
     // Textured emission has no untextured power CDF. Keep it out of constant-radiance NEE and
     // mark it for unbiased BSDF-hit emission at every depth instead (evalEmissionGuarded).
-    return Material::fromGpu(g, p.emission_as_light_source && !texturedEmission);
+    return Material::fromGpu(g, !texturedEmission);
 }
 
 [[nodiscard]] MaterialLibrary::MaterialTextureRef toRef(const aether::TextureRef& r,
@@ -152,13 +160,13 @@ bool MaterialLibrary::load(const std::filesystem::path& path,
 
         MaterialTextureRefs refs;
         refs.base_color = toRef(desc.map_base_color, libraryDir);
-        refs.normal = toRef(desc.map_normal, libraryDir);
+        refs.normal = toRef(desc.map_geometry_normal, libraryDir);
         refs.orm = toRef(desc.map_orm, libraryDir);
         refs.emission = toRef(desc.map_emission_color, libraryDir);
-        refs.coat_normal = toRef(desc.map_coat_normal, libraryDir);
-        refs.tangent = toRef(desc.map_tangent, libraryDir);
-        refs.coat_tangent = toRef(desc.map_coat_tangent, libraryDir);
-        refs.opacity = toRef(desc.map_opacity, libraryDir);
+        refs.coat_normal = toRef(desc.map_geometry_coat_normal, libraryDir);
+        refs.tangent = toRef(desc.map_geometry_tangent, libraryDir);
+        refs.coat_tangent = toRef(desc.map_geometry_coat_tangent, libraryDir);
+        refs.opacity = toRef(desc.map_geometry_opacity, libraryDir);
         refs.coat_weight = toRef(desc.map_coat_weight, libraryDir);
         refs.transmission_weight = toRef(desc.map_transmission_weight, libraryDir);
         refs.subsurface_color = toRef(desc.map_subsurface_color, libraryDir);
@@ -167,6 +175,10 @@ bool MaterialLibrary::load(const std::filesystem::path& path,
         refs.transmission_scatter = toRef(desc.map_transmission_scatter, libraryDir);
         refs.emission_luminance = toRef(desc.map_emission_luminance, libraryDir);
         refs.fuzz_weight = toRef(desc.map_fuzz_weight, libraryDir);
+        // The two inputs map_orm packs have maps of their own; bound, a map replaces that input's
+        // ORM channel (surface.slang reads them after the ORM map).
+        refs.specular_roughness = toRef(desc.map_specular_roughness, libraryDir);
+        refs.base_metalness = toRef(desc.map_base_metalness, libraryDir);
         m_textureRefs.insert_or_assign(name, std::move(refs));
     }
 

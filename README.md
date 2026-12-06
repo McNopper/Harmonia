@@ -587,7 +587,7 @@ Fresnel-keyed compensation could push near-unit transmittance above unit directi
 reference implementation binds `geometry_tangent` and `geometry_coat_tangent` to the tangent of
 the geometry (`Tworld` in `open_pbr_surface.mtlx`), so without a tangent map an anisotropic
 highlight stretches along the direction of increasing u, projected into the plane of the normal;
-the microscale grooves run along the bitangent. `map_tangent` and `map_coat_tangent` store a
+the microscale grooves run along the bitangent. `map_geometry_tangent` and `map_geometry_coat_tangent` store a
 direction `(x, y)` in the plane of the texture coordinates and turn the base and the coat each
 on their own. Without a usable tangent (zero, or parallel to the normal) the frame is built from
 the normal alone, which the spec allows. Both renderers build the frame in
@@ -595,9 +595,22 @@ the normal alone, which the spec allows. Both renderers build the frame in
 the frame, and `tests/component/test_bsdf_measure.cpp` measures the direction of the stretch in
 the BSDF.
 
+**Lengths and vectors.** Aether stores OpenPBR's lengths in the units of the specification:
+`transmission_depth` and `subsurface_radius` in centimetres, `thin_film_thickness` in
+micrometres. The loader (`scene/MaterialLibrary.cpp`) converts them once into the working units of
+the shaders, metres and nanometres, through `aether::kMetresPerOpenPbrLength` and
+`aether::kNanometresPerOpenPbrThickness`; no shader knows the OpenPBR units. The vector inputs
+`geometry_normal`, `geometry_tangent`, `geometry_coat_normal` and `geometry_coat_tangent` are
+material values in world space. Their default, the zero vector, leaves the geometry's own normal
+and the texture-coordinate tangent; an authored normal replaces the shading normal and an authored
+tangent is the start of the anisotropy frame. Every emitter is a light source: OpenPBR defines no
+switch that makes emission visible only, and no material key of a renderer exists.
+
 **Texture maps** are applied by the same `shaders/surface.slang`: `map_base_color` replaces the
 base colour, the G and B of `map_orm` replace roughness and metalness (its R channel is not
-read), `map_emission_color` multiplies the emission colour. Every map is sampled at mip level 0:
+read), and a map of one of those two inputs itself (`map_specular_roughness`,
+`map_base_metalness`) replaces that value after the ORM map; `map_emission_color` multiplies the
+emission colour. Every map is sampled at mip level 0:
 Hyperion always; Theia on a camera ray and everywhere in a capture, because its material-LOD
 tier, which picks a level from the ray footprint, is on in the interactive window only. `v = 0`
 is the first row of an image file and nothing flips the image; the bitangent of the normal-map
@@ -796,7 +809,7 @@ comparisons and explicitly named differential diagnostics. Parameter names follo
 | `bsdf.slang` | Layer assembly: `evalBSDF`, `pdfBSDF`, `sampleBSDF` |
 | `surface.slang` | Builds the OpenPBR surface frame at a hit (texture maps, tangent frame, back-face logic) |
 | `medium_walk.slang` | Per-event math of the volumetric random walk; each renderer drives its own walk loop |
-| `path_integrator.slang` | The shared surface estimator: emission guard, next-event estimation for emissive triangles and the environment, MIS, BSDF continuation, Russian roulette. The guard adds the emission of a hit emitter unless next-event estimation covers it: on a camera ray, after a perfect mirror bounce and in a scene without sampled emitters it is always added; an emitter outside the emissive list (Aether's `emission_as_light_source = false`, visible only) is therefore seen by those paths and by nothing else |
+| `path_integrator.slang` | The shared surface estimator: emission guard, next-event estimation for emissive triangles and the environment, MIS, BSDF continuation, Russian roulette. The guard adds the emission of a hit emitter unless next-event estimation covers it: on a camera ray, after a perfect mirror bounce and in a scene without sampled emitters it is always added; a textured emitter, which no constant radiance can stand for and which is therefore outside the emissive list, is carried by those paths alone |
 | `env_sample.slang`, `env.slang` | Environment-map lookup and importance sampling through a separable CDF |
 | `accumulation.slang` | Running average of the HDR image |
 | `denoiser.slang` | The A-SVGF denoiser |

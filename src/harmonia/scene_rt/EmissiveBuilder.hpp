@@ -78,7 +78,7 @@ appendSphereEmissive(EmissiveData& data, float objectRadius, const sm::float4x4&
 ///
 /// @param meshes      Unique scene meshes (TriangleMesh / Sphere / …).
 /// @param instances   Instance placements (mesh index + transform + material).
-/// @param materials   Host material list for emissive-as-light-source checks.
+/// @param materials   Host material list for the constant-radiance check (a textured emitter has none).
 /// @param gpuMaterials GPU material list for emission colour/luminance lookup.
 /// @param forPhotonSource Include marked hit-only textured emitters and every positive finite-area
 /// triangle for photon sampling. False preserves the constant-radiance NEE exclusions exactly.

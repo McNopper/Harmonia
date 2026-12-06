@@ -42,13 +42,13 @@ class MaterialLibrary {
     /// [14] emission_luminance, [15] fuzz_weight.
     struct MaterialTextureRefs {
         MaterialTextureRef base_color;
-        MaterialTextureRef normal;
+        MaterialTextureRef normal; ///< geometry_normal
         MaterialTextureRef orm;
         MaterialTextureRef emission;
-        MaterialTextureRef coat_normal;
-        MaterialTextureRef tangent;
-        MaterialTextureRef coat_tangent;
-        MaterialTextureRef opacity; ///< cutout/alpha-test map (Data space); drives the rasterizer alpha test
+        MaterialTextureRef coat_normal;  ///< geometry_coat_normal
+        MaterialTextureRef tangent;      ///< geometry_tangent
+        MaterialTextureRef coat_tangent; ///< geometry_coat_tangent
+        MaterialTextureRef opacity;      ///< cutout/alpha-test map (Data space); drives the rasterizer alpha test
         MaterialTextureRef coat_weight;
         MaterialTextureRef transmission_weight;
         MaterialTextureRef subsurface_color;
@@ -57,6 +57,8 @@ class MaterialLibrary {
         MaterialTextureRef transmission_scatter;
         MaterialTextureRef emission_luminance;
         MaterialTextureRef fuzz_weight;
+        MaterialTextureRef specular_roughness; ///< the input's own map; replaces the ORM roughness when bound
+        MaterialTextureRef base_metalness;     ///< the input's own map; replaces the ORM metalness when bound
     };
 
     /// Load material definitions from a .materials.toml file, converting color

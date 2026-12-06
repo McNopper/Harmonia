@@ -40,7 +40,7 @@ __exported import aov_types;
 /// "transparent shadows" form (§Opacity/Transparency) gives the transmittance of a
 /// surface with an opaque base as `T = 1 - α`, so a shadow ray accumulates ∏(1-α_i)
 /// over the cut-out surfaces it crosses and stops at the first α = 1 hit. This is the
-/// same `geometry_opacity × map_opacity` quantity the surface gate uses, so a cutout
+/// same `geometry_opacity × map_geometry_opacity` quantity the surface gate uses, so a cutout
 /// casts a cutout shadow — the presence weight is one decision applied to every ray.
 ///
 /// Hyperion: TraceRay against the shadow hit group, whose any-hit accumulates the
@@ -835,7 +835,7 @@ void integrateSurface<T : ITracer>(
     state.passedThrough = false;
 
     // 1) Stochastic opacity gate — the OpenPBR `mix(S_ambient-medium, M_surface, α)` with
-    //    α = geometry_opacity × map_opacity (spec §"Opacity / Transparency"). With
+    //    α = geometry_opacity × map_geometry_opacity (spec §"Opacity / Transparency"). With
     //    probability (1-α) the ambient medium is selected: no surface exists here, so the
     //    ray continues straight through with no interaction: neither its BSDF nor its EDF is
     //    evaluated. `passedThrough` tells the caller this consumed no bounce (a null interaction).

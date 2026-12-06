@@ -304,7 +304,7 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
         return {};
     }
 
-    const std::array<std::pair<std::uint32_t, const MaterialLibrary::MaterialTextureRef*>, 16> slots{{
+    const std::array<std::pair<std::uint32_t, const MaterialLibrary::MaterialTextureRef*>, 18> slots{{
         {0u, &refs->base_color},
         {1u, &refs->normal},
         {2u, &refs->orm},
@@ -321,6 +321,8 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
         {13u, &refs->transmission_scatter},
         {14u, &refs->emission_luminance},
         {15u, &refs->fuzz_weight},
+        {16u, &refs->specular_roughness},
+        {17u, &refs->base_metalness},
     }};
 
     for (const auto& [slot, ref] : slots) {
@@ -358,7 +360,7 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
 
 // ── Cutout participation (must be known BEFORE the BLAS is built) ──────
 // A mesh whose material can be less than fully present (`geometry_opacity < 1`
-// or a `map_opacity` mask) must build non-opaque BLAS geometry, otherwise the
+// or a `map_geometry_opacity` mask) must build non-opaque BLAS geometry, otherwise the
 // shadow any-hit never runs and the cutout casts a solid shadow. Materials are
 // attached by instances, which are processed after the meshes, so walk the
 // instance list first and record which (mesh, OBJ group) pairs are affected.

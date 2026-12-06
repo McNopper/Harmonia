@@ -24,18 +24,25 @@ struct GpuMaterial {
     float4 transmissionParams;     ///< x = transmission_depth, z = dispersion_scale, w = dispersion_abbe_number
     float4 transmissionScatter;    ///< xyz = transmission_scatter albedo, w = transmission_scatter_anisotropy (g)
     float4 subsurfaceColorWeight;
-    float4 subsurfaceRadiusScale;
-    uint4  textureIndices;  ///< bindless indices: [base_color, normal, orm, emission]; ~0u = none
-    float4 thinFilmParams;
+    float4 subsurfaceRadiusScale; ///< xyz = subsurface_radius_scale, w = subsurface_radius (metres)
+    uint4  textureIndices;  ///< bindless indices: [base_color, geometry_normal, orm, emission]; ~0u = none
+    float4 thinFilmParams;  ///< x = thin_film_thickness (nanometres), y = thin_film_ior, z = thin_film_weight
     float4 coatColorWeight;
     float4 coatRoughAnisoIorDark;
     float4 fuzzColorWeight;
     float4 fuzzRoughPad;
     float4 emissionColorLum;
     float4 opacityFlagsPad;  ///< x = opacity, y = flags, z = subsurface_scatter_anisotropy, w = thin_walled
-    uint4  textureIndices2;  ///< bindless indices: [coat_normal, tangent, coat_tangent, unused]; ~0u = none
+    uint4  textureIndices2;  ///< bindless indices: [geometry_coat_normal, geometry_tangent, geometry_coat_tangent, opacity]; ~0u = none
     uint4  textureIndices3;  ///< [coat_weight, transmission_weight, subsurface_color, subsurface_weight]
     uint4  textureIndices4;  ///< [transmission_color, transmission_scatter, emission_luminance, fuzz_weight]
+    uint4  textureIndices5;  ///< [specular_roughness, base_metalness, unused, unused]
+    // OpenPBR's vector3 inputs, world space: geometry_normal, geometry_tangent, geometry_coat_normal,
+    // geometry_coat_tangent. The zero vector is OpenPBR's default, the unperturbed normal / tangent.
+    float4 geometryNormal;
+    float4 geometryTangent;
+    float4 geometryCoatNormal;
+    float4 geometryCoatTangent;
 };
 
 /// Tagged-union emissive descriptor for NEE direct sampling (std430, 80 bytes = 5×float4).

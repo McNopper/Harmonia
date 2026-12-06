@@ -70,10 +70,14 @@ class Material {
     }
 
     /// Construct a Material wrapping an already-populated GpuMaterial.
-    [[nodiscard]] static Material fromGpu(const GpuMaterial& g, bool emissiveAsLightSource = true) {
+    /// `constantRadiance` states whether the emitter's emission can be sampled as one constant
+    /// radiance (next-event estimation, a light synthesized from the mesh). It is false for a
+    /// textured emitter, whose emission is carried by the path that hits it. Every emitter is a
+    /// light source, as OpenPBR defines it; this is a sampling property, not a material parameter.
+    [[nodiscard]] static Material fromGpu(const GpuMaterial& g, bool constantRadiance = true) {
         Material m;
         m.m_gpu = g;
-        m.m_emissiveAsLightSource = emissiveAsLightSource;
+        m.m_constantRadiance = constantRadiance;
         return m;
     }
 
@@ -106,30 +110,33 @@ class Material {
         return *this;
     }
 
-    /// Set a bindless texture index for a given map slot.
-    /// Slots 0-3 → textureIndices [base_color, normal, ORM, emission];
-    /// slots 4-7 → textureIndices2 [coat_normal, tangent, coat_tangent, opacity];
-    /// slots 8-11 → textureIndices3 [coat_weight, transmission_weight, subsurface_color, subsurface_weight];
-    /// slots 12-15 → textureIndices4 [transmission_color, transmission_scatter, emission_luminance, fuzz_weight].
-    /// Out-of-range slots are ignored (no write).
+    /// Set a bindless texture index for a given map slot. Each slot is the texture of one OpenPBR
+    /// input: 0 base_color, 1 geometry_normal, 2 orm, 3 emission_color, 4 geometry_coat_normal,
+    /// 5 geometry_tangent, 6 geometry_coat_tangent, 7 geometry_opacity, 8 coat_weight,
+    /// 9 transmission_weight, 10 subsurface_color, 11 subsurface_weight, 12 transmission_color,
+    /// 13 transmission_scatter, 14 emission_luminance, 15 fuzz_weight, 16 specular_roughness,
+    /// 17 base_metalness. Out-of-range slots are ignored (no write).
     void setTextureIndex(std::uint32_t slot, std::uint32_t idx) noexcept {
-        if (slot > 15U) {
+        if (slot > 17U) {
             return;
         }
         sm::uint4& slots = slot < 4U    ? m_gpu.textureIndices
                            : slot < 8U  ? m_gpu.textureIndices2
                            : slot < 12U ? m_gpu.textureIndices3
-                                        : m_gpu.textureIndices4;
+                           : slot < 16U ? m_gpu.textureIndices4
+                                        : m_gpu.textureIndices5;
         slots[static_cast<std::int32_t>(slot & 3U)] = idx;
     }
 
     [[nodiscard]] const GpuMaterial& gpu() const noexcept { return m_gpu; }
-    [[nodiscard]] bool emissiveAsLightSource() const noexcept { return m_emissiveAsLightSource; }
-    void setEmissiveAsLightSource(bool enabled) noexcept { m_emissiveAsLightSource = enabled; }
+
+    /// True when the emitter's emission is one constant radiance that next-event estimation and
+    /// a light synthesized from the mesh can sample; false for a textured emitter.
+    [[nodiscard]] bool hasConstantRadiance() const noexcept { return m_constantRadiance; }
 
   private:
     GpuMaterial m_gpu{};
-    bool m_emissiveAsLightSource = true;
+    bool m_constantRadiance = true;
 };
 
 } // namespace harmonia::scene

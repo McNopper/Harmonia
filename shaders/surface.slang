@@ -8,7 +8,7 @@
 //
 // Texture slot convention (matches the host MaterialLibrary / GpuMaterial::textureIndices[2]):
 //   [0] base_color   [1] normal            [2] ORM (G=roughness, B=metalness)   [3] emission
-//   [4] coat_normal  [5] geometry_tangent  [6] coat_tangent                     [7] map_opacity
+//   [4] coat_normal  [5] geometry_tangent  [6] coat_tangent                     [7] map_geometry_opacity
 //
 // Texture sampling is abstracted behind ISurfaceTextureSampler because the renderers bind
 // bindless textures differently (Hyperion: combined-image-sampler arrays in RT stages; Theia:
@@ -89,7 +89,7 @@ bool hasPositiveFrontFaceEmission(GpuMaterial mat, float3 wo, float3 geoNormal)
     return max(emission.x, max(emission.y, emission.z)) > 0.0 && dot(wo, geoNormal) > 0.0;
 }
 
-/// OpenPBR presence weight α at a hit point: `geometry_opacity × map_opacity.a`
+/// OpenPBR presence weight α at a hit point: `geometry_opacity × map_geometry_opacity.a`
 /// (texture slot [7], a Data-space alpha mask).
 ///
 /// This is the ONE definition of "is the surface here?" — OpenPBR's
@@ -161,6 +161,14 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
         mat.specularRoughAnisoIor.x = orm.g;   // specular_roughness
         mat.baseMetalnessDiffRough.x = orm.b;  // base_metalness
     }
+    // A map of the input itself (map_specular_roughness, map_base_metalness) replaces that input's
+    // value; bound together with map_orm, it replaces the ORM channel it names.
+    if (mat.textureIndices5.x != kNoTexture) {
+        mat.specularRoughAnisoIor.x = tex.sampleTex(mat.textureIndices5.x, uv).r;   // specular_roughness
+    }
+    if (mat.textureIndices5.y != kNoTexture) {
+        mat.baseMetalnessDiffRough.x = tex.sampleTex(mat.textureIndices5.y, uv).r;  // base_metalness
+    }
     applyOpenPbrEmissionMaps(mat, tex, uv);
     // Connected MaterialX images replace the corresponding scalar/color inputs.
     // These slots were previously dropped by the converter and renderer.
@@ -185,12 +193,19 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
     if (mat.textureIndices4.w != kNoTexture) {
         mat.fuzzColorWeight.w = saturate(tex.sampleTex(mat.textureIndices4.w, uv).r);
     }
-    // [7] map_opacity — fold the textured mask into the material's presence
+    // [7] map_geometry_opacity — fold the textured mask into the material's presence
     // weight so every downstream reader of opacityFlagsPad.x (the estimator's
     // pass-through gate) sees the resolved α.
     mat.opacityFlagsPad.x = evalGeometryOpacity(mat, tex, uv);
 
-    float3 N = dot(wo, rawShadingNormal) >= 0.0 ? rawShadingNormal : -rawShadingNormal;
+    // OpenPBR's geometry_normal (world space) replaces the shading normal when it is authored; the
+    // zero vector is the specification's default, the unperturbed normal. Like the mesh normal, an
+    // authored normal is turned to face the incoming ray (two-sided shading).
+    const bool authoredNormal = dot(mat.geometryNormal.xyz, mat.geometryNormal.xyz) > 0.0;
+    float3 N = authoredNormal ? normalize(mat.geometryNormal.xyz) : rawShadingNormal;
+    if (dot(wo, N) < 0.0) {
+        N = -N;
+    }
     float3 geoN = dot(wo, rawGeoNormal) >= 0.0 ? rawGeoNormal : -rawGeoNormal;
 
     // [1] normal map — perturb the shading normal in a UV-aligned tangent frame.
@@ -205,11 +220,13 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
         }
     }
 
-    // Anisotropy frame: the tangent of the texture coordinates in the plane of the shading
-    // normal, the default of the reference implementation for `geometry_tangent`.
+    // Anisotropy frame: OpenPBR's geometry_tangent when it is authored (world space), else the
+    // tangent of the texture coordinates in the plane of the shading normal, the default of the
+    // reference implementation.
     float3 T;
     float3 B;
-    buildAnisotropyFrame(N, tangent, T, B);
+    const bool authoredTangent = dot(mat.geometryTangent.xyz, mat.geometryTangent.xyz) > 0.0;
+    buildAnisotropyFrame(N, authoredTangent ? mat.geometryTangent.xyz : tangent, T, B);
 
     // [5] geometry_tangent — reorient the anisotropy frame. The map stores a tangent
     // direction (xy) in the UV-aligned tangent plane; rotate T/B accordingly.
@@ -231,7 +248,13 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
     // ── Coat frame ([4] coat_normal, [6] coat_tangent). `geometry_coat_tangent` is bound to
     //    the tangent of the geometry as well: the coat keeps the texture tangent in the plane
     //    of its normal until a coat tangent map turns it. A bound [5] turns the base only. ──
-    float3 coatN = N;
+    // An authored geometry_coat_normal / geometry_coat_tangent (world space) is the frame's start
+    // instead of the base normal / the UV tangent.
+    const bool authoredCoatNormal = dot(mat.geometryCoatNormal.xyz, mat.geometryCoatNormal.xyz) > 0.0;
+    float3 coatN = authoredCoatNormal ? normalize(mat.geometryCoatNormal.xyz) : N;
+    if (dot(wo, coatN) < 0.0) {
+        coatN = -coatN;
+    }
     if (mat.textureIndices2.x != kNoTexture) {
         float3 nTex = tex.sampleTex(mat.textureIndices2.x, uv).xyz * 2.0 - 1.0;
         float3 Tt = tangent - N * dot(N, tangent);
@@ -244,7 +267,8 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
     }
     float3 coatT;
     float3 coatB;
-    buildAnisotropyFrame(coatN, tangent, coatT, coatB);
+    const bool authoredCoatTangent = dot(mat.geometryCoatTangent.xyz, mat.geometryCoatTangent.xyz) > 0.0;
+    buildAnisotropyFrame(coatN, authoredCoatTangent ? mat.geometryCoatTangent.xyz : tangent, coatT, coatB);
     if (mat.textureIndices2.z != kNoTexture) {
         float2 tDir = tex.sampleTex(mat.textureIndices2.z, uv).xy * 2.0 - 1.0;
         float3 Tuv = tangent - coatN * dot(coatN, tangent);

@@ -379,8 +379,8 @@ colorspace = "lin_rec709_scene"
 emission_luminance = 1.806468
 map_emission_luminance = "emission.png"
 
-[Legacy]
-map_emission_luminance = "legacy.png"
+[Unscaled]
+map_emission_luminance = "unscaled.png"
 
 [Constant]
 emission_luminance = 4.0
@@ -389,15 +389,18 @@ emission_luminance = 4.0
     ASSERT_TRUE(library.load(scratch.dir / "l.materials.toml", Workspace::LinRec709));
     const auto textured = library.get("Textured");
     ASSERT_TRUE(textured.has_value());
-    EXPECT_FALSE(textured->emissiveAsLightSource()) << "no constant-radiance NEE for a textured EDF";
+    EXPECT_FALSE(textured->hasConstantRadiance()) << "no constant-radiance NEE for a textured EDF";
     EXPECT_FLOAT_EQ(textured->gpu().baseMetalnessDiffRough.z, 1.0F) << "BSDF hits own its emission at every depth";
     EXPECT_FLOAT_EQ(textured->gpu().emissionColorLum.w, 1.806468F) << "the authored HDR scale survives";
-    const auto legacy = library.get("Legacy");
-    ASSERT_TRUE(legacy.has_value());
-    EXPECT_FLOAT_EQ(legacy->gpu().emissionColorLum.w, 1.0F) << "legacy maps keep their historical unit scale";
+    // OpenPBR: the luminance of a mapped emitter is the material's scale times the map. The
+    // default scale is zero, so a map without a scale emits nothing; no rescale to one.
+    const auto unscaled = library.get("Unscaled");
+    ASSERT_TRUE(unscaled.has_value());
+    EXPECT_FLOAT_EQ(unscaled->gpu().emissionColorLum.w, 0.0F) << "scale times map: the default scale 0 emits nothing";
+    EXPECT_FALSE(unscaled->hasConstantRadiance());
     const auto constant = library.get("Constant");
     ASSERT_TRUE(constant.has_value());
-    EXPECT_TRUE(constant->emissiveAsLightSource());
+    EXPECT_TRUE(constant->hasConstantRadiance());
     EXPECT_FLOAT_EQ(constant->gpu().baseMetalnessDiffRough.z, 0.0F);
 }
 

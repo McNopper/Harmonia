@@ -109,7 +109,7 @@ EmissiveData buildEmissiveData(const std::vector<std::unique_ptr<Geometry>>& mes
         }
         const GpuMaterial& gpuMat = gpuMaterials[inst.materialIndex];
         const bool hitOnlyTextured = gpuMat.baseMetalnessDiffRough.z > 0.5F;
-        if (!materials[inst.materialIndex].emissiveAsLightSource() && !(forPhotonSource && hitOnlyTextured)) {
+        if (!materials[inst.materialIndex].hasConstantRadiance() && !(forPhotonSource && hitOnlyTextured)) {
             continue;
         }
         if (gpuMat.emissionColorLum.w <= 0.0F) { // NOLINT(cppcoreguidelines-pro-type-union-access)

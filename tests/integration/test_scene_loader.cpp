@@ -490,7 +490,7 @@ TEST(SceneLoader, MaterialTexturePathsPreferTheDeclaringLibraryDirectory) {
                "colorspace = \"lin_rec709_scene\"\n"
                "[Mapped]\n"
                "map_base_color = \"../textures/present.png\"\n"
-               "map_normal = \"../textures/missing.png\"\n";
+               "map_geometry_normal = \"../textures/missing.png\"\n";
     }
     harmonia::scene::MaterialLibrary library;
     ASSERT_TRUE(library.load(root / "materials" / "m.materials.toml"));

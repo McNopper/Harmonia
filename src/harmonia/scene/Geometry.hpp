@@ -107,7 +107,7 @@ class Geometry {
 /// How a mesh's geometry resolves OpenPBR `geometry_opacity` during traversal.
 struct MeshOpacity {
     /// Set when a material placed on this mesh can be less than fully present
-    /// (`geometry_opacity < 1`, or a `map_opacity` cutout mask). Such geometry
+    /// (`geometry_opacity < 1`, or a `map_geometry_opacity` cutout mask). Such geometry
     /// must NOT carry `VK_GEOMETRY_OPAQUE_BIT_KHR`, because the shadow any-hit
     /// has to run for the cutout to attenuate shadow rays (and RayQuery has to
     /// surface it as a candidate in Theia). Fully-present geometry keeps the

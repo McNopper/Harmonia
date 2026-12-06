@@ -21,6 +21,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     mat.textureIndices2 = uint4(kNoTexture, kNoTexture, kNoTexture, kNoTexture);
     mat.textureIndices3 = uint4(kNoTexture, kNoTexture, kNoTexture, kNoTexture);
     mat.textureIndices4 = uint4(kNoTexture, kNoTexture, kNoTexture, kNoTexture);
+    mat.textureIndices5 = uint4(kNoTexture, kNoTexture, kNoTexture, kNoTexture);
     mat.coatColorWeight = float4(1.0, 1.0, 1.0, 0.0);
     mat.transmissionColorWeight = float4(1.0, 1.0, 1.0, 0.0);
     mat.subsurfaceColorWeight = float4(0.8, 0.8, 0.8, 0.0);
