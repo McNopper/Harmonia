@@ -4,7 +4,7 @@ Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. 
 [PLAN.md](PLAN.md), section 9.
 [PLAN.md](PLAN.md), section 9.
 
-## Harmonia v1.1.0-pre-alpha (2026-12-06): prerelease
+## Harmonia v1.1.0-pre-alpha (2026-12-07): prerelease
 
 Minor release that follows Aether v1.1.0-pre-alpha: a material is OpenPBR Surface 1.1.2 exactly,
 and the shared loader and shaders read it as such. It is released together with Aether, Hyperion
