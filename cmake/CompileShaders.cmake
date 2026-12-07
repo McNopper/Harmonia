@@ -8,6 +8,11 @@ include_guard(GLOBAL)
 # Set COMPILE_SLANG_SHADER_ROOT before calling to compile shaders from a
 # different source tree (used when a project is consumed via FetchContent);
 # it defaults to <project>/shaders.
+#
+# Set COMPILE_SLANG_OPTIMIZATION before calling to change the Slang optimizer
+# flags for that call; the default is -O2. A renderer can compile one shader in
+# a call of its own at another level - Theia's GI kernel in continuous
+# integration, whose -O2 compile needs 24 GiB of memory.
 function(compile_slang_shaders target output_dir)
     if(NOT SLANGC_EXECUTABLE)
         message(FATAL_ERROR "SLANGC_EXECUTABLE is not set. Include VulkanSDK.cmake before CompileShaders.cmake.")
@@ -21,6 +26,12 @@ function(compile_slang_shaders target output_dir)
         set(_shader_root "${COMPILE_SLANG_SHADER_ROOT}")
     else()
         set(_shader_root "${CMAKE_SOURCE_DIR}/shaders")
+    endif()
+
+    if(DEFINED COMPILE_SLANG_OPTIMIZATION)
+        set(_optimization "${COMPILE_SLANG_OPTIMIZATION}")
+    else()
+        set(_optimization "-O2")
     endif()
 
     # Build the list of extra -I flags from COMPILE_SLANG_EXTRA_INCLUDE_DIRS.
@@ -96,7 +107,7 @@ function(compile_slang_shaders target output_dir)
                 -target spirv
                 -profile spirv_1_6
                 -matrix-layout-row-major
-                -g0 -O2
+                -g0 ${_optimization}
                 -I "${_shader_root}"
                 ${_extra_include_flags}
                     ${_extra_define_flags}
