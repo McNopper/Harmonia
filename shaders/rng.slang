@@ -110,6 +110,27 @@ RngState makeRngState(uint key, uint frameSampleIndex)
     return state;
 }
 
+/// The OpenPBR presence (geometry_opacity) roll of a surface point within ONE sample:
+/// deterministic in the path seed and the point, so every ray of the sample that touches
+/// the point makes the SAME presence decision - the spec's semantics that "the presence
+/// weight is one decision applied to every ray" (a cutout casts a cutout shadow), and, in
+/// the hybrid raster+trace renderers, the rasterized fragment of a pixel and the traced
+/// primary of the same pixel resolve the same surface identically (no mixed
+/// fragment-direct / behind-indirect pixels). The roll varies with the sample index, so
+/// accumulation is the unbiased stochastic estimate of the presence weight.
+float presenceRoll(RngState pathSeed, float3 surfacePos)
+{
+    uint key = pathSeed.key;
+    key = hashCombine(key, asuint(surfacePos.x));
+    key = hashCombine(key, asuint(surfacePos.y));
+    key = hashCombine(key, asuint(surfacePos.z));
+    RngState state;
+    state.key = rngHash(key);
+    state.index = pathSeed.index;
+    state.dim = 0u;
+    return rngNextFloat(state);
+}
+
 float rngNextFloat(inout RngState state)
 {
     float value = sobolOwenSample(state.index, state.dim, state.key);

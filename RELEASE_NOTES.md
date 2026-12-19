@@ -2,7 +2,26 @@
 
 Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. The complete list of releases is in
 [PLAN.md](PLAN.md), section 9.
-[PLAN.md](PLAN.md), section 9.
+
+## Harmonia v1.2.1-pre-alpha (2026-12-19): prerelease
+
+Patch release: the shared presence-gate roll. The geometry-opacity (presence) decision is now
+ONE roll per (surface point, sample) — `rng.slang::presenceRoll(pathSeed, surfacePos)` —
+consumed by the shared path integrator's gate and by Theia's raster coverage gate, so one
+cutout decision applies to the camera and to every traced ray (a cutout casts a cutout
+shadow). The roll varies with the sample index, so accumulation remains the unbiased estimate
+of the presence weight.
+
+The shared `gpu_types.slang` now pins its struct layouts with compile-time size checks
+(`GpuMaterial` 400 bytes, `GpuVertex` 48) mirroring the CPU `static_assert`s in
+`harmonia/GpuTypes.hpp`: a renderer shader with a duplicated, drifted struct copy fails the
+shader build instead of silently mis-reading buffers (the class of bug behind Theia's
+playground routing glitch).
+
+Verification: 448/448 tests pass; the torn cutout chips of the Shader Playground scissors/mug
+view are gone; the Theia repeat-run noise floor on that view measures 1.80/1.27 raw/blurred
+mean|Δ|. The Aether pin moves to v1.2.1-pre-alpha (the dragon-class asset migration). It is a
+prerelease and is released together with Aether, Hyperion and Theia v1.2.1-pre-alpha.
 
 ## Harmonia v1.2.0-pre-alpha (2026-12-19): prerelease
 

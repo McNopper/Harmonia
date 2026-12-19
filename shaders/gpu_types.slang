@@ -14,6 +14,7 @@ struct GpuVertex {
     float  tangentZ;    ///< Tangent vector Z component (world space)
     float  bitangentSign; ///< ±1 handedness: B = sign × (N × T)
 };
+typedef float GpuVertexSizeCheck[(sizeof(GpuVertex) == 48) ? 1 : -1]; ///< pinned to the CPU assert in harmonia/GpuTypes.hpp
 
 struct GpuMaterial {
     float4 baseColorWeight;
@@ -44,6 +45,7 @@ struct GpuMaterial {
     float4 geometryCoatNormal;
     float4 geometryCoatTangent;
 };
+typedef float GpuMaterialSizeCheck[(sizeof(GpuMaterial) == 400) ? 1 : -1]; ///< pinned to the CPU assert in harmonia/GpuTypes.hpp
 
 /// Tagged-union emissive descriptor for NEE direct sampling (std430, 80 bytes = 5×float4).
 /// Edge vectors and emission components share float4 w-channels to avoid padding.

@@ -840,7 +840,11 @@ void integrateSurface<T : ITracer>(
     //    ray continues straight through with no interaction: neither its BSDF nor its EDF is
     //    evaluated. `passedThrough` tells the caller this consumed no bounce (a null interaction).
     float opacity = saturate(surf.mat.opacityFlagsPad.x);
-    if (randFloat(state.seed) < (1.0 - opacity)) {
+    // The presence decision is ONE roll per (point, sample): the camera fragment, the
+    // traced primary and the shadow/continuation rays of the sample agree on whether the
+    // surface is present (rng.slang presenceRoll - the spec's "one decision applied to
+    // every ray"). Unbiased: the roll varies with the sample index.
+    if (presenceRoll(state.seed, surf.position) < (1.0 - opacity)) {
         float3 fwd = -surf.wo; // original forward (WorldRayDirection), already unit-length
         state.nextOrigin    = numericalRayOrigin(surf.position, surf.geoNormal, fwd, kNullInteractionEpsilon);
         state.nextDirection = fwd;
