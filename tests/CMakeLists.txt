@@ -15,6 +15,7 @@ add_executable(harmonia_unit_tests
     unit/test_procedural_geometry.cpp
     unit/test_emissive.cpp
     unit/test_device_fault.cpp
+    unit/test_pipeline_creation_feedback.cpp
     unit/test_camera_assembly.cpp
     unit/test_scene_lights.cpp
     unit/test_scene_evaluation.cpp
@@ -53,6 +54,7 @@ add_executable(harmonia_component_tests
     component/test_perf4_reorder_probe.cpp
     component/test_pipeline_binary_probe.cpp
     component/test_pipeline_binary_cache.cpp
+    component/test_one_shot_timeout.cpp
     component/test_tlas_refit.cpp
     component/test_skin_runtime.cpp
     component/test_deform_gpu.cpp
@@ -156,6 +158,7 @@ compile_slang_shaders(harmonia_bsdf_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/sh
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part09"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part10"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/parity_batch1_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_cycles_probe.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/medium_state_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/aces_test.slang")
 unset(COMPILE_SLANG_EXTRA_DEPENDS)

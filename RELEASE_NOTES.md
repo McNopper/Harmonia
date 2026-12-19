@@ -4,6 +4,22 @@ Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. 
 [PLAN.md](PLAN.md), section 9.
 [PLAN.md](PLAN.md), section 9.
 
+## Harmonia v1.2.0-pre-alpha (2026-12-19): prerelease
+
+Minor release: the shared OpenPBR BSDF fix set and the Vulkan capability wave. Coated
+thin-wall directional energy is conservative and the smooth absorbing sheet uses exact
+two-interface transport: the thin-glass transmission follows the reference Kulla-Conty
+transmission-alpha remap with its 1/E energy scale, the thin-sheet ladder tints only the
+initial reflection, the reflection-side Kulla-Conty darkening keys on the closure color,
+the GGX directional albedo takes its exact smooth-mirror limit, and the coat's base
+attenuation (1-Ecoat) is modelled by the evaluated coat lobe itself.
+
+Verification: 171/171 tests pass (one opt-in DN3M4 skip); the coated thin-wall energy gate
+is green against the Cycles flat-quad furnace (full-jar G at 60 degrees 0.9954 vs 0.9919);
+the mode-65 pdf is derived and float32-bit-exact; the Adobe Eclair case-13 coated row
+matches the Cycles f93 parity target to 0.1%; two independent no-hacks audits find no
+hacks; the architecture gate (all four repositories) and the dead-code gates are clean.
+
 ## Harmonia v1.1.0-pre-alpha (2026-12-07): prerelease
 
 Minor release that follows Aether v1.1.0-pre-alpha: a material is OpenPBR Surface 1.1.2 exactly,

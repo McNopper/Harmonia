@@ -1013,7 +1013,7 @@ where the row says so, the feature bit is supported. The flag is a member of
 | `VK_KHR_present_id` with `VK_KHR_present_id2` | `presentIdSupported` | Each present is tagged with a monotonically increasing ID |
 | `VK_KHR_present_wait` with `VK_KHR_present_wait2` | `presentWaitSupported` | Wait until a given present is on screen (`Swapchain::waitForPresent`) |
 | `VK_KHR_present_mode_fifo_latest_ready` | `fifoLatestReadySupported` | V-synced presentation of the latest completed image (lower latency) |
-| `VK_EXT_device_fault` | `deviceFaultSupported` | After a device loss: logs the fault description, the fault addresses and the vendor entries and writes the vendor blob as `device_fault_<timestamp>.bin` |
+| `VK_KHR_device_fault` | `deviceFaultSupported` | After a device loss: logs every fault report (flags, description, fault and instruction addresses, vendor entry) and writes the vendor blob as `device_fault_<timestamp>.bin` |
 | `VK_EXT_device_address_binding_report` | `addressBindingReportSupported` | Logs every buffer and image binding address so that the addresses in a fault report can be matched to resources |
 | `VK_KHR_swapchain_maintenance1` | `swapchainMaintenance1Supported` | Present fences and image release on resize, so the old swapchain is retired without waiting for the whole device. Without it the resize path waits for the device to become idle |
 | `VK_EXT_memory_budget` | `memoryBudgetSupported` | Logs each heap's budget and usage at start-up; warns before a capture when a device-local heap is above 90 percent of its budget |

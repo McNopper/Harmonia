@@ -32,7 +32,7 @@ struct SupportedFeatures {
     VkPhysicalDevicePresentId2FeaturesKHR presentIdV2{};
     VkPhysicalDevicePresentWait2FeaturesKHR presentWaitV2{};
     VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR fifoLatestReady{};
-    VkPhysicalDeviceFaultFeaturesEXT fault{};
+    VkPhysicalDeviceFaultFeaturesKHR fault{};
     VkPhysicalDeviceAddressBindingReportFeaturesEXT addressBindingReport{};
     VkPhysicalDeviceVulkan14Features features14{};
     VkPhysicalDeviceVulkan13Features features13{};
@@ -112,7 +112,7 @@ struct EnabledFeatures {
     VkPhysicalDevicePresentId2FeaturesKHR presentIdV2{};
     VkPhysicalDevicePresentWait2FeaturesKHR presentWaitV2{};
     VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR fifoLatestReady{};
-    VkPhysicalDeviceFaultFeaturesEXT fault{};
+    VkPhysicalDeviceFaultFeaturesKHR fault{};
     VkPhysicalDeviceAddressBindingReportFeaturesEXT addressBindingReport{};
     VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR addressCommands{};
     VkPhysicalDeviceRobustness2FeaturesKHR robustness2{};

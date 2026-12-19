@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "harmonia/core/Logger.hpp"
 #include "harmonia/core/OneShot.hpp"
 
 namespace harmonia::core {
@@ -86,7 +87,7 @@ std::expected<VkCommandBuffer, VkResult> CommandPool::beginOneShot() const {
     return *cmdResult;
 }
 
-VkResult CommandPool::endOneShot(VkCommandBuffer cmd) const noexcept {
+VkResult CommandPool::endOneShot(VkCommandBuffer cmd, std::uint64_t timeoutNs) const noexcept {
     if (m_device == VK_NULL_HANDLE || m_pool == VK_NULL_HANDLE || m_queue == VK_NULL_HANDLE || cmd == VK_NULL_HANDLE) {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
@@ -107,9 +108,20 @@ VkResult CommandPool::endOneShot(VkCommandBuffer cmd) const noexcept {
 
     result = harmonia::core::submitOneShot(m_queue, cmd, semaphore, 1);
     if (result == VK_SUCCESS) {
-        result = harmonia::core::waitTimelineSemaphore(m_device, semaphore, 1);
+        result = harmonia::core::waitTimelineSemaphore(m_device, semaphore, 1, timeoutNs);
     }
 
+    if (result == VK_TIMEOUT) {
+        // Bounded completion (OneShot.hpp): the submission did not retire in time - a
+        // stuck dispatch (the GI-kernel codegen cliff, Theia/PLAN.md known limitation 9).
+        // The work is STILL IN FLIGHT: do not quiesce (vkDeviceWaitIdle would block on
+        // the same wave), do not free or destroy anything. Fail closed and loudly; the
+        // caller treats this as a fatal frame error and process teardown retires the device.
+        Logger::error("CommandPool: one-shot submission did not retire within {} ns - a stuck dispatch? "
+                      "failing closed (the submission stays in flight)",
+                      timeoutNs);
+        return VK_TIMEOUT;
+    }
     if (result != VK_SUCCESS) {
         // A failed host wait is not completion. The semaphore and command buffer
         // must outlive any successful submission, even when waiting ran out of memory.

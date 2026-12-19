@@ -13,7 +13,7 @@ class DebugUtils {
 
     /// VK16: dedicated messenger recording VK_EXT_device_address_binding_report binding
     /// events (INFO severity, DEVICE_ADDRESS_BINDING message type only). The events make
-    /// the addresses in a VK_EXT_device_fault report correlate-able to named resources.
+    /// the addresses in a VK_KHR_device_fault report correlate-able to named resources.
     [[nodiscard]] static std::expected<DebugUtils, VkResult> createAddressBinding(VkInstance instance);
 
     /// Canonical messenger create-info (severity/type mask + Harmonia callback).

@@ -53,7 +53,7 @@ namespace harmonia::vulkan_init {
     s.presentWaitV2.pNext = &s.fifoLatestReady;
     // VK16: device-lost forensics — the fault features ride the supported chain
     // between the present trio and the MOD5/VK14 tail (addressCommands …).
-    s.fault.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+    s.fault.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR;
     s.addressBindingReport.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT;
     s.fault.pNext = &s.addressBindingReport;
     s.addressBindingReport.pNext = &s.addressCommands;
@@ -140,10 +140,12 @@ namespace harmonia::vulkan_init {
                         &supported.fifoLatestReady.presentModeFifoLatestReady,
                         &info.fifoLatestReadySupported,
                         &CapabilityFlags::fifoLatestReadySupported},
-        // VK16: device-lost forensics — both EXT, cross-vendor. Probe the deviceFault
+        // VK16: device-lost forensics — KHR device_fault (the reworked API that
+        // replaces VK_EXT_device_fault; the EXT path is deleted) and EXT
+        // address_binding_report, both cross-vendor. Probe the deviceFault
         // feature bit; deviceFaultVendorBinary is enabled per-feature at enable time
         // (the raw vendor blob dump needs it).
-        CapabilityProbe{{VK_EXT_DEVICE_FAULT_EXTENSION_NAME, nullptr},
+        CapabilityProbe{{VK_KHR_DEVICE_FAULT_EXTENSION_NAME, nullptr},
                         &supported.fault.deviceFault,
                         &info.deviceFaultSupported,
                         &CapabilityFlags::deviceFaultSupported},
@@ -421,11 +423,14 @@ namespace harmonia::vulkan_init {
     features.fifoLatestReady.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR;
     features.fifoLatestReady.presentModeFifoLatestReady = capabilities.fifoLatestReadySupported ? VK_TRUE : VK_FALSE;
 
-    // VK16: device-lost forensics (VK_EXT_device_fault + VK_EXT_device_address_binding_report)
+    // VK16: device-lost forensics (VK_KHR_device_fault + VK_EXT_device_address_binding_report)
     // ride the optional tail after the present trio. Conservative enable: `deviceFault` is
     // what the retrieval path needs; `deviceFaultVendorBinary` additionally gates the raw
-    // vendor blob dump. Only an enabled extension contributes its feature struct (convention).
-    features.fault.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+    // vendor blob dump. The KHR extension's `deviceFaultReportMasked` and
+    // `deviceFaultDeviceLostOnMasked` stay off — no consumer in the family (and not
+    // supported on the reference driver). Only an enabled extension contributes its
+    // feature struct (convention).
+    features.fault.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR;
     features.fault.deviceFault = capabilities.deviceFaultSupported ? VK_TRUE : VK_FALSE;
     features.fault.deviceFaultVendorBinary =
         (capabilities.deviceFaultSupported && supported.fault.deviceFaultVendorBinary == VK_TRUE) ? VK_TRUE : VK_FALSE;

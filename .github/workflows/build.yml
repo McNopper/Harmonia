@@ -54,6 +54,12 @@ jobs:
           # and trusted-local XML parsing (B314/B405); B101 assert = test style
           bandit -r tools/ -q --skip B101,B314,B404,B405,B603,B607
 
+      - name: vcpkg advisories (OSV)
+        # §3 dependency-vulnerability gate: the pinned dependency closure of
+        # vcpkg.json against the OSV vcpkg ecosystem (fail-closed; the tool's
+        # control probe proves the query path on every run).
+        run: python tools/check_vcpkg_advisories.py
+
       - name: actionlint
         run: actionlint .github/workflows/build.yml
 
@@ -165,7 +171,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${ runner.temp }/vulkan-sdk
-          key: vulkan-sdk-windows-v1
+          # v2: a v1 cache holds SDK 1.4.363.1; the family builds on 1.4.370.0 (Slang 2026.23.1).
+          key: vulkan-sdk-windows-v2
 
       # Official LunarG zip - the chocolatey community feed proved unreliable
       # mid-CI ("Unable to find package vulkan-sdk", 3 retries all failed).
@@ -240,7 +247,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/vulkan-sdk
-          key: vulkan-sdk-linux-v1
+          # v2: a v1 cache holds SDK 1.4.363.1; the family builds on 1.4.370.0 (Slang 2026.23.1).
+          key: vulkan-sdk-linux-v2
 
       - name: Install Vulkan SDK (Linux)
         if: runner.os == 'Linux'

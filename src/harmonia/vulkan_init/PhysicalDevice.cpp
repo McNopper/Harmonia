@@ -156,8 +156,9 @@ std::expected<PhysicalDeviceInfo, VkResult> PhysicalDevice::select(VkInstance in
         info.opacityMicromapSupported = hasOpacityMicromapSupport(device);
         info.pageableMemorySupported = hasExtension(device, VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
         info.calibratedTimestampsSupported = hasExtension(device, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
-        // VK16 device-lost forensics: both EXT, cross-vendor.
-        info.deviceFaultSupported = hasExtension(device, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        // VK16 device-lost forensics: KHR device_fault (reworked API, replaces the EXT
+        // extension) + EXT address binding report. Both cross-vendor.
+        info.deviceFaultSupported = hasExtension(device, VK_KHR_DEVICE_FAULT_EXTENSION_NAME);
         info.addressBindingReportSupported = hasExtension(device, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME);
         // MOD4 v1: swapchain_maintenance1 (extension-only probe here; the feature bit is
         // gated in Context's probe table). Fence/release half: per-present fences +

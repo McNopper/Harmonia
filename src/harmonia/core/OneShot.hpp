@@ -41,9 +41,31 @@ namespace harmonia::core {
     return vkCreateSemaphore(device, &semaphoreInfo, nullptr, semaphore);
 }
 
+/// Bounded host wait (fail closed, never hang): one-shot submissions are small -
+/// uploads, readbacks and test frames; the heaviest measured is ~2 s - and an unbounded
+/// wait turns a stuck dispatch (the GI-kernel codegen cliff, Theia/PLAN.md known
+/// limitation 9: a wave that never retires) into an infinite silent hang. 60 s is ~30x
+/// the measured headroom. On VK_TIMEOUT the submission is STILL IN FLIGHT: never free or
+/// destroy its resources, report the timeout as a fatal error and let process teardown
+/// retire the device.
+inline constexpr std::uint64_t kCompletionWaitTimeoutNs = 60ULL * 1000ULL * 1000ULL * 1000ULL;
+
+/// Bounded pipeline creation (fail closed, never hang). Creations legitimately degrade
+/// when the same pipeline is rebuilt within one process - the driver re-JITs without a
+/// usable pipeline-binary key and each rebuild is slower: measured 42 ms -> 2380 ms ->
+/// minutes for successive `hyperion.rtPipeline` rebuilds (2026-12-18) - and a true driver
+/// JIT hang (the codegen cliff, Theia/PLAN.md known limitation 9) never returns at all.
+/// 600 s is several times the worst legitimate rebuild observed; past it the creation is
+/// abandoned and reported as fatal.
+inline constexpr std::uint64_t kCreationWaitTimeoutNs = 600ULL * 1000ULL * 1000ULL * 1000ULL;
+
 /// Host-side wait for a timeline semaphore to reach @p value (replaces vkWaitForFences).
-[[nodiscard]] inline VkResult
-waitTimelineSemaphore(VkDevice device, VkSemaphore semaphore, std::uint64_t value) noexcept {
+/// Bounded by @p timeoutNs (kCompletionWaitTimeoutNs by default); returns VK_TIMEOUT
+/// when the value is not reached in time.
+[[nodiscard]] inline VkResult waitTimelineSemaphore(VkDevice device,
+                                                    VkSemaphore semaphore,
+                                                    std::uint64_t value,
+                                                    std::uint64_t timeoutNs = kCompletionWaitTimeoutNs) noexcept {
     const VkSemaphoreWaitInfo waitInfo{
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
         .pNext = nullptr,
@@ -52,7 +74,7 @@ waitTimelineSemaphore(VkDevice device, VkSemaphore semaphore, std::uint64_t valu
         .pSemaphores = &semaphore,
         .pValues = &value,
     };
-    return vkWaitSemaphores(device, &waitInfo, ~0ULL);
+    return vkWaitSemaphores(device, &waitInfo, timeoutNs);
 }
 
 /// One-shot submit: @p cmd is submitted to @p queue; @p timelineSemaphore is signalled

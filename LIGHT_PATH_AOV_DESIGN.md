@@ -1,10 +1,13 @@
 # Light-Path AOV Decomposition — design (shared: Hyperion + Theia)
 
-Status: **core implemented + tested** (Harmonia `path_integrator.slang`: `AovBuckets`, routing
+Status: **core + both outputs implemented** (Harmonia `path_integrator.slang`: `AovBuckets`, routing
 helpers, depth-0 lobe classification, and tagging at the emission + 3 NEE sites; conservation
-unit test `BsdfMeasure_AovConservationAndRouting` green, full suite 167/167). The estimator is
-bit-identical with the AOV off. **Output wiring (Hyperion EXR / Theia storage) is not yet
-built** — see §Scope. Owner scope: Harmonia (shared estimator) + Hyperion (offline output) +
+unit test `BsdfMeasure_AovConservationAndRouting` green. Hyperion writes the eight buckets to
+`<stem>_aov.exr` via `--aov`. Theia decomposes the shared walk through the `aovMain` second
+dispatch - §Theia - and the same capture writes the same EXR; its conservation contract is
+gated by `SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy`). The estimator is
+bit-identical with the AOV off. **v1 scope boundaries (Theia)** are recorded in §Theia below.
+Owner scope: Harmonia (shared estimator) + Hyperion (offline output) +
 Theia (real-time output). Conventions live in each repo's `AGENTS.md`.
 
 ## Why
@@ -80,28 +83,57 @@ This decomposition is exactly what the parity investigation needed: the localize
 
 ### Theia — real-time output
 
-- Write the buckets as storage images (`R16G16B16A16F`, RGBA pairs for the 6 direct/indirect
-  buckets + environment + emit), gated behind the same `aovEnabled` push constant. **Production
-  path cost = 0** when off; in debug mode the cost is extra RT bandwidth only.
-- **Vulkan (core/KHR/EXT only):** storage-image writes and multiple render targets are core;
-  no vendor extension, no fallback path — satisfies the "cross-vendor, no vendor extension" rule.
+**Landed 2026-12-18 via the second-dispatch design.** The production megakernel's compile
+inputs are untouched (`shaders/gi.comp.slang` is git-clean against its commit - the codegen
+cliff of `Theia/PLAN.md` known limitation 9 rejects any perturbation of that kernel); the
+AOV walk lives in `shaders/gi_aov.comp.slang`, compiled TOGETHER WITH `gi.comp.slang` as one
+module into its own `gi.comp.aovMain.spv` (a Theia-local custom command) and dispatched
+once per frame only when `--aov` / `GiPass::Config::aov` is set. The buckets live on their
+OWN descriptor set (`[[vk::binding(0, 1)]]`) in the host-readable layout Hyperion uses
+(8 × float4 per pixel, GPU_TO_CPU) - the production set-0 layout stays at its proven 36
+bindings because growing it flips the driver's pipeline JIT into a pathological regime
+(PLAN limitation 9) - and the shared capture (`AppOffscreen`) writes the identical
+`<stem>_aov.exr` through the identical `saveExrAov`. **Gated**: `SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy` runs 8
+frames and asserts every pixel's conservation flag is zero (the eight buckets sum to the
+walk's radiance on every frame) and the buckets are populated. The diagnostic kernel's
+first pipeline JIT is in the driver's slow class (~300 s measured; the cliff's true nature
+is quasi-unbounded JIT time, not a deadlock); the production kernel's JIT stays fast.
+
+**v1 scope (Theia): the buckets decompose the shared walk** — every contribution the
+shared `integrateSurface` makes inside `estimateGiSample` (emission, the three NEE sites,
+and the indirect continuations), folded per sample with the same weights as the radiance.
+Σ buckets == the GI term `main` adds (`(sumIndirect + sumEnvNee) / samples`) exactly in
+estimator-pure capture (the presentation firefly clamp is off there). Outside the v1
+decomposition, recorded for v2: the forward raster base (primary emission + raster
+direct), the ReSTIR DI/PT reservoir direct term, the path-reservoir/replay candidates
+(their compact records would have to carry buckets), and the primary env NEE that
+`estimateGiSample` computes outside `integrateSurface`. The default ReSTIR-PT
+configuration therefore shows walk-free buckets; the alignment readout runs the classic
+shared-estimator configuration (`--no-restir-pt --no-restir-pt-path`).
 
 ## Tests
 
 - **Unit** (`BsdfMeasure_*` harness): AOV conservation (`Σ buckets == beauty`); per-lobe `direct`
   split matches `evalBSDF`'s lobe decomposition.
+- **Host contracts (Theia, `test_light_path_aov.cpp`)**: the `aovEnabled` word keeps the
+  dead `restirPtEnabled` slot (offset 216, block 256 bytes); the shader gates its writes on
+  exactly that word and writes all eight buckets.
 - **GPU**: Theia AOV == Hyperion AOV for the same scene/seed (shared estimator → by construction;
-  assert it to catch renderer-integration drift).
+  assert it to catch renderer-integration drift). The v1 comparison runs the classic
+  shared-estimator configuration (§Theia).
 - **Parity**: Hyperion AOV == Cycles AOV for the f93 meetmat reference. Expected first result:
   `diffuse_indirect` on the nook is ~4× low — the defect this session localized manually.
 
 ## Scope / order
 
 1. Harmonia: `AovBuckets` + `aovComponent` + tagging in `integrateSurface` (gated, no estimator
-   change). Land with the conservation unit test.
-2. Hyperion: multilayer-EXR writer + `--aov`.
-3. Theia: storage-image output + `aovEnabled`.
+   change). Land with the conservation unit test. — done
+2. Hyperion: multilayer-EXR writer + `--aov`. — done
+3. Theia: bucket output + `aovEnabled` (buffer + shared EXR writer; §Theia for the v1 scope).
+   Landed 2026-12-18 as the `aovMain` second dispatch - the production kernel untouched.
 4. Compare against a Cycles AOV export (the original option-1 ask) to close the loop.
+5. v2: carry buckets through the reservoir/replay records and tag the raster base and the
+   out-of-band primary terms (§Theia).
 
 ## Note on Cycles AOVs (the comparison side)
 

@@ -47,6 +47,12 @@ namespace harmonia::core {
 ///
 /// Threading: init-time use, single-threaded (matches every current consumer).
 ///
+/// Diagnosability: every creation runs under the core pipeline-creation
+/// feedback (VkPipelineCreationFeedbackCreateInfo, core since Vulkan 1.3) and
+/// logs the driver's own duration and flags — the start-up cost of a heavy
+/// pipeline (Theia's GI kernel) is read from these lines, not from wall-clock
+/// anecdotes (PLAN §5.8).
+///
 /// Opt-in: the App creates the cache when HARMONIA_PIPELINE_BINARY_CACHE=<dir>
 /// is set and the extension is present; DeviceContext::pipelineBinaryCache then
 /// exposes it to the creation sites. Without the env var nothing changes.
@@ -128,6 +134,12 @@ class PipelineBinaryCache {
     std::filesystem::path m_directory;
     mutable Receipts m_receipts{};
 };
+
+/// One pipeline-creation feedback's flags decoded for the diagnostics log
+/// (pipeline creation feedback is core since Vulkan 1.3). The label strings are
+/// the output contract of the per-creation "created in … ms" lines and are
+/// covered by unit tests (tests/unit/test_pipeline_creation_feedback.cpp).
+[[nodiscard]] std::string creationFeedbackLabel(VkPipelineCreationFeedbackFlags flags);
 
 } // namespace harmonia::core
 

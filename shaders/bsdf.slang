@@ -31,6 +31,26 @@ bool isDeltaSolidDielectricReflection(GpuMaterial mat, bool solidExiting, float 
     return abs(eta - 1.0) > 1.0e-6;
 }
 
+/// Thin-glass alpha pair (OPENPBR_PARITY_PLAN.md Phase A1). Reflection keeps the raw
+/// isotropic sqr(roughness) alpha (Cycles f93 closure.h:389); the TRANSMISSION lobe carries
+/// the Kulla-Conty sharpening remap (Cycles f93 bsdf_microfacet.h:1544-1547; Kulla-Conty
+/// 2017 p.32 where "3.7" is a typo for 1.7*2 = 3.4). Eta is the modulated coat-relative
+/// specular IOR - Cycles' thin-glass closure ior. eval/pdf/sample each carry their own copy
+/// of the alpha block, so this pair keeps the flipped lobe consistent everywhere.
+void openpbrThinGlassAlphas(GpuMaterial mat, bool solidExiting, float baseRough,
+                            out float alphaX, out float alphaY,
+                            out float transmissionAlphaX, out float transmissionAlphaY)
+{
+    const float thinAlpha = max(sqr(baseRough), 1.0e-8);
+    const float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
+        max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
+        solidExiting ? 0.0 : saturate(mat.coatColorWeight.w));
+    alphaX = thinAlpha;
+    alphaY = thinAlpha;
+    transmissionAlphaX = saturate(thinAlpha * 3.4 * (eta - 1.0) * sqr(eta - 0.5) / (sqr(eta) * eta));
+    transmissionAlphaY = transmissionAlphaX;
+}
+
 float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 B, float3 cN, float3 cT, float3 cB, bool exiting = false, bool importance = false)
 {
     float3 Ns;
@@ -97,15 +117,9 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         // Cycles f93 thin-glass (closure.h:389): reflection and transmission both use
         // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
         // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
-        // Cycles additionally applies a Kulla-Conty transmission-alpha remap (~0.307 for the
-        // jar); it is intentionally NOT applied here because it sharpens transmission without
-        // Harmonia's analytic GGX compensation re-normalizing (0.6% energy inflation) and buys
-        // only +0.0001 SSIM. It needs the GGX-compensation/LUT alignment first.
-        const float thinAlpha = max(sqr(baseRough), 1.0e-8);
-        alphaX = thinAlpha;
-        alphaY = thinAlpha;
-        transmissionAlphaX = thinAlpha;
-        transmissionAlphaY = thinAlpha;
+        // A1 applied 2026-12-18: the Kulla-Conty transmission-alpha remap (see the helper).
+        openpbrThinGlassAlphas(mat, solidExiting, baseRough, alphaX, alphaY,
+                               transmissionAlphaX, transmissionAlphaY);
     } else {
         computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
         computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
@@ -264,17 +278,27 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
             // R/T ladder for rough sheets as well as smooth ones (Cycles f93
             // bsdf_microfacet.h:1452-1515); the absolute refraction eta remains
             // in tint below, but using it for the ladder would make R+T exceed one.
-            const float3 tint = openpbrThinWallTransmissionTint(transColor, woL.z, transmissionEtaS);
+            // A3: the absorption path uses the modulated coat-relative eta (Cycles'
+            // thin-glass closure ior). A2: the specular_color tint is inside the ladder.
+            const float3 absorption = openpbrThinWallTransmissionTint(transColor, woL.z, eta);
             float3 absorbingR;
             float3 absorbingT;
-            openpbrSmoothThinWallCoefficients(eta, woL.z, tint, absorbingR, absorbingT);
+            openpbrSmoothThinWallCoefficients(
+                eta, woL.z, absorption, saturate3(mat.specularColorWeight.xyz), absorbingR, absorbingT);
             const float3 coefficient = absorbingT;
             // The coefficient is constant over the flipped lobe. Use the same single-scattering
             // GGX lobe as Adobe's ConstantReflectionCoefficient: Fresnel-keyed compensation can
             // push a near-unit window transmittance above one and violate the directional-albedo
             // bound. The rough thin-wall approximation conserves or loses energy, never creates it.
-            result += transmissionLayerScale * transmissionWeight * evalReflectionMicrofacetWithFresnel(
-                coefficient, coefficient, woL, wiReflected, transmissionAlphaX, transmissionAlphaY, false);
+            // A1: Cycles scales the thin-glass transmission lobe by energy_scale = 1/E(mu,alpha_t)
+            // (bsdf_microfacet.h:633-690 with Fss = 1 -> energy_scale = 1 + (1-E)/E = 1/E; mu is
+            // the view side). E is the white-furnace GGX directional albedo at the REMAPPED alpha
+            // (== Cycles' ggx_E LUT; mx_ggx_dir_albedo matches it).
+            const float thinEnergyScale =
+                1.0 / max(mx_ggx_dir_albedo_limit_corrected(saturate(woL.z), transmissionAlphaX), 1.0e-3);
+            result += transmissionLayerScale * transmissionWeight * thinEnergyScale *
+                evalReflectionMicrofacetWithFresnel(
+                    coefficient, coefficient, woL, wiReflected, transmissionAlphaX, transmissionAlphaY, false);
         } else {
             // A2: Use the OpenPBR-correct specular microfacet BTDF (GGX VNDF), including its
             // refraction Jacobian and radiance/importance transport factor. Dispersion evaluates
@@ -351,15 +375,9 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
         // Cycles f93 thin-glass (closure.h:389): reflection and transmission both use
         // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
         // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
-        // Cycles additionally applies a Kulla-Conty transmission-alpha remap (~0.307 for the
-        // jar); it is intentionally NOT applied here because it sharpens transmission without
-        // Harmonia's analytic GGX compensation re-normalizing (0.6% energy inflation) and buys
-        // only +0.0001 SSIM. It needs the GGX-compensation/LUT alignment first.
-        const float thinAlpha = max(sqr(baseRough), 1.0e-8);
-        alphaX = thinAlpha;
-        alphaY = thinAlpha;
-        transmissionAlphaX = thinAlpha;
-        transmissionAlphaY = thinAlpha;
+        // A1 applied 2026-12-18: the Kulla-Conty transmission-alpha remap (see the helper).
+        openpbrThinGlassAlphas(mat, solidExiting, baseRough, alphaX, alphaY,
+                               transmissionAlphaX, transmissionAlphaY);
     } else {
         computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
         computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
@@ -552,15 +570,9 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         // Cycles f93 thin-glass (closure.h:389): reflection and transmission both use
         // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
         // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
-        // Cycles additionally applies a Kulla-Conty transmission-alpha remap (~0.307 for the
-        // jar); it is intentionally NOT applied here because it sharpens transmission without
-        // Harmonia's analytic GGX compensation re-normalizing (0.6% energy inflation) and buys
-        // only +0.0001 SSIM. It needs the GGX-compensation/LUT alignment first.
-        const float thinAlpha = max(sqr(baseRough), 1.0e-8);
-        alphaX = thinAlpha;
-        alphaY = thinAlpha;
-        transmissionAlphaX = thinAlpha;
-        transmissionAlphaY = thinAlpha;
+        // A1 applied 2026-12-18: the Kulla-Conty transmission-alpha remap (see the helper).
+        openpbrThinGlassAlphas(mat, solidExiting, baseRough, alphaX, alphaY,
+                               transmissionAlphaX, transmissionAlphaY);
     } else {
         computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
         computeAlpha(effSpecRough, baseAniso, transmissionAlphaX, transmissionAlphaY);
@@ -739,8 +751,9 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         float3 smoothT = 0.0.xxx;
         if (smoothThin) {
             const float3 absorption = openpbrThinWallTransmissionTint(
-                mat.transmissionColorWeight.xyz, woL.z, transmissionEtaS);
-            openpbrSmoothThinWallCoefficients(eta, woL.z, absorption, smoothR, smoothT);
+                mat.transmissionColorWeight.xyz, woL.z, eta);
+            openpbrSmoothThinWallCoefficients(
+                eta, woL.z, absorption, saturate3(mat.specularColorWeight.xyz), smoothR, smoothT);
             if (glassMode) {
                 // Full glass has no separate specular lobe. Any categorical PDF is
                 // valid when each RGB conditional divides by its actual probability.

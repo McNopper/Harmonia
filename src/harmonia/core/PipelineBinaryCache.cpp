@@ -1,13 +1,23 @@
 #include "harmonia/core/PipelineBinaryCache.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <queue>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "harmonia/core/Logger.hpp"
+#include "harmonia/core/OneShot.hpp"
 
 namespace harmonia::core {
 namespace {
@@ -133,6 +143,195 @@ void detachNode(const void*& headSlot, void* node, const void* prevTail) {
     }
 }
 
+/// Chains VkPipelineCreationFeedbackCreateInfo (core since Vulkan 1.3) around
+/// one create call and detaches it on scope exit — the caller's pNext must
+/// survive untouched. Diagnosability only: the creation itself is unchanged.
+/// Stage feedback is omitted (count 0); the pipeline-level duration is the
+/// measurement.
+template <typename CreateInfo> class CreationFeedbackChain {
+  public:
+    explicit CreationFeedbackChain(CreateInfo& info) noexcept
+        : m_info(info), m_prevTail(appendNode(info.pNext, &m_feedbackInfo)) {}
+    CreationFeedbackChain(const CreationFeedbackChain&) = delete;
+    CreationFeedbackChain& operator=(const CreationFeedbackChain&) = delete;
+    ~CreationFeedbackChain() { detachNode(m_info.pNext, &m_feedbackInfo, m_prevTail); }
+
+    [[nodiscard]] const VkPipelineCreationFeedback& feedback() const noexcept { return m_feedback; }
+
+  private:
+    CreateInfo& m_info;
+    VkPipelineCreationFeedback m_feedback{};
+    VkPipelineCreationFeedbackCreateInfo m_feedbackInfo{.sType =
+                                                            VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO,
+                                                        .pNext = nullptr,
+                                                        .pPipelineCreationFeedback = &m_feedback,
+                                                        .pipelineStageCreationFeedbackCount = 0,
+                                                        .pPipelineStageCreationFeedbacks = nullptr};
+    const void* m_prevTail;
+};
+
+/// The driver's report of one creation, one log line: duration and flags when
+/// valid, an explicit notice when the implementation reported nothing.
+void logCreationFeedback(const char* debugName, const VkPipelineCreationFeedback& feedback) {
+    if ((feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) != 0U) {
+        Logger::info("PipelineBinaryCache: '{}' created in {:.3f} ms ({})",
+                     debugName,
+                     static_cast<double>(feedback.duration) * 1e-6,
+                     creationFeedbackLabel(feedback.flags));
+    } else {
+        Logger::info("PipelineBinaryCache: '{}' created (driver reported no feedback)", debugName);
+    }
+}
+
+/// One vkCreate*Pipelines call with the feedback chain around it: identical
+/// creation, the driver's report logged afterwards.
+/// Bounded pipeline creation (fail closed, never hang). `vkCreate*Pipelines` is a
+/// synchronous driver-JIT call without a timeout, and pathological SPIR-V codegen can make
+/// it never return (the GI-kernel codegen cliff - Theia/PLAN.md known limitation 9: one
+/// core spinning inside the driver, the GPU idle, no validation message). Creations run on
+/// ONE persistent worker thread (the driver's JIT misbehaves when successive creations
+/// arrive on fresh threads - measured 2026-12-18), and each waits at most
+/// kCreationWaitTimeoutNs. On timeout the worker is poisoned (it is stuck inside the
+/// driver forever): that creation and every later one report an immediate error instead of
+/// waiting again, and nothing the stuck call references may be freed or reused - the
+/// caller treats this as fatal and exits the process.
+class CreationWorker {
+  public:
+    [[nodiscard]] static VkResult run(std::function<VkResult()> job) {
+        static CreationWorker worker;
+        if (worker.m_poisoned.load(std::memory_order_acquire)) {
+            return VK_ERROR_UNKNOWN;
+        }
+        std::packaged_task<VkResult()> task(std::move(job));
+        auto done = task.get_future();
+        {
+            const std::lock_guard<std::mutex> lock(worker.m_mutex);
+            worker.m_jobs.push(std::move(task));
+        }
+        worker.m_ready.notify_one();
+        if (done.wait_for(std::chrono::nanoseconds(kCreationWaitTimeoutNs)) != std::future_status::ready) {
+            worker.m_poisoned.store(true, std::memory_order_release);
+            return VK_TIMEOUT;
+        }
+        return done.get();
+    }
+
+  private:
+    CreationWorker() : m_thread([this] { loop(); }) {
+        // Detached for the process lifetime: the worker is a deliberate leak (it outlives
+        // every call, and on poison it is stuck inside the driver forever), so its thread
+        // must never be joinable at static destruction - that would std::terminate at exit.
+        m_thread.detach();
+    }
+    ~CreationWorker() = default; // the worker outlives every call (leaked on poison)
+
+    void loop() {
+        for (;;) {
+            std::packaged_task<VkResult()> job;
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_ready.wait(lock, [this] { return !m_jobs.empty(); });
+                job = std::move(m_jobs.front());
+                m_jobs.pop();
+            }
+            job();
+        }
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_ready;
+    std::queue<std::packaged_task<VkResult()>> m_jobs;
+    std::thread m_thread;
+    std::atomic<bool> m_poisoned{false};
+};
+
+template <typename CreateInfo, typename CreateFn> struct BoundedCreate {
+    VkDevice device;
+    CreateInfo info;
+    const char* debugName;
+    CreateFn create;
+    VkPipeline result = VK_NULL_HANDLE;
+
+    VkResult run() {
+        CreationFeedbackChain<CreateInfo> chain{info};
+        const VkResult created = create(device, info, result);
+        logCreationFeedback(debugName, chain.feedback());
+        return created;
+    }
+};
+
+template <typename CreateInfo, typename CreateFn>
+[[nodiscard]] VkResult createPipelineBounded(const DeviceContext& ctx,
+                                             const CreateInfo& info,
+                                             const char* debugName,
+                                             VkPipeline& pipeline,
+                                             CreateFn&& create) {
+    using Call = BoundedCreate<CreateInfo, std::decay_t<CreateFn>>;
+    auto call = std::make_shared<Call>(Call{ctx.device, info, debugName, std::forward<CreateFn>(create), {}});
+    const VkResult created = CreationWorker::run([call] { return call->run(); });
+    if (created == VK_TIMEOUT) {
+        Logger::error("PipelineBinaryCache: '{}' creation exceeded {} s - a driver JIT hang on this SPIR-V "
+                      "(Theia/PLAN.md known limitation 9)? failing closed; the creation is abandoned in flight "
+                      "and every later creation fails fast",
+                      debugName,
+                      kCreationWaitTimeoutNs / 1000000000ULL);
+        return VK_TIMEOUT;
+    }
+    if (created == VK_ERROR_UNKNOWN) {
+        Logger::error("PipelineBinaryCache: '{}' skipped - pipeline creation is poisoned by an earlier "
+                      "abandoned creation",
+                      debugName);
+        return VK_ERROR_UNKNOWN;
+    }
+    if (created == VK_SUCCESS) {
+        pipeline = call->result;
+    }
+    return created;
+}
+
+[[nodiscard]] VkResult createComputePipeline(const DeviceContext& ctx,
+                                             VkComputePipelineCreateInfo& info,
+                                             const char* debugName,
+                                             VkPipeline& pipeline) {
+    return createPipelineBounded(ctx,
+                                 info,
+                                 debugName,
+                                 pipeline,
+                                 [](VkDevice device, const VkComputePipelineCreateInfo& createInfo, VkPipeline& out) {
+                                     return vkCreateComputePipelines(
+                                         device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &out);
+                                 });
+}
+
+[[nodiscard]] VkResult createGraphicsPipeline(const DeviceContext& ctx,
+                                              VkGraphicsPipelineCreateInfo& info,
+                                              const char* debugName,
+                                              VkPipeline& pipeline) {
+    return createPipelineBounded(ctx,
+                                 info,
+                                 debugName,
+                                 pipeline,
+                                 [](VkDevice device, const VkGraphicsPipelineCreateInfo& createInfo, VkPipeline& out) {
+                                     return vkCreateGraphicsPipelines(
+                                         device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &out);
+                                 });
+}
+
+[[nodiscard]] VkResult createRayTracingPipeline(const DeviceContext& ctx,
+                                                VkRayTracingPipelineCreateInfoKHR& info,
+                                                const char* debugName,
+                                                VkPipeline& pipeline) {
+    return createPipelineBounded(
+        ctx,
+        info,
+        debugName,
+        pipeline,
+        [](VkDevice device, const VkRayTracingPipelineCreateInfoKHR& createInfo, VkPipeline& out) {
+            return vkCreateRayTracingPipelinesKHR(
+                device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &createInfo, nullptr, &out);
+        });
+}
+
 [[nodiscard]] std::uint64_t debugNameHash(const char* debugName) {
     // FNV-1a 64-bit: stable across processes and independent of std::hash.
     constexpr std::uint64_t kOffset = 1469598103934665603ULL;
@@ -162,6 +361,26 @@ entryPath(const std::filesystem::path& directory, const VkPipelineBinaryKeyKHR& 
 }
 
 } // namespace
+
+std::string creationFeedbackLabel(VkPipelineCreationFeedbackFlags flags) {
+    std::string label;
+    const auto append = [&label](const char* name) {
+        if (!label.empty()) {
+            label += "|";
+        }
+        label += name;
+    };
+    if ((flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) != 0U) {
+        append("valid");
+    }
+    if ((flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) != 0U) {
+        append("app-cache-hit");
+    }
+    if ((flags & VK_PIPELINE_CREATION_FEEDBACK_BASE_PIPELINE_ACCELERATION_BIT) != 0U) {
+        append("base-acceleration");
+    }
+    return label.empty() ? std::string{"no-feedback"} : label;
+}
 
 PipelineBinaryCache::PipelineBinaryCache(std::filesystem::path directory) : m_directory(std::move(directory)) {}
 
@@ -229,7 +448,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipeline(const D
                                                                          const char* debugName) {
     if (ctx.pipelineBinaryCache == nullptr) {
         VkPipeline pipeline{};
-        const VkResult result = vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createComputePipeline(ctx, info, debugName, pipeline);
         if (result != VK_SUCCESS) {
             return std::unexpected(result);
         }
@@ -243,7 +462,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::graphicsPipeline(const 
                                                                           const char* debugName) {
     if (ctx.pipelineBinaryCache == nullptr) {
         VkPipeline pipeline{};
-        const VkResult result = vkCreateGraphicsPipelines(ctx.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createGraphicsPipeline(ctx, info, debugName, pipeline);
         if (result != VK_SUCCESS) {
             return std::unexpected(result);
         }
@@ -257,8 +476,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::rayTracingPipeline(cons
                                                                             const char* debugName) {
     if (ctx.pipelineBinaryCache == nullptr) {
         VkPipeline pipeline{};
-        const VkResult result =
-            vkCreateRayTracingPipelinesKHR(ctx.device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createRayTracingPipeline(ctx, info, debugName, pipeline);
         if (result != VK_SUCCESS) {
             return std::unexpected(result);
         }
@@ -432,7 +650,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipelineImpl(con
     }
     if (keyResult != VK_SUCCESS || !usableKey(pipelineKey)) {
         VkPipeline pipeline{};
-        const VkResult result = vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createComputePipeline(ctx, info, debugName, pipeline);
         if (result != VK_SUCCESS) {
             return std::unexpected(result);
         }
@@ -448,7 +666,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipelineImpl(con
                                            .pPipelineBinaries = binaries->data()};
         const void* prevTail = appendNode(info.pNext, &binaryInfo);
         VkPipeline pipeline{};
-        const VkResult result = vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createComputePipeline(ctx, info, debugName, pipeline);
         detachNode(info.pNext, &binaryInfo, prevTail);
         for (const VkPipelineBinaryKHR binary : *binaries) {
             vkDestroyPipelineBinaryKHR(ctx.device, binary, nullptr);
@@ -488,7 +706,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipelineImpl(con
     info.flags = 0;
     const void* prevTail = appendNode(info.pNext, &flags2);
     VkPipeline pipeline{};
-    const VkResult result = vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    const VkResult result = createComputePipeline(ctx, info, debugName, pipeline);
     info.flags = originalFlags;
     detachNode(info.pNext, &flags2, prevTail);
     if (result != VK_SUCCESS) {
@@ -514,7 +732,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::graphicsPipelineImpl(co
     }
     if (keyResult != VK_SUCCESS || !usableKey(pipelineKey)) {
         VkPipeline pipeline{};
-        const VkResult result = vkCreateGraphicsPipelines(ctx.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createGraphicsPipeline(ctx, info, debugName, pipeline);
         if (result != VK_SUCCESS) {
             return std::unexpected(result);
         }
@@ -529,7 +747,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::graphicsPipelineImpl(co
                                            .pPipelineBinaries = binaries->data()};
         const void* prevTail = appendNode(info.pNext, &binaryInfo);
         VkPipeline pipeline{};
-        const VkResult result = vkCreateGraphicsPipelines(ctx.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createGraphicsPipeline(ctx, info, debugName, pipeline);
         detachNode(info.pNext, &binaryInfo, prevTail);
         for (const VkPipelineBinaryKHR binary : *binaries) {
             vkDestroyPipelineBinaryKHR(ctx.device, binary, nullptr);
@@ -558,7 +776,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::graphicsPipelineImpl(co
     info.flags = 0;
     const void* prevTail = appendNode(info.pNext, &flags2);
     VkPipeline pipeline{};
-    const VkResult result = vkCreateGraphicsPipelines(ctx.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    const VkResult result = createGraphicsPipeline(ctx, info, debugName, pipeline);
     info.flags = originalFlags;
     detachNode(info.pNext, &flags2, prevTail);
     if (result != VK_SUCCESS) {
@@ -584,8 +802,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::rayTracingPipelineImpl(
     }
     if (keyResult != VK_SUCCESS || !usableKey(pipelineKey)) {
         VkPipeline pipeline{};
-        const VkResult result =
-            vkCreateRayTracingPipelinesKHR(ctx.device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createRayTracingPipeline(ctx, info, debugName, pipeline);
         if (result != VK_SUCCESS) {
             return std::unexpected(result);
         }
@@ -600,8 +817,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::rayTracingPipelineImpl(
                                            .pPipelineBinaries = binaries->data()};
         const void* prevTail = appendNode(info.pNext, &binaryInfo);
         VkPipeline pipeline{};
-        const VkResult result =
-            vkCreateRayTracingPipelinesKHR(ctx.device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        const VkResult result = createRayTracingPipeline(ctx, info, debugName, pipeline);
         detachNode(info.pNext, &binaryInfo, prevTail);
         for (const VkPipelineBinaryKHR binary : *binaries) {
             vkDestroyPipelineBinaryKHR(ctx.device, binary, nullptr);
@@ -630,8 +846,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::rayTracingPipelineImpl(
     info.flags = 0;
     const void* prevTail = appendNode(info.pNext, &flags2);
     VkPipeline pipeline{};
-    const VkResult result =
-        vkCreateRayTracingPipelinesKHR(ctx.device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    const VkResult result = createRayTracingPipeline(ctx, info, debugName, pipeline);
     info.flags = originalFlags;
     detachNode(info.pNext, &flags2, prevTail);
     if (result != VK_SUCCESS) {

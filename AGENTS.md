@@ -188,7 +188,7 @@ parentheses): `VK_EXT_ray_tracing_invocation_reorder` (`serSupported`),
 (`calibratedTimestampsSupported`), `VK_KHR_present_id` with `VK_KHR_present_id2`
 (`presentIdSupported`), `VK_KHR_present_wait` with `VK_KHR_present_wait2`
 (`presentWaitSupported`), `VK_KHR_present_mode_fifo_latest_ready`
-(`fifoLatestReadySupported`), `VK_EXT_device_fault` (`deviceFaultSupported`),
+(`fifoLatestReadySupported`), `VK_KHR_device_fault` (`deviceFaultSupported`),
 `VK_EXT_device_address_binding_report` (`addressBindingReportSupported`),
 `VK_KHR_swapchain_maintenance1` (`swapchainMaintenance1Supported`),
 `VK_EXT_memory_budget` (`memoryBudgetSupported`), `VK_EXT_present_timing`

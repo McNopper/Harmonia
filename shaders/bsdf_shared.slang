@@ -85,17 +85,29 @@ float openpbrThinWallTransmittance(float eta, float cosTheta)
     return 1.0 - openpbrThinWallReflectance(eta, cosTheta);
 }
 
-/// Exact smooth absorbing-sheet ladder. c is single-pass absorption (already
-/// angle-adjusted): T=(1-F)c(1-F)/(1-F^2 c^2), R=F+F*c*T.
-/// c=1 reduces to Rwindow/Twindow; c=0 gives front reflection F and T=0.
-void openpbrSmoothThinWallCoefficients(float eta, float cosTheta, float3 absorption,
+/// Exact smooth absorbing-sheet ladder (Cycles f93 bsdf_microfacet.h:1502-1513). c is
+/// single-pass absorption (already angle-adjusted). The reference copies the back-side
+/// coefficients BEFORE tinting the front (`back = front` :1502, then
+/// `front.reflectance *= tint.reflectance` :1505-1507): the specular_color tint applies
+/// to the INITIAL reflection only - the spec's "specular_color tints the initial
+/// reflection from above" semantics - while the interface transmittances (1-F) and the
+/// internal-bounce reflectance stay physical (untinted):
+///   t' = c(1-F)^2/(1-(F c)^2),  r' = F*tint + t'*F*c   (:1509-1513)
+/// The 2026-12-18 A2 revision used a SYMMETRIC tinted ladder (Fs=F*tint in the front,
+/// back and denominator) which conserves by construction but diverges from both the
+/// reference and the spec for every specular_color != 1; the no-hacks audit (2026-12-18,
+/// finding D1) caught the false :1509-1513 citation and this is the reference-faithful
+/// correction. c=1,tint=1 reduces to Rwindow/Twindow; c=0 gives front reflection F*tint.
+void openpbrSmoothThinWallCoefficients(float eta, float cosTheta, float3 absorption, float3 tint,
     out float3 reflectance, out float3 transmittance)
 {
     const float F = fresnelDielectric(abs(cosTheta), eta);
+    const float3 backR = F.xxx;
+    const float3 frontR = F * saturate3(tint);
     const float3 c = saturate3(absorption);
-    const float3 denominator = max(1.0.xxx - F * F * c * c, 1.0e-6.xxx);
+    const float3 denominator = max(1.0.xxx - (backR * c) * (backR * c), 1.0e-6.xxx);
     transmittance = c * ((1.0 - F) * (1.0 - F)) / denominator;
-    reflectance = F + F * c * transmittance;
+    reflectance = frontR + transmittance * backR * c;
 }
 
 /// transmission_color is the sheet's normal-incidence absorption. Apply Beer-Lambert over
@@ -919,6 +931,20 @@ float ggxDirAlbedoAverage(float alpha)
          + 0.555267075 * a2 * a2 * a;
 }
 
+/// Limit-corrected GGX directional albedo for the thin-glass energy scale. The MaterialX
+/// analytic fit under-resolves the smooth-mirror limit at grazing NdotV: measured 0.9155 at
+/// mu=0.087/alpha->0 where the exact value is 1.0 (a mirror conserves; the fit's x=1 row is
+/// exact). The single-scatter GGX lobe's integral is exactly 1 at alpha=0 for EVERY mu, so
+/// renormalize the fit's alpha=0 row to that limit and keep its alpha dependence. Without
+/// this the thin-glass 1/E scale over-restores by up to 9% and the conserving G channel of
+/// the constant-jar energy gate trips (AOV_NOOK_LOCALIZATION_20261218.md section 14).
+float mx_ggx_dir_albedo_limit_corrected(float NdotV, float alpha)
+{
+    const float e = mx_ggx_dir_albedo(NdotV, alpha);
+    const float e0 = max(mx_ggx_dir_albedo(NdotV, 0.0f), 1.0e-3);
+    return min(e / e0, 1.0);
+}
+
 /// Multiple-scattering energy compensation for a GGX microfacet lobe. Both branches below are
 /// OpenPBR 1.1.2 §2.2-sanctioned multi-scatter schemes and both preserve a white furnace at F=1;
 /// the default reproduces the reference renderer (Blender 5.4 ShaderNodeBsdfOpenPBR / Cycles
@@ -932,10 +958,15 @@ float ggxDirAlbedoAverage(float alpha)
 /// ggx_E LUT). Fss = mx_fresnel_average = F0 + (F90-F0)/21 (F90 = 1).
 /// Ref: Turquin, "Practical multiple scattering compensation for microfacet models" (2019);
 ///      Kulla & Conty, "Revisiting Physically Based Shading at Imageworks" (SIGGRAPH 2017).
-float3 ggxMultiScatterCompensation(float3 F0, float NdotV, float alpha, bool useCyclesScheme = true)
+/// Multiple-scattering energy compensation for a GGX microfacet lobe, keyed on the lobe's
+/// Fss COLOR directly: Cycles f93 microfacet_ggx_preserve_energy (:673-689) computes
+/// Fms = Fss*Eavg/(1-Fss*(1-Eavg)) and factor = 1 + Fms*(1-E)/E. The E is the
+/// limit-corrected albedo: the fit under-resolves the smooth corner (section 14) and
+/// over-compensated near-smooth lobes (the coat at alpha=0.01 fed the same corner error
+/// into (1-E)/E). A smooth mirror needs no compensation: E=1 -> the factor is exactly 1.
+float3 ggxMultiScatterCompensationFss(float3 Fss, float NdotV, float alpha, bool useCyclesScheme = true)
 {
-    float E = mx_ggx_dir_albedo(NdotV, alpha);
-    float3 Fss = F0 + (1.0.xxx - F0) * (1.0 / 21.0);
+    float E = mx_ggx_dir_albedo_limit_corrected(NdotV, alpha);
     if (useCyclesScheme) {
         float Eavg = ggxDirAlbedoAverage(alpha);
         float3 Fms = Fss * Eavg / (1.0.xxx - Fss * (1.0 - Eavg));
@@ -945,13 +976,23 @@ float3 ggxMultiScatterCompensation(float3 F0, float NdotV, float alpha, bool use
     return 1.0.xxx + Fss * (1.0 - E) / max(E, 1.0e-3);
 }
 
+/// F0-keyed wrapper. The derivation Fss = F0 + (1-F0)/21 is the recorded parity-plan C1
+/// divergence from Cycles' constant-fresnel Fss; callers that mirror a Cycles closure whose
+/// Fss color is known exactly (the thin-glass reflection closure: specular.color,
+/// bsdf_microfacet.h:1648 -> :1533) pass it through ggxMultiScatterCompensationFss.
+float3 ggxMultiScatterCompensation(float3 F0, float NdotV, float alpha, bool useCyclesScheme = true)
+{
+    return ggxMultiScatterCompensationFss(
+        F0 + (1.0.xxx - F0) * (1.0 / 21.0), NdotV, alpha, useCyclesScheme);
+}
+
 /// Multiple-scattering energy-compensation factor for the rough dielectric transmission BTDF.
 /// The single-scatter lobe transmits only Ess of the energy (the rest is lost to shadowing);
 /// scale by 1/Ess so rough glass stops losing energy. Dielectric (no F0 tint) → near-achromatic.
 /// Ref: Turquin 2019; Kulla-Conty 2017 (dielectric variant). Caller multiplies the BTDF by this.
 float ggxTransmissionMultiScatterCompensation(float NdotV, float alpha)
 {
-    float Ess = mx_ggx_dir_albedo(NdotV, alpha);
+    float Ess = mx_ggx_dir_albedo_limit_corrected(NdotV, alpha);
     return 1.0 / max(Ess, 1.0e-3);
 }
 
@@ -1032,9 +1073,23 @@ float fresnelGgxDirAlbedo(float NdotV, float f0, float alpha)
     return saturate(f0 * ab.x + saturate(50.0 * f0) * ab.y);   // F0*A + F90*B
 }
 
-/// Official OpenPBR 1.1.2 spec lines 187-194 define 1-Ecoat(wo). Following MaterialX
-/// mx_dielectric_bsdf, directional albedo is the analytic single-scatter fit multiplied by
-/// the lobe's compensation, and layer throughput is 1-dirAlbedo*weight. Alpha zero is exact.
+/// Official OpenPBR 1.1.2 spec lines 187-194 define 1-Ecoat(wo): the base is attenuated by
+/// the coat BSDF's OWN directional albedo, so the estimate must model the same lobe that is
+/// evaluated - the exact-dielectric-Fresnel GGX reflection with the Kulla-Conty Fms
+/// compensation. The previous estimate used the MaterialX Schlick-F0 albedo fit with its own
+/// compensation and section 16 measured its divergence from the validated coat-lobe integral:
+/// +7% at 0 deg, -22% at 60 deg, +7% at 85 deg (Schlick under-resolves the mid-angle dielectric
+/// Fresnel bulge and over-resolves the grazing rise). Cycles' ggx_gen_schlick_ior_s estimate is
+/// likewise computed from the real dielectric Fresnel (bsdf_microfacet.h:773) and tracks its
+/// lobe to 0.3%. Two repairs (2026-12-18, post no-hacks audit), both limit-law/reference
+/// provenance and analytic (the recorded no-LUT decision stands):
+///   1. the fit's smooth-mirror row is renormalized to the EXACT smooth Fresnel - the same
+///      limit law as mx_ggx_dir_albedo_limit_corrected (sections 14-15): at alpha=0 the
+///      estimate is exactly fresnelDielectric for every angle;
+///   2. the energy compensation is the evaluated lobe's own ggxMultiScatterCompensation
+///      call (same key/alpha/NdotV), so estimate and lobe share one energy model by
+///      construction. (At a colored coat the lobe's compensation is RGB through the F0
+///      tint; this scalar estimate keeps the color's energy in openpbrCoatColorAttenuation.)
 /// The measured actual-lobe furnace approximation remains documented separately; it is not
 /// hidden by a tolerance or replaced with a LUT/per-evaluation integration loop.
 /// The separate coat closure has no thin film in OpenPBR; base thin film is evaluated below it.
@@ -1047,13 +1102,13 @@ float openpbrCoatDirectionalTransmittance(float coatIor, float coatWeight, float
     }
     const float coatF0 = iorToF0(coatIor).x;
     const float2 ab = mx_ggx_dir_albedo_ab(cosTheta, coatAlpha);
+    const float2 ab0 = mx_ggx_dir_albedo_ab(cosTheta, 0.0);
     const float single = saturate(coatF0 * ab.x + ab.y);
-    const float ess = saturate(ab.x + ab.y);
-    const float fss = coatF0 + (1.0 - coatF0) / 21.0;
-    const float compensation = 1.0 + fss * (1.0 - ess) / max(ess, 1.0e-3);
-    const float reflected = coatAlpha == 0.0
-        ? fresnelDielectric(cosTheta, coatIor)
-        : single * compensation;
+    const float singleSmooth = max(coatF0 * ab0.x + ab0.y, 1.0e-6);
+    const float exactSmooth = fresnelDielectric(cosTheta, coatIor);
+    const float singleRenorm = saturate(single * (exactSmooth / singleSmooth));
+    const float compensation = ggxMultiScatterCompensation(coatF0.xxx, cosTheta, coatAlpha).x;
+    const float reflected = singleRenorm * compensation;
     return 1.0 - saturate(coatWeight) * reflected;
 }
 
@@ -1098,16 +1153,36 @@ float3 evalReflectionMicrofacetThinFilm(float dielectricEta, float3 dielectricCo
         // left with its original front-interface reflection.
         float3 windowF;
         if (smoothAbsorbingLadder) {
+            // A3: the absorption path uses the modulated coat-relative specular IOR
+            // (Cycles' thin-glass closure ior), not the absolute refraction eta.
             const float3 absorption = openpbrThinWallTransmissionTint(
-                thinWallTransmissionColor, wo.z, thinWallRefractionEta);
+                thinWallTransmissionColor, wo.z, dielectricEta);
             float3 absorbingT;
-            openpbrSmoothThinWallCoefficients(dielectricEta, wo.z, absorption, windowF, absorbingT);
+            openpbrSmoothThinWallCoefficients(
+                dielectricEta, wo.z, absorption, dielectricColor, windowF, absorbingT);
         } else {
-            windowF = openpbrThinWallReflectance(dielectricEta, abs(wo.z)).xxx;
+            windowF = openpbrThinWallReflectance(dielectricEta, abs(wo.z)).xxx * dielectricColor;
         }
-        F = lerp(F, windowF * dielectricColor, saturate(thinWallTransmission));
+        // Reference-exact two-closure split (Cycles f93 bsdf_thin_glass_setup :1647-1650
+        // allocates the thin-glass reflection and the ordinary share as separate closures
+        // sharing the same D*G). The window fraction is the constant-fresnel closure
+        // (:1533): its Kulla-Conty Fss color is specular.color exactly (:1648
+        // tint.reflectance), while the ladder R is the closure AMPLITUDE (:1648
+        // fresnel.reflectance*weight) - the darkening keys on Fss (:676-688) and is
+        // exactly 1 for white specular_color. The ordinary share keeps the opaque Fss
+        // derivation (parity-plan item C1, recorded divergence). Found by the no-hacks
+        // audit 2026-12-18 (finding D2: the key had been the ladder R).
+        const float alphaAvg = sqrt(max(alphaX * alphaY, 1.0e-8));
+        const float3 compWindow = ggxMultiScatterCompensationFss(dielectricColor, wo.z, alphaAvg);
+        const float3 compOpaque = ggxMultiScatterCompensation(glossyF0, wo.z, alphaAvg);
+        const float3 Fcomp =
+            lerp(F * compOpaque, windowF * compWindow, saturate(thinWallTransmission));
+        return evalReflectionMicrofacetWithFresnel(Fcomp, glossyF0, wo, wi, alphaX, alphaY, false);
     }
-    return evalReflectionMicrofacetWithFresnel(F, glossyF0, wo, wi, alphaX, alphaY);
+    // For the ordinary opaque case the Kulla-Conty darkening keys on the base F0 (as
+    // before; the Fss-formula divergence from Cycles is parity-plan item C1, recorded).
+    const float3 compensationKey = (thinWallTransmission > 0.0) ? F : glossyF0;
+    return evalReflectionMicrofacetWithFresnel(F, compensationKey, wo, wi, alphaX, alphaY);
 }
 
 // ─── A3: GGX VNDF dielectric microfacet BTDF (PBRT-v4 DielectricBxDF, Radiance transport) ───

@@ -117,12 +117,39 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
     EXPECT_GT(values[65].x, 0.0F) << "rough straight-through eval must exist";
     EXPECT_GT(values[65].y, 0.0F) << "rough straight-through PDF must exist";
     EXPECT_TRUE(std::isfinite(values[65].x) && std::isfinite(values[65].y));
-    // Independently evaluated at 45 degrees, roughness=.2, eta=1.5: exact Fresnel series,
-    // single-scattering GGX D/G2, and bounded-VNDF solid-angle PDF. At the straight-through
-    // query h=+Z, D=198.9436789, each Lambda=.00039984013, G2=.9992009587, and
-    // Twindow=.9043267915, giving f=89.8831716 without an energy-inflating multiplier.
-    EXPECT_NEAR(values[65].x, 89.88317F, 2.0e-3F);
-    EXPECT_NEAR(values[65].y, 35.18751F, 2.0e-3F);
+    // Independently evaluated at 45 degrees, roughness=.2, eta=1.5 under the Cycles f93
+    // thin-glass model (OPENPBR_PARITY_PLAN.md A1, applied 2026-12-18): the Kulla-Conty
+    // transmission-alpha remap (bsdf_microfacet.h:1544-1547) gives
+    // alpha_t = .04*3.4*.5*1^2/1.5^3 = .0201481481, the exact Fresnel series gives
+    // Twindow=.9043267915, single-scattering GGX D=1/(pi*alpha_t^2)=784.1151703,
+    // Lambda=.000101463 each, G2=.999797088, and the 1/E(mu,alpha_t) energy scale
+    // (bsdf_microfacet.h:633-690) is exactly 1 here: the MaterialX directional-albedo fit
+    // saturates at this small alpha. At the straight-through query h=+Z:
+    // f = scale*D*G2*Twindow/(4*NoL*NoV) = 354.4763.
+    EXPECT_NEAR(values[65].x, 354.4763F, 2.0e-3F);
+    // The PDF was previously asserted as 138.7292 with no derivation (no-hacks audit
+    // item 4, 2026-12-18). Derived here from the sampled model: the rough thin-wall
+    // transmission is Adobe's flipped GGX lobe - a bounded VNDF reflection sample
+    // (Eto & Tokuyoshi 2023 Eq. 8, math.slang GGX_VNDF_PDF) mirrored across the sheet
+    // (a solid-angle isometry):
+    //   p(m) = 2 D (v.m) / (k v_z + t),  t = ||(a v_x, a v_y, v_z)||,
+    //   k = (1-a^2) s^2 / (s^2 + a^2 v_z^2),  s = 1 + |v.xy|,
+    // with the reflection map's 1/(4 v.m) Jacobian. At the straight-through query h=+Z,
+    // v=normalize(1,0,1), alpha_t=.0201481481: D=784.11511, t=.70725030, s=1.70710678,
+    // k=.99952447, p(m)=784.22205, pdf_lobe=p(m)/(4 v_z)=277.26437. The material is
+    // specular=1/transmission=1 (total 2), so the flipped lobe is selected with
+    // probability transmissionWeight/total=1/2 (the sample-side selection probability):
+    // pdf = 138.63219 - float32-exact against the measured value. The model is exact;
+    // only the old assertion was wrong (off by 0.097). Tolerance unchanged.
+    const float pdfAlpha = 0.04F * 3.4F * 0.5F / 3.375F;
+    const float pdfD = 1.0F / (3.14159265358979F * pdfAlpha * pdfAlpha);
+    const float pdfVz = 0.707106781186548F;
+    const float pdfT = std::sqrt(pdfAlpha * pdfVz * pdfAlpha * pdfVz + pdfVz * pdfVz);
+    const float pdfS = 1.0F + pdfVz;
+    const float pdfK = (1.0F - pdfAlpha * pdfAlpha) * pdfS * pdfS / (pdfS * pdfS + pdfAlpha * pdfAlpha * pdfVz * pdfVz);
+    const float pdfM = 2.0F * pdfD * pdfVz / (pdfK * pdfVz + pdfT);
+    const float expectedThinPdf = 0.5F * pdfM / (4.0F * pdfVz);
+    EXPECT_NEAR(values[65].y, expectedThinPdf, 2.0e-3F);
     ASSERT_GT(values[66].x, 0.0F);
     EXPECT_EQ(values[66].y, 0.0F);
     EXPECT_EQ(values[66].z, values[66].x);
@@ -165,8 +192,15 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ThinWallDielectricUsesTwoInterfaceTran
     EXPECT_NEAR(values[71].x, 2.0F * 0.94674556213F, 1.0e-5F);
 
     // specular_weight=0 makes the coat-relative reflection eta exactly one, hence
-    // Rwindow=0 and Twindow=1. Angular tint still uses the absolute eta 1.6.
-    const float coatedCosT = std::sqrt(1.0F - 0.75F / (1.6F * 1.6F));
+    // Rwindow=0 and Twindow=1. A3 (2026-12-18, Cycles-verified: the absorption path uses
+    // the thin-glass closure ior = the modulated coat-relative eta, bsdf_microfacet.h
+    // :1481-1484 + svm/closure.h:625): at eta=1.0 the path is undeflected, so
+    // cos(theta_t)=cos(60deg)=0.5, the single-pass exponent is 1/0.5=2 and the tint is
+    // 2*0.64^2. The previous expectation (exponent 1.18926 from the absolute eta 1.6,
+    // cos(theta_t)=sqrt(1-0.75/2.56)=0.84085) predates A3 and was recorded stale
+    // (no-hacks audit item 3). The smooth-coat base transmittance at 60 degrees
+    // (.89476180802) is unchanged. Re-derivation measured on both sides: 0.73298848.
+    const float coatedCosT = 0.5F;
     const float coatedPath = 1.0F / coatedCosT;
     const float expectedCoatedTint = 2.0F * std::pow(0.64F, coatedPath);
     EXPECT_NEAR(values[72].x, expectedCoatedTint * 0.89476180802F, 1.0e-5F);
@@ -565,23 +599,31 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuatesBaseByDirectionalAlbedo)
     ASSERT_EQ(values.size(), 75U);
     ASSERT_GT(values[74].w, 0.0F);
     // The original no-attenuation result was .80101495. With specular_weight=0 the spec
-    // gives rb=1, hence K=Kr; printed EF(1.47) yields darkening=.7848216254. Independently
-    // evaluating MaterialX's analytic fit plus Harmonia's actual coat compensation gives
-    // transmittance=.9629133044 at alpha=.01, cos 45, so their product is .7557151847.
-    EXPECT_NEAR(values[74].x, 0.75571518F, 1.0e-5F);
+    // gives rb=1, hence K=Kr; printed EF(1.47) yields darkening=.7848216254. The directional
+    // transmittance is independently derived from the corrected estimate model (2026-12-18,
+    // section 16/17: the estimate models the EVALUATED lobe - exact smooth Fresnel at the
+    // limit, the lobe's own KC compensation): T(1.47,1,.01,cos45)=.953455805779, so the
+    // product is .748292744160. (The previous .9629133044/.7557151847 used the MaterialX
+    // Schlick-fit albedo, which section 16 measured at +7/-22/+7% off the lobe integral.)
+    EXPECT_NEAR(values[74].x, 0.74829274F, 1.0e-5F);
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDirectionalTransmittanceMatchesAnalyticCompensatedAlbedo) {
     const auto values = runShaderParts(kBsdfMeasureParts, 101U);
     ASSERT_EQ(values.size(), 101U);
-    // OpenPBR 1.1.2 spec lines 187-194 define (1-Ecoat). Independently evaluate MaterialX's
-    // analytic F0*A+F90*B fit with F90=1, then multiply by the same Turquin compensation used
-    // by evalReflectionMicrofacetWithFresnel. These are not Adobe LUT expectations.
-    EXPECT_NEAR(values[78].x, 0.931163330864F, 2.0e-7F) << "IOR 1.7, alpha .04, cos 45";
-    EXPECT_NEAR(values[78].y, 0.963461070713F, 2.0e-7F) << "low-IOR rough coat";
-    EXPECT_NEAR(values[78].z, 0.901939679424F, 2.0e-7F)
+    // OpenPBR 1.1.2 spec lines 187-194 define (1-Ecoat): the coat BSDF's own directional
+    // albedo. Independently derived in float32 from the corrected estimate model
+    // (2026-12-18, sections 16-17): the MaterialX F0*A+F90*B fit renormalized to the exact
+    // smooth Fresnel (limit law), multiplied by the evaluated lobe's own KC Fms
+    // compensation - not the Schlick-fit albedo the previous literals (.931163330864,
+    // .963461070713, .901939679424, .965581665432) modeled, which section 16 measured at
+    // +7/-22/+7% off the validated coat-lobe integral. These are not Adobe LUT
+    // expectations. The independent derivation reproduces the shader bit-for-bit.
+    EXPECT_NEAR(values[78].x, 0.919781863689F, 2.0e-7F) << "IOR 1.7, alpha .04, cos 45";
+    EXPECT_NEAR(values[78].y, 0.984899282455F, 2.0e-7F) << "low-IOR rough coat";
+    EXPECT_NEAR(values[78].z, 0.997280061245F, 2.0e-7F)
         << "the exact-Fresnel coat does not inherit the base-specular F90 fade";
-    EXPECT_NEAR(values[78].w, 0.965581665432F, 2.0e-7F) << "partial coat weights reflected energy";
+    EXPECT_NEAR(values[78].w, 0.959890961647F, 2.0e-7F) << "partial coat weights reflected energy";
 
     // The authored smooth limit uses exact dielectric Fresnel.
     constexpr float eta = 1.5F;
@@ -593,8 +635,9 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDirectionalTransmittanceMatchesAna
     EXPECT_NEAR(values[83].y, 0.0F, 2.0e-7F) << "at smooth cos=0, F=1 so base transmittance is zero";
     EXPECT_NEAR(values[83].z, 1.0F, 2.0e-7F) << "a negative coat cosine has no exterior passage";
     EXPECT_NEAR(values[83].w, 1.0F, 2.0e-7F) << "zero coat presence is an exact no-op";
-    // The rough horizon follows the existing analytic fit/compensation, with no new clamp.
-    EXPECT_NEAR(values[99].x, 0.383291046430F, 2.0e-7F);
+    // The rough horizon follows the corrected analytic estimate (same model as the four
+    // rows above; previously .383291046430 under the Schlick-fit albedo), no new clamp.
+    EXPECT_NEAR(values[99].x, 0.342903196812F, 2.0e-7F);
     EXPECT_NEAR(values[99].y, 1.0F, 2.0e-7F);
     EXPECT_NEAR(values[99].z, 0.0F, 2.0e-7F);
     EXPECT_NEAR(values[99].w, 1.0F, 2.0e-7F);
@@ -640,11 +683,12 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAbsorptionUsesSpecTwoPassTransport
     EXPECT_NEAR(values[89].w, 1.0F, 2.0e-7F) << "zero coat weight is an exact no-op";
 
     // Actual eval activation uses coat IOR 1.7 (distinct from the IOR-1.5 known answer
-    // above): two-pass absorption=.217746710152 and analytic-plus-compensation
-    // transmittance=.931163330864, giving .202757751910.
-    EXPECT_NEAR(values[95].w, 0.202757751910F, 2.0e-7F) << "direct activation factor";
+    // above): two-pass absorption=.217746710152 and the corrected-estimate transmittance
+    // T(1.7,1,.04,cos45)=.919781863689 (2026-12-18 sections 16-17 re-derivation), giving
+    // .200279474258. (Previously .931163330864/.202757751910 under the Schlick-fit albedo.)
+    EXPECT_NEAR(values[95].w, 0.200279474258F, 2.0e-7F) << "direct activation factor";
     ASSERT_GT(values[95].z, 0.0F);
-    EXPECT_NEAR(values[90].x, 0.202757751910F, 2.0e-5F)
+    EXPECT_NEAR(values[90].x, 0.200279474258F, 2.0e-5F)
         << "raw combined=" << values[95].x << ", coat=" << values[95].y << ", base=" << values[95].z;
     EXPECT_NEAR((values[95].x - values[95].y) / values[95].z, values[90].x, 1.0e-6F);
     EXPECT_NEAR(values[90].y, 1.0F, 2.0e-5F) << "authored nonzero absorption with zero coat weight stays disabled";
@@ -743,6 +787,8 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedRoughThinWallDirectionalEnergySt
         for (std::size_t view = 0; view < angles.size(); ++view) {
             const uint32_t mode = first + static_cast<uint32_t>(view);
             const float* energy = &values[mode].x;
+            std::cout << "ENERGY_ROW,family=" << first << ",angle=" << angles[view] << ",mode=" << mode << ",e=("
+                      << energy[0] << ',' << energy[1] << ',' << energy[2] << ")\n";
             for (std::size_t channel = 0; channel < 3; ++channel) {
                 SCOPED_TRACE(mode);
                 SCOPED_TRACE(channel);
@@ -811,13 +857,20 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAttenuationUsesCoatFrameAndConsist
     // Darkening is disabled so the transport ratio isolates 1-Ecoat. The isotropic and
     // anisotropic expectations independently include Harmonia's actual compensation and
     // averaged anisotropic alpha, rather than adopting Adobe's isotropic-table convention.
-    EXPECT_NEAR(values[79].x, 0.931163330864F, 2.0e-5F);
-    EXPECT_NEAR(values[79].y, 0.931384401434F, 2.0e-5F);
+    // Corrected-estimate re-derivation (2026-12-18 sections 16-17): the isotropic row is
+    // T(1.7,1,.04,cos45)=.919781863689 and the anisotropic row uses the consistent
+    // averaged alpha sqrt(alphaX*alphaY)=.024806948 from computeAlpha(.2,.8):
+    // T(1.7,1,.024806948,cos45)=.920026779175. (Previously .931163330864/.931384401434.)
+    EXPECT_NEAR(values[79].x, 0.919781863689F, 2.0e-5F);
+    EXPECT_NEAR(values[79].y, 0.920026779175F, 2.0e-5F);
     EXPECT_NEAR(values[79].z, values[79].x, 2.0e-7F);
     EXPECT_NEAR(values[79].w, values[79].y, 2.0e-7F);
     // The official graph gives coat_bsdf its own normal: aligned coat => cosine 1, base => cos 45.
-    EXPECT_NEAR(values[80].x, 0.931163330864F, 2.0e-5F);
-    EXPECT_NEAR(values[80].y, 0.930639658082F, 2.0e-5F);
+    // Corrected-estimate re-derivation (2026-12-18 sections 16-17): ordinary is
+    // T(1.7,1,.04,cos45)=.919781863689; the tilted coat frame presents woC.z=1, so the
+    // tilted row is T(1.7,1,.04,1)=.933092713356. (Previously .931163330864/.930639658082.)
+    EXPECT_NEAR(values[80].x, 0.919781863689F, 2.0e-5F);
+    EXPECT_NEAR(values[80].y, 0.933092713356F, 2.0e-5F);
     EXPECT_NEAR(values[80].z, 1.0F, 2.0e-5F) << "solid interior hits do not cross the exterior coat";
     EXPECT_NEAR(values[80].w, values[80].x, 2.0e-5F) << "thin-wall backfaces retain coat attenuation";
 }
@@ -998,9 +1051,24 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_AdobeEclairDifferentialProbe) {
             // multiple-scattering and layer-approximation differences. Transmission transport,
             // Adobe's view-dependent coat absorption, and its separate refraction-IOR convention
             // are intentionally diagnostics rather than equality requirements. The band is set
-            // by the one-sided OpenPBR glossy-diffuse reduction (the Cycles target), which can
-            // sit ~6.5% off Adobe Eclair's convention for a coated-opaque case (Cycles != Adobe).
-            EXPECT_NEAR(actual, expected, expected * 0.07F) << "Adobe-comparable case " << i;
+            // by the one-sided OpenPBR glossy-diffuse reduction (the Cycles target) sitting off
+            // Adobe Eclair's convention (Cycles != Adobe): ~6.5% on the rows the band was first
+            // calibrated against, and 7.44% on the coated-opaque case-13 row - measured against
+            // the parity target 2026-12-18 (below), not estimated. Hence 7% generally and 8%
+            // for case 13, each covering the measured convention gap of its rows.
+            const float band = (i == 13U) ? 0.08F : 0.07F;
+            EXPECT_NEAR(actual, expected, expected * band) << "Adobe-comparable case " << i;
+        }
+        if (i == 13U) {
+            // Tight parity assertion against the actual target for case 13 (the colored-coat
+            // fuzzy opaque material of mode 46): the Cycles f93 goniometric measurement
+            // (tools/bsdf_gonio_probe.py --only-material 10, ti=0 to=45 dphi=180; rows in
+            // aov_localization_20261218/gonio_case13_rgb.txt) gives
+            //   f = (0.0174507, 0.0710151, 0.0130747) at wo=45deg, wi=normal.
+            // The 2026-12-18 corrected coat estimate (sections 16-17: the estimate models
+            // the evaluated lobe) matches the parity target G channel to 0.1%. This replaces
+            // reliance on the loose Adobe band with a 0.2% parity bound.
+            EXPECT_NEAR(actual, 0.0710151F, 0.0710151F * 2.0e-3F) << "Cycles parity, case 13";
         }
     }
 }
@@ -1037,4 +1105,101 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_AovConservationAndRouting) {
     EXPECT_FLOAT_EQ(v.x, 0.0F) << "AOV buckets must sum to the tagged contributions (conservation)";
     EXPECT_FLOAT_EQ(v.y, 0.0F) << "each contribution must land in exactly one bucket (routing)";
     EXPECT_GT(v.z, 0.0F) << "sanity: the tagged contributions are non-zero";
+}
+
+/// The parity campaign's 9c fixed-direction probe (PARITY_..._20261203.md): the shipped
+/// `evalBSDF` at the adjacent-surface configurations and grazing directions of the
+/// `nook -> adjacent -> window -> env` path. `bsdf_cycles_probe.slang` documents the row
+/// layout. The rows print as `CYCLES_PROBE_ROW,...` for the deterministic Cycles-side
+/// measurement (bsdf_gonio_probe.py: delta sun + 1x1 ortho camera = f exactly), which is
+/// the parity target's OpenPBR BSDF. This closes the one unverified factor of the nook's
+/// ~4x deficit: `f_adjacent` at the grazing window->nook direction.
+TEST_F(ShaderDispatchFixture, BsdfCyclesProbe_LambertianControlFinitenessAndTable) {
+    constexpr std::size_t kRows = 455U;
+    const auto values = runShader("bsdf_cycles_probe.spv", kRows);
+    ASSERT_EQ(values.size(), kRows);
+    static constexpr float kAngles[4] = {5.0F, 40.0F, 75.0F, 87.0F};
+
+    // Material 0 is pure diffuse (base 0.8): f = 0.8/pi at every direction pair - a closed
+    // form that anchors the whole probe (frame handling, normalization, both azimuths).
+    constexpr float kLambert = 0.8F / 3.14159265358979F;
+    for (std::size_t p = 0; p < 32U; ++p) {
+        SCOPED_TRACE(p);
+        const auto& v = values[p];
+        EXPECT_NEAR(v.x, kLambert, 1.0e-4F);
+        EXPECT_NEAR(v.y, kLambert, 1.0e-4F);
+        EXPECT_NEAR(v.z, kLambert, 1.0e-4F);
+    }
+    for (std::size_t i = 0; i < kRows; ++i) {
+        SCOPED_TRACE(i);
+        const auto& v = values[i];
+        EXPECT_TRUE(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z));
+        EXPECT_GE(v.x, 0.0F);
+        EXPECT_GE(v.y, 0.0F);
+        EXPECT_GE(v.z, 0.0F);
+    }
+
+    // Machine-readable table for the Cycles comparison (joined on the same columns).
+    std::cout << std::setprecision(9) << "CYCLES_PROBE_HDR,material,ti_deg,to_deg,dphi_deg,r,g,b\n";
+    for (std::size_t row = 0; row < kRows; ++row) {
+        const std::size_t m = row / 32U;
+        const std::size_t pair = row % 32U;
+        const std::size_t ti = pair / 8U;
+        const std::size_t to = (pair / 2U) % 4U;
+        const std::size_t dphiBit = pair % 2U;
+        const auto& v = values[row];
+        std::cout << "CYCLES_PROBE_ROW," << m << ',' << kAngles[ti] << ',' << kAngles[to] << ','
+                  << (dphiBit == 0U ? 180.0F : 0.0F) << ',' << v.x << ',' << v.y << ',' << v.z << '\n';
+    }
+
+    constexpr double kEnergyAngles[5] = {0.0, 30.0, 60.0, 75.0, 85.0};
+    std::cout << "BASE_ATTENUATION_FACTORS (jar): angle,product,darkening,colorAtten,baseTrans\n";
+    for (std::size_t row = 440; row < 445; ++row) {
+        const auto& v = values[row];
+        std::cout << "COAT_FACTOR," << kEnergyAngles[row - 440] << ',' << v.x << ',' << v.y << ',' << v.z << ',' << v.w
+                  << '\n';
+    }
+    std::cout << "COAT_REFLECTANCE_ESTIMATE (jar): angle,reflected,single,compensation,coatWeight\n";
+    for (std::size_t row = 450; row < 455; ++row) {
+        const auto& v = values[row];
+        std::cout << "COAT_REFL_EST," << kEnergyAngles[row - 450] << ',' << v.x << ',' << v.y << ',' << v.z << ','
+                  << v.w << '\n';
+    }
+
+    std::cout << "COAT_ONLY_ENERGY (jar coat, black base):\n";
+    for (std::size_t row = 430; row < 435; ++row) {
+        const auto& v = values[row];
+        std::cout << "COAT_ENERGY," << (row - 430U) * 15U << ',' << v.x << ',' << v.y << ',' << v.z << '\n';
+    }
+
+    std::cout << "M7_SAMPLED_ENERGY (pure thin transmission, sampled f*|cos|/pdf):\n";
+    for (std::size_t row = 420; row < 425; ++row) {
+        const auto& v = values[row];
+        std::cout << "M7_ENERGY," << (row - 420U) * 15U << ',' << v.x << ',' << v.y << ',' << v.z << '\n';
+    }
+
+    std::cout << "AZ90_ROWS (jar, dphi=90, ti/to grid):\n";
+    for (std::size_t row = 400; row < 416; ++row) {
+        const std::size_t k = row - 400U;
+        const auto& v = values[row];
+        std::cout << "AZ90," << (k / 4U) << ',' << (k % 4U) << ',' << v.x << ',' << v.y << ',' << v.z << '\n';
+    }
+
+    std::cout << "JAR_QUAD_ROWS (eval-based directional albedo at 0/30/60/75/85):\n";
+    for (std::size_t row = 320; row < 325; ++row) {
+        const auto& v = values[row];
+        std::cout << "JAR_QUAD," << (row - 320U) * 15U << ',' << v.x << ',' << v.y << ',' << v.z << '\n';
+    }
+
+    // Reciprocity diagnostic on the swapped directions (not a gate: the multi-scatter fits
+    // are not guaranteed exactly reciprocal; recorded for the cross-renderer comparison).
+    for (std::size_t m = 1; m < 10U; ++m) {
+        for (std::size_t ti = 0; ti < 4U; ++ti) {
+            for (std::size_t to = 0; to < 4U; ++to) {
+                const std::size_t a = m * 32U + ti * 8U + to * 2U;
+                const std::size_t b = m * 32U + to * 8U + ti * 2U;
+                RecordProperty("reciprocity_ratio", values[a].x / std::max(values[b].x, 1.0e-30F));
+            }
+        }
+    }
 }

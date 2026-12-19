@@ -116,8 +116,17 @@ comes from three directions.
 3. **A technique from the research tracks** (sections 5.5 and 5.6). It is adopted only
    when it meets the adoption criterion and improves a measured value.
 
-One tooling item is open in the family: dependency vulnerability scanning of the vcpkg
-manifest (osv-scanner or Dependabot) is planned and not wired into the lint job.
+Dependency vulnerability scanning of the vcpkg manifests is wired into every lint job
+(2026-12-17): `tools/check_vcpkg_advisories.py` resolves the pinned dependency closure at the
+manifest's `builtin-baseline` (500 ports for the openimageio closure) and queries the OSV
+`vcpkg` ecosystem, fail-closed behind a query-path control probe (a synthetic finding fails
+the gate, a broken registry fails the gate, a broken API path fails the gate). Measured at
+wiring: osv-scanner 2.8.0 cannot parse `vcpkg.json`; the `vcpkg` OSV ecosystem — the source
+Dependabot's vcpkg security updates use — is real (a bogus ecosystem is rejected) but sparse
+(0 records even for zlib/openssl), so green means "no known record", not "proven clean", and
+the gate tightens by itself as the source populates. Dependabot (vcpkg support since 2025-08)
+was evaluated and not adopted: its version-update PRs would churn the deliberately pinned
+baselines, and the check belongs in the local-and-CI lint gate.
 
 ### Rules for planning and for estimator work
 
@@ -313,6 +322,15 @@ A parity failure with a localized but not-yet-fixed cause, recorded here per §3
   re-measure. The SSIM threshold must be calibrated against the measured 256spp noise floor
   (two same-signal renders score 0.5758) rather than lowered by eye. Full evidence + plan:
   external `SESSION_HANDOFF_20261203.md` and `PARITY_SPECULAR_CLOSURE_AND_NOISE_CEILING_20261203.md`.
+- **Update 2026-12-17 — the light-path AOV is built (core + both outputs).** `path_integrator.slang`
+  tags every contribution behind `aovEnabled` (the estimator is bit-identical with it off), Hyperion
+  writes `<stem>_aov.exr` via `--aov`, and Theia decomposes the shared walk into the same eight
+  buckets (v1 scope: the walk's terms only — the raster base, the reservoir direct term and the
+  path-reservoir candidates are v2; `LIGHT_PATH_AOV_DESIGN.md` §Theia). The `aovEnabled` push word
+  rides the shader-dead `restirPtEnabled` slot (offset 216; the 256-byte block is unchanged).
+  Remaining in this action: the Cycles AOV export (design doc §Note on Cycles AOVs), the
+  deterministic nook readout on it, then the fix in the owning shared code and the SSIM-threshold
+  calibration.
 - **Update 2026-12-05 — residual localized to hard-material energy/highlight, not scene/lighting.**
   With the scene fixed (the Arnold-hidden `orangeJuice_grp` excluded from both renderers) and the
   exposure aligned at `2^1.25`, denoised Cycles↔Hyperion SSIM is **0.84–0.95** across the four
@@ -610,13 +628,15 @@ Possible, not planned: FLIP and HDR-FLIP as heavier perceptual checks.
 
 ### 5.8 Vulkan capability adoption
 
-**Grounding.** The development GPU is an NVIDIA RTX 5070. With driver 621.40 and SDK
-1.4.363.1 (Slang 2026.17) it reports 295 device extensions, 230 of them KHR or EXT, and
-158 KHR/EXT names that no document mentions. `tools/check_vk_extensions.py` compares the
-driver's inventory with every KHR and EXT name written here and in `AGENTS.md`; the last
-run found every doc-named extension present. Vendor extensions (`VK_NV_*`) are outside
-the cross-vendor policy and are never candidates. A new SDK brings a new shader compiler:
-rebuild all three repositories and run the test suites before adopting anything.
+**Grounding.** The development GPU is an NVIDIA RTX 5070. With driver 32.0.16.2147 (621.47)
+and SDK 1.4.370.0 (Slang 2026.23.1) it reports 295 device extensions, 230 of them KHR or EXT,
+and 152 KHR/EXT names that no document mentions (15 more are claimed by the `VK_KHR_video_*`
+family wildcard). `tools/check_vk_extensions.py` compares the driver's inventory with every
+KHR and EXT name written here and in `AGENTS.md`; the run of 2026-12-17 found every doc-named
+extension present (64 names + 1 wildcard; `VK_EXT_debug_utils` is instance-level). Vendor
+extensions (`VK_NV_*`) are outside the cross-vendor policy and are never candidates. A new
+SDK brings a new shader compiler: rebuild all three repositories and run the test suites
+before adopting anything.
 
 **Adopted capabilities** are listed in [README: Device layer](README.md#device-layer).
 
@@ -636,8 +656,9 @@ measured need.
 | `VK_KHR_shader_subgroup_rotate` | Enabled; no shader uses it | Slang exposes a rotate intrinsic |
 | `VK_KHR_shader_maximal_reconvergence`, `VK_KHR_shader_subgroup_uniform_control_flow`, `VK_KHR_shader_quad_control` | Enabled; no shader relies on them | A consumer |
 | Present scheduling with `VK_EXT_present_timing` | Timing query only | Section 5.3 |
-| Ray-tracing pipeline binaries in the pipeline binary cache | Created normally when the driver returns no usable key (observed on driver 621.14) | A driver that returns a usable key |
+| Ray-tracing pipeline binaries in the pipeline binary cache | Created normally when the driver returns no usable key (observed on driver 621.14); without the cache every rebuild re-JITs and degrades exponentially (42 ms -> 2380 ms -> minutes within one process, measured 2026-12-18) | A driver that returns a usable key (then the cache removes the repeated JIT entirely) |
 | `VK_KHR_compute_shader_derivatives` | Not adopted | A consumer |
+| `VK_KHR_index_type_uint8`, `VK_KHR_zero_initialize_workgroup_memory`, `VK_KHR_shader_expect_assume` | Not adopted: no consumer and no Slang surface (measured 2026-12-17; the survey above keeps the evidence) | A family shader grows a manual workgroup zeroing or an index buffer, and Slang emits the capability |
 | `VK_KHR_maintenance7` up to maintenance 11 | Nothing actionable (specification clarifications); enabled automatically when advertised | — |
 | `VK_EXT_nested_command_buffer` | Watch only: there is no secondary command buffer to replace | — |
 | Shader module identifiers | Dropped: modules are transient and their identity rides with the pipeline binary key | A cold-start profile that blames SPIR-V upload |
@@ -647,7 +668,46 @@ measured need.
 | `VK_EXT_descriptor_indexing` | Subsumed: core since Vulkan 1.2 | — |
 | NVIDIA ray tracing validation (`VK_NV_ray_tracing_validation`) | Rejected: a vendor extension | A KHR or EXT equivalent, or an explicit exception for a probe that is never released |
 
-**Probe results of `tools/check_slang_ngsm.py`** (slangc 2026.17, re-run on SDK 1.4.363.1):
+**Capability survey 2026-12-17 (SDK 1.4.370.0, Slang 2026.23.1).** One replacement was ready by
+the standing rule and is adopted: `VK_KHR_device_fault` (a reworked API, not a rename) replaces
+`VK_EXT_device_fault`, and the EXT path is deleted. The Vulkan 1.4 core promotions
+`index_type_uint8`, `zero_initialize_workgroup_memory` and `shader_expect_assume` were
+measured on 2026-12-17 and do not qualify: Theia rasterizes through task/mesh shaders and
+binds no index buffer (the only index binding in the family is RT geometry as
+`VK_INDEX_TYPE_UINT32`), no family shader zeroes workgroup memory manually (the one
+`groupshared` array is write-before-read), and Slang 2026.23.1 emits neither the
+`ZeroInitializeWorkgroupMemory` capability (even with `-zero-initialize`) nor an
+expect/assume intrinsic (`__builtin_expect` is rejected, E30015). `maintenance6/7` is
+tabled above. `VK_EXT_extended_dynamic_state3` was measured the same day and stays below the
+admission bar: the forward rasterizer holds three graphics pipelines (`theia.forward.opaque`,
+`theia.forward.transparent`, `theia.forward.sky`; dynamic state today is viewport and scissor),
+opaque and transparent share their task/mesh/frag stages and differ only in depth-stencil and
+blend state, so the extension merges two of the three — one pipeline object — and the pipeline
+binary cache already removed the cold-start cost (90.7 ms to about 0.1 ms). Revisit when state
+variants multiply (per-material blend modes, sidedness or cull variants, wireframe).
+`VK_EXT_pipeline_creation_feedback` with `VK_EXT_shader_module_identifier` was resolved the
+same day: pipeline creation feedback is core (promoted into Vulkan 1.3; the EXT is
+`nofeatures`), so it needed no probe and no enable — `PipelineBinaryCache` chains
+`VkPipelineCreationFeedbackCreateInfo` around every creation and logs the driver's own
+duration and flags, which makes the GI kernel's start-up cost (3.7 s under the validation
+layer) a log line instead of an anecdote. `VK_EXT_shader_module_identifier` stays dropped
+(table above). The four investigation items were measured on the same day and none of them
+has a consumer: `VK_KHR_compute_shader_derivatives` would replace the ray-cone
+conservative-MIP policy with implicit-LOD sampling, but explicit `SampleLevel` is
+parity-locked (the raster primary must stay texel-identical with Hyperion's shared
+`texsampler.slang`; an implicit trilinear fetch measured SSIM 0.935 on
+cornell_textured_cube) and the GI tier's cone footprint is the deliberate choice for
+divergent secondary rays. `VK_EXT_shader_atomic_float` has no CAS emulation to drop: the
+radiance cache (`kRadCacheSlots`, EMA 0.25) updates with plain read-modify-write stores, and
+the family's only compare-exchange is an integer hash-key insert (`sms_compute.slang`).
+`VK_KHR_workgroup_memory_explicit_layout` and `VK_EXT_subgroup_size_control` see no
+production kernel: the GI and SMS kernels use no workgroup memory and no subgroup operations
+(the only subgroup pair is the VK4 micro-benchmark). 53 vendor and 23 video extensions are
+excluded as before. Each adoption is a work item gated by the suites and the parity manifest;
+none of them is required for the status quo.
+
+**Probe results of `tools/check_slang_ngsm.py`** (slangc 2026.23.1 on SDK 1.4.370.0, re-run
+2026-12-17; identical to slangc 2026.17 on SDK 1.4.363.1):
 `vector<uint, 64>` is rejected (error E38206, invalid element count); `Ptr<T>` is
 undefined (E30015); C-style local pointers, composite copies and 64-bit indexing
 compile but emit only the core capabilities (`Shader`, `Int64`). The SPIR-V capabilities
@@ -663,7 +723,8 @@ of the four extensions never appear.
 | `VK_EXT_present_mode_fifo_latest_ready` | `VK_KHR_present_mode_fifo_latest_ready` |
 | `VK_KHR_buffer_device_address`, `VK_EXT_buffer_device_address` | Vulkan 1.2 core feature `bufferDeviceAddress` |
 | `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2` | Vulkan 1.3 core features |
-| `VK_KHR_device_fault` | The SDK's promotion alias of `VK_EXT_device_fault`; the probe enables the EXT name |
+| `VK_EXT_device_fault` | `VK_KHR_device_fault` — a reworked API, not a rename (`vkGetDeviceFaultReportsKHR`, `vkGetDeviceFaultDebugInfoKHR`); adopted 2026-12-17, the EXT path deleted |
+| `VK_EXT_pipeline_creation_feedback` | Core since Vulkan 1.3 (`VkPipelineCreationFeedbackCreateInfo`; the EXT is `nofeatures`); the code uses the core names |
 | `VK_EXT_debug_utils` | An instance extension; it is not a device extension |
 
 ## 6. Feature pillar

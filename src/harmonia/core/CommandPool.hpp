@@ -5,6 +5,7 @@
 #include <expected>
 
 #include "harmonia/DeviceContext.hpp"
+#include "harmonia/core/OneShot.hpp"
 #include "harmonia/core/VulkanHandle.hpp"
 
 namespace harmonia::core {
@@ -25,7 +26,7 @@ class CommandPool {
     void free(VkCommandBuffer cmd) const noexcept;
 
     [[nodiscard]] std::expected<VkCommandBuffer, VkResult> beginOneShot() const;
-    VkResult endOneShot(VkCommandBuffer cmd) const noexcept;
+    VkResult endOneShot(VkCommandBuffer cmd, std::uint64_t timeoutNs = kCompletionWaitTimeoutNs) const noexcept;
 
     [[nodiscard]] VkCommandPool handle() const noexcept { return m_pool; }
 

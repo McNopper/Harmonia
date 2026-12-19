@@ -2,3 +2,4 @@
 # <check> <path-or-name> <reason>). Never silence real findings here;
 # delete dead code in a fix commit instead.
 orphan-headers src/harmonia/core/Env.hpp # consumed cross-repo by Theia (ForwardRenderer*, ForwardRendererPipelines, demo/Application*) - family-scope consumer, single-repo scan cannot see it; do not delete
+fetchcontent mathlib # intentional pre-declaration overriding the unpinned v11 MathLib tag inside NRD with the reviewed commit (CMakeLists.txt:258-267); NRD's own FetchContent consumes it - no direct MakeAvailable by design
