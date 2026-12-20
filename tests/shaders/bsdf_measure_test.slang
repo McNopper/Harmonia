@@ -326,16 +326,25 @@ void main(uint3 id : SV_DispatchThreadID) {
         a.transmissionDirect = 0.0.xxx; a.transmissionIndirect = 0.0.xxx;
         a.environment = 0.0.xxx;        a.emit = 0.0.xxx;
         const float3 c0 = float3(1, 2, 3), c1 = float3(4, 5, 6), c2 = float3(7, 8, 9), c3 = float3(10, 11, 12);
-        aovAccumSurface(a, 0u, 0u, false, c0); // diffuse DIRECT
-        aovAccumSurface(a, 1u, 2u, false, c1); // glossy   INDIRECT (depth>=1)
+        aovAccumSurface(a, 0u, 0u, false, c0); // diffuse DIRECT   (NEE at the camera-visible surface)
+        aovAccumSurface(a, 1u, 2u, false, c1); // glossy   INDIRECT (NEE at depth>=1)
         aovAccumSurface(a, 2u, 0u, false, c2); // transmission DIRECT
         aovAccumSurface(a, 0u, 3u, true,  c3); // camera-ray EMIT
-        const float3 totalIn = c0 + c1 + c2 + c3;
+        // Light-SOURCE hits reached by a continuation ray follow Cycles' rule: direct while no
+        // surface lies between the camera-visible surface and the light (payload depth 1).
+        const float3 c4 = float3(13, 14, 15), c5 = float3(16, 17, 18), c6 = float3(19, 20, 21), c7 = float3(22, 23, 24);
+        aovAccumLightHit(a, 0u, 1u, c4);    // first surface's continuation hits the light: diffuse DIRECT
+        aovAccumLightHit(a, 2u, 3u, c5);    // two intermediate surfaces: transmission INDIRECT
+        aovAccumEmissionHit(a, 1u, 1u, c6); // first surface's continuation hits an emitter: glossy DIRECT
+        aovAccumEmissionHit(a, 1u, 0u, c7); // the camera sees the emitter: EMIT
+        const float3 totalIn = c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7;
         const float3 totalOut = a.diffuseDirect + a.diffuseIndirect + a.glossyDirect + a.glossyIndirect
                               + a.transmissionDirect + a.transmissionIndirect + a.environment + a.emit;
         const float conservationError = maxComp(abs(totalIn - totalOut));
-        const float routingError = maxComp(abs(a.diffuseDirect - c0)) + maxComp(abs(a.glossyIndirect - c1))
-                                 + maxComp(abs(a.transmissionDirect - c2)) + maxComp(abs(a.emit - c3));
+        const float routingError = maxComp(abs(a.diffuseDirect - (c0 + c4))) + maxComp(abs(a.glossyIndirect - c1))
+                                 + maxComp(abs(a.transmissionDirect - c2)) + maxComp(abs(a.transmissionIndirect - c5))
+                                 + maxComp(abs(a.glossyDirect - c6)) + maxComp(abs(a.emit - (c3 + c7)))
+                                 + maxComp(abs(a.diffuseIndirect)) + maxComp(abs(a.environment));
         pc.outputs[mode] = float4(conservationError, routingError, maxComp(abs(totalIn)), 1.0);
         return;
     }

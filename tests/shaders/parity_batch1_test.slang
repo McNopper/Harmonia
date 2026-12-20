@@ -97,7 +97,9 @@ float4 surfaceCase(uint index, bool survive) {
     uint selectedKey = 0u;
     for (uint key = 0u; key < 200000u; ++key) {
         RngState probe = makeRngState(key, 7u);
-        randFloat(probe); // actual opacity gate, opacity=1
+        // The opacity gate consumes no stream draw: the shared presence roll is one
+        // hash-based decision per (surface point, sample) (rng.slang::presenceRoll), so the
+        // mirror's draw sequence starts at the BSDF sample, exactly like integrateSurface.
         BSDFSample sampled = sampleBSDF(mat, surf.wo, n, t, b, n, t, b, false, probe);
         if (sampled.pdf <= 0.0 || maxComp(sampled.weight) <= 0.0 || !all(isfinite(sampled.weight))) continue;
         float g;

@@ -48,12 +48,38 @@ void aovAccumIndirect(inout AovBuckets a, uint comp, float3 v) {
     else                 { a.transmissionIndirect += v; }
 }
 
-/// Route a surface contribution: depth 0 NEE is `direct`, everything deeper is `indirect`
-/// (relative to the camera). `emit` is reserved for a camera ray reaching an emitter directly.
+/// Route a contribution collected AT a surface vertex (NEE, or the emission of a camera-visible
+/// emitter): NEE at the camera-visible surface (depth 0) is `direct`, NEE at any deeper vertex
+/// is `indirect` (at least one surface lies between the camera and the vertex).
+/// `emit` is reserved for a camera ray reaching an emitter directly.
 void aovAccumSurface(inout AovBuckets a, uint comp, uint depth, bool isCameraEmit, float3 v) {
     if (isCameraEmit)  { a.emit += v; return; }
     if (depth == 0u)   { aovAccumDirect(a, comp, v); }
     else               { aovAccumIndirect(a, comp, v); }
+}
+
+/// Route a LIGHT-SOURCE hit reached by a continuation ray (environment miss, analytic rect-light
+/// hit, emitter surface). This is Cycles' light-pass rule
+/// (kernel/film/light_passes.h: `film_write_emission_or_background_pass` and
+/// `film_write_direct_light` select `*_direct` while the path's bounce counter is 1): a light
+/// event is `direct` when NO surface lies between the camera-visible surface and the light. The
+/// first surface's own BSDF continuation that hits the light is therefore direct light, exactly
+/// like its NEE - MIS splits one integral between the two techniques, so both must land in the
+/// same bucket or a bucket ratio between two renderers measures their MIS balance instead of
+/// their transport. `indirect` needs at least one intermediate surface.
+/// `depth` is the path's surface count AT THE HIT: 1 = only the camera-visible surface (an
+/// opacity pass-through adds none), >= 2 = intermediate surfaces. Depth 0 (the camera ray
+/// itself) is the caller's `environment` / direct case and never enters here.
+void aovAccumLightHit(inout AovBuckets a, uint comp, uint depth, float3 v) {
+    if (depth <= 1u)  { aovAccumDirect(a, comp, v); }
+    else              { aovAccumIndirect(a, comp, v); }
+}
+
+/// An emitter-surface hit at any depth: depth 0 is the camera seeing the emitter (`emit`), a
+/// deeper hit is a light-source hit (`aovAccumLightHit`).
+void aovAccumEmissionHit(inout AovBuckets a, uint comp, uint depth, float3 v) {
+    if (depth == 0u)  { a.emit += v; }
+    else              { aovAccumLightHit(a, comp, depth, v); }
 }
 
 /// dst += src * s, folding one sample's buckets into an accumulator across all eight. The

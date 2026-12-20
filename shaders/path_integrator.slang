@@ -899,8 +899,10 @@ void integrateSurface<T : ITracer>(
             surf.mat.baseMetalnessDiffRough.z > 0.5);
         state.radiance += contrib;
         if (state.aovEnabled != 0u) {
-            // A camera ray reaching an emitter directly is `emit`; deeper hits fold into indirect.
-            aovAccumSurface(state.aov, state.aovComponent, state.depth, state.depth == 0u, contrib);
+            // A camera ray reaching an emitter directly is `emit`. A continuation ray reaching
+            // an emitter is a light-source hit and follows Cycles' rule (aovAccumLightHit):
+            // direct while no surface lies between the camera-visible surface and the emitter.
+            aovAccumEmissionHit(state.aov, state.aovComponent, state.depth, contrib);
         }
     }
 

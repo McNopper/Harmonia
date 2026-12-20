@@ -1099,6 +1099,9 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_AnisotropyStretchesTheHighlightAlongTh
 TEST_F(ShaderDispatchFixture, BsdfMeasure_AovConservationAndRouting) {
     // The light-path AOV is a pure parallel decomposition: sum of all buckets equals the
     // tagged contributions (conservation) and each contribution lands in exactly one bucket.
+    // Routing covers NEE (direct at the camera-visible surface only), light-source hits reached
+    // by a continuation ray (Cycles' rule: direct while no surface lies between the
+    // camera-visible surface and the light) and the camera-visible emitter (`emit`).
     // See Harmonia/LIGHT_PATH_AOV_DESIGN.md.
     const auto values = runShaderParts(kBsdfMeasureParts, 168U);
     const auto& v = values[167];

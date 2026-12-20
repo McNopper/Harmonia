@@ -44,17 +44,36 @@ directly comparable to a Cycles reference:
 | `environment` | the camera ray reached the HDRI background |
 | `emit` | the camera ray reached an emissive surface directly |
 
-**Semantics (match Cycles).** The camera path's **first surface hit** decides the component `C`.
-Its next-event-estimation (0 intermediate bounces) is `C_direct`; everything the BSDF
-continuation returns (≥1 bounce, all the way down) is `C_indirect`. A camera ray that misses to
-the HDRI is `environment`; one that hits an emitter is `emit`. For a first surface carrying
-several closures (e.g. diffuse + coat), split `direct` by each lobe's fraction of `evalBSDF`
-(exact Cycles match) and attribute `indirect` to the lobe the continuation sampled. v1 may
-classify a multi-lobe first hit by its dominant lobe and refine to per-lobe later — sufficient
-for single-lobe surfaces such as the diffuse nook that motivated this.
+**Semantics (match Cycles).** The camera path's **first surface hit** (an opacity pass-through
+does not count) decides the component `C`. A light event is `C_direct` when **no surface lies
+between that first surface and the light**, and `C_indirect` when at least one intermediate
+surface does — for *both* estimation techniques: the first surface's NEE is direct, and so is
+the first surface's own BSDF continuation hitting the light. This is Cycles' rule
+(`kernel/film/light_passes.h`: `film_write_direct_light` selects `*_direct` while the path's
+bounce counter is 0 at the shaded vertex, `film_write_emission_or_background_pass` while it is 1
+at the light hit). MIS splits one integral between NEE and BSDF sampling, so both shares must
+land in the same bucket: the v1 rule routed the whole BSDF continuation to `indirect`, and the
+direct/indirect bucket ratios between the renderers then measured their MIS balance instead of
+their transport (meetmat nook against a content-matched Cycles, 2026-12-20: direct aggregate
+0.41x and indirect 1.97x while Combined read 0.957x). A camera ray that misses to the HDRI is
+`environment`; one that hits an emitter is `emit`. For a first surface carrying several
+closures (e.g. diffuse + coat), split `direct` by each lobe's fraction of `evalBSDF` (exact
+Cycles match) and attribute `indirect` to the lobe the continuation sampled. v1 may classify a
+multi-lobe first hit by its dominant lobe and refine to per-lobe later — sufficient for
+single-lobe surfaces such as the diffuse nook that motivated this.
 
-This decomposition is exactly what the parity investigation needed: the localized defect is the
-`diffuse_indirect` bucket (~4× low on the nook).
+**v1 boundary — medium walks.** The surface count that selects direct/indirect does not advance
+at a bulk-subsurface or transmission-volume walk's exit vertex (the exit inherits its entry
+vertex's index). On a camera-visible walking surface the exit vertex's NEE and its light hits
+therefore read `direct` where Cycles reports `Transmission Indirect`.
+
+This decomposition is what the parity investigation used on the nook. The first reading (2026-12-18,
+"diffuse_indirect ~4× low on the nook") compared against a Cycles export that still rendered the
+author-hidden orange-juice assembly (`primvars:arnold:visibility = 0`: glass, juice, foam, straw,
+ice — 76 % of the nook box's pixels), and read the BSDF-sampled direct light as indirect. Against
+a Cycles export with the same object set the nook reads 0.957 × ± 0.018; with the object set and
+the per-object UDIM texture tiles it reads 0.989 × ± 0.011 (256 spp, repeat-run floors; session
+record `AOV_NOOK_LOCALIZATION_20261218.md`, 2026-12-20).
 
 ## Implementation
 
@@ -69,7 +88,11 @@ This decomposition is exactly what the parity investigation needed: the localize
 - Tagging points inside `integrateSurface`:
   - depth 0: classify `aovComponent` from `computeLobeWeights` / the sampled lobe identity;
     NEE (emissive-triangle + analytic + env) → `aovComponent_direct`; emission → `emit`.
-  - depth ≥ 1: every contribution → `aovComponent_indirect`.
+  - depth ≥ 1: NEE → `aovComponent_indirect`.
+  - light-source hits (`aov_types.slang` `aovAccumLightHit`): an emitter hit inside
+    `integrateSurface` (`aovAccumEmissionHit`), and the environment / analytic rect-light hits in
+    the renderer's miss shader or AOV walk → `aovComponent_direct` at depth 1 (only the
+    camera-visible surface behind the ray), `aovComponent_indirect` at depth ≥ 2.
   - camera miss (raygen/miss) → `environment`.
 - The per-lobe fraction for `direct` reuses the existing `evalBSDF` lobe split — the same field
   NRD consumes (lobe identity). No second tag.
@@ -102,6 +125,11 @@ is quasi-unbounded JIT time, not a deadlock); the production kernel's JIT stays 
 **v1 scope (Theia): the buckets decompose the shared walk** — every contribution the
 shared `integrateSurface` makes inside `estimateGiSample` (emission, the three NEE sites,
 and the indirect continuations), folded per sample with the same weights as the radiance.
+The walk's environment miss is the light-source hit of the surface that spawned the ray, so
+the loop's surface counter selects `environment` (the camera ray itself), direct (the
+camera-visible surface's continuation) or indirect — not `state.depth`, which still holds
+the spawning vertex's index and labelled the first surface's direct sky light `environment`
+until 2026-12-20.
 Σ buckets == the GI term `main` adds (`(sumIndirect + sumEnvNee) / samples`) exactly in
 estimator-pure capture (the presentation firefly clamp is off there). Outside the v1
 decomposition, recorded for v2: the forward raster base (primary emission + raster
@@ -113,16 +141,24 @@ shared-estimator configuration (`--no-restir-pt --no-restir-pt-path`).
 
 ## Tests
 
-- **Unit** (`BsdfMeasure_*` harness): AOV conservation (`Σ buckets == beauty`); per-lobe `direct`
-  split matches `evalBSDF`'s lobe decomposition.
+- **Unit** (`BsdfMeasure_*` harness): AOV conservation (`Σ buckets == beauty`); routing — NEE at
+  the camera-visible surface is direct, a light-source hit reached by a continuation is direct at
+  surface count 1 and indirect from 2, the camera-visible emitter is `emit`
+  (`BsdfMeasure_AovConservationAndRouting`); per-lobe `direct` split matches `evalBSDF`'s lobe
+  decomposition.
 - **Host contracts (Theia, `test_light_path_aov.cpp`)**: the `aovEnabled` word keeps the
   dead `restirPtEnabled` slot (offset 216, block 256 bytes); the shader gates its writes on
   exactly that word and writes all eight buckets.
 - **GPU**: Theia AOV == Hyperion AOV for the same scene/seed (shared estimator → by construction;
   assert it to catch renderer-integration drift). The v1 comparison runs the classic
   shared-estimator configuration (§Theia).
-- **Parity**: Hyperion AOV == Cycles AOV for the f93 meetmat reference. Expected first result:
-  `diffuse_indirect` on the nook is ~4× low — the defect this session localized manually.
+- **Parity**: Hyperion AOV == Cycles AOV for the f93 meetmat reference. Precondition: the Cycles
+  export must render the same object set as the Hyperion scene — hide every mesh the source
+  authors with `primvars:arnold:visibility = 0` (the set `usd_to_aether --arnold-visibility`
+  drops; `tools/blender_usd_audit.py` lists it). The pinned 2026-12-03 reference blend predates
+  that rule and still shows the orange-juice assembly. Compare the direct and the indirect
+  *aggregate* (summed over the three components): the component split is v1 dominant-lobe in
+  Hyperion, so per-component direct ratios are not comparable.
 
 ## Scope / order
 

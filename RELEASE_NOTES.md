@@ -20,7 +20,11 @@ playground routing glitch).
 
 Verification: 448/448 tests pass; the torn cutout chips of the Shader Playground scissors/mug
 view are gone; the Theia repeat-run noise floor on that view measures 1.80/1.27 raw/blurred
-mean|Δ|. The Aether pin moves to v1.2.1-pre-alpha (the dragon-class asset migration). It is a
+mean|Δ|. Erratum (2026-12-20): the release-time suite runs used incrementally-built test
+shaders that predated the presence-roll source change (shader dependency tracking does not
+rebuild test shaders on shared-module edits); a fully fresh rebuild + suite on 2026-12-20
+passes 448/448 after aligning `parity_batch1_test.slang`'s mirror line (it consumed a stale
+opacity-gate draw the hash-based presence roll no longer takes). The Aether pin moves to v1.2.1-pre-alpha (the dragon-class asset migration). It is a
 prerelease and is released together with Aether, Hyperion and Theia v1.2.1-pre-alpha.
 
 ## Harmonia v1.2.0-pre-alpha (2026-12-19): prerelease
