@@ -871,6 +871,10 @@ TEST_F(SmsFixture, SmsMeasureDeltaEventsDoNotExposeContinuousNeeDensity) {
     std::vector<sm::float4> outputs;
     ASSERT_NO_FATAL_FAILURE((runCompute<Words, sm::float4>(inputs, outputs, "sms_measure_test.spv")));
     ASSERT_EQ(outputs.size(), inputs.size());
+    // Rows 5/6 are the two sides of the reference's alpha bound for a SOLID, r = 0.0038 / 0.0037
+    // around r_b = (2e-10)^(1/4) = 0.003761 (Cycles f93 `alpha_is_almost_specular`,
+    // kernel/closure/bsdf_microfacet.h:899-902). Until 2026-12-20 they were 0.05 / 0.049, the two
+    // sides of a private roughness threshold.
     for (auto i : {0U, 2U, 6U, 10U}) {
         SCOPED_TRACE(i);
         EXPECT_EQ(outputs[i].x, 0.0F) << "Delta-only base must not add a continuous NEE lobe";

@@ -14,8 +14,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     mat.baseColorWeight = float4(1, 1, 1, 1);
     mat.specularColorWeight = float4(1, 1, 1, 1);
     mat.specularRoughAnisoIor = float4(mode == 1u || mode == 3u || mode == 8u || mode == 11u ? 0.2 : 0.0, 0, 1.5, 0);
-    if (mode == 5u) mat.specularRoughAnisoIor.x = 0.05;
-    if (mode == 6u) mat.specularRoughAnisoIor.x = 0.049;
+    // Modes 5/6 are the two sides of the reference's own bound for a SOLID: alpha_x*alpha_y =
+    // r^4 against 2e-10 (Cycles f93 `alpha_is_almost_specular`, bsdf_microfacet.h:899-902), i.e.
+    // r_b = (2e-10)^(1/4) = 0.003761. (Until 2026-12-20 they pinned a private 0.05 threshold.)
+    if (mode == 5u) mat.specularRoughAnisoIor.x = 0.0038; // r^4 = 2.085e-10 > 2e-10: continuous
+    if (mode == 6u) mat.specularRoughAnisoIor.x = 0.0037; // r^4 = 1.874e-10 <= 2e-10: discrete
     if (mode == 7u) mat.transmissionParams.z = 1.0;
     mat.transmissionColorWeight = float4(1, 1, 1, 1);
     mat.coatColorWeight = float4(1, 1, 1, mode == 4u || mode == 9u ? 0.5 : 0.0);
