@@ -27,6 +27,10 @@ constexpr const char* kBsdfMeasureParts[] = {"bsdf_measure_test.main.spv",
 TEST_F(ShaderDispatchFixture, BsdfMeasure_DiscreteEventsHaveNoContinuousDensity) {
     const auto values = runShaderParts(kBsdfMeasureParts, 12U);
     ASSERT_EQ(values.size(), 12U);
+    // Rows 5/6 are the two sides of the reference's alpha bound for a SOLID, r = 0.0038 / 0.0037
+    // around r_b = (2e-10)^(1/4) = 0.003761 (Cycles f93 `alpha_is_almost_specular`,
+    // kernel/closure/bsdf_microfacet.h:899-902). Until 2026-12-20 they were 0.05 / 0.049, the two
+    // sides of a private roughness threshold.
     for (auto i : {0U, 2U, 6U, 10U}) {
         SCOPED_TRACE(i);
         EXPECT_EQ(values[i].x, 0.0F);
@@ -238,31 +242,61 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_SmoothAbsorbingThinWallMatchesExactFre
         << "fractional smooth sampling carries the exact absorbing transmission";
 }
 
-TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesEffectiveRoughnessForDeltaClassification) {
+// The singularity of the transmission lobe follows the reference's own criterion, Cycles f93
+// `alpha_is_almost_specular` (kernel/closure/bsdf_microfacet.h:899-902: alpha_x*alpha_y <= 2e-10),
+// applied to the lobe's alpha: thin-walled, the Kulla-Conty remapped alpha_t of the RAW base
+// roughness (bsdf_microfacet.h:1544-1547; the thin-wall branch bypasses the coat roughening,
+// svm/closure.h:615-629), discrete iff alpha_t^2 <= 2e-10; solid, the coat-roughened alpha pair.
+// Until 2026-12-20 a base-roughness threshold of 0.05 (coat-roughened) stood in for it.
+TEST_F(ShaderDispatchFixture, BsdfMeasure_TransmissionDeltaClassificationFollowsTheLobeAlpha) {
     const auto values = runShaderParts(kBsdfMeasureParts, 147U);
     ASSERT_EQ(values.size(), 147U);
-    // OpenPBR 1.1.2 coat roughening feeds the dielectric transmission lobe.
-    // Raw base roughness zero plus coat .1 at weight one is NOT smooth:
-    // r'=(2*.1^4)^¼=.11892071, so both delta classification and optimized
-    // full-glass ownership must be disabled for thin and solid transmission.
-    for (const uint32_t mode : {140U, 143U}) {
-        SCOPED_TRACE(mode);
-        EXPECT_EQ(values[mode].x, 0.0F) << "effective roughness must own delta classification";
-        EXPECT_EQ(values[mode].y, 0.0F) << "coated full transmission must not use smooth glassMode";
-        EXPECT_EQ(values[mode].z, 0.0F) << "actual coated samples must all be continuous";
-        EXPECT_GT(values[mode].w, 0.0F) << "valid continuous samples are required";
+    // Probes: transmission 1, specular weight 1, IOR 1.5, white; the coat is 0.1 / 1.47 / weight 1.
+    // Mode 140, thin sheet, raw roughness 0 UNDER the coat: the reference hands sqr(0) = 0 to the
+    // thin-glass closures regardless of the coat (svm/closure.h:624), alpha_t = 0, alpha_t^2 = 0 <=
+    // 2e-10: a DISCRETE sheet (a singular event for camera rays, bsdf_microfacet.h:1606-1619).
+    // Full glass over a discrete lobe is the Fresnel-split sheet, so every sample is either a delta
+    // sheet event (probability 1/2) or the coat's continuous lobe (1/2).
+    EXPECT_EQ(values[140].x, 1.0F) << "zero-roughness thin sheet is discrete under a rough coat";
+    EXPECT_EQ(values[140].y, 1.0F) << "full smooth glass over the discrete sheet uses the Fresnel split";
+    ASSERT_GT(values[140].z, 0.0F) << "delta sheet events";
+    ASSERT_GT(values[140].w, 0.0F) << "continuous coat samples";
+    EXPECT_EQ(values[140].z + values[140].w, 256.0F) << "delta sheet events + continuous coat samples";
+    // Mode 143, SOLID with the same coat and raw roughness 0: here the coat roughening applies
+    // (openpbr_util.h:207-212, OpenPBR Eq. 73): r' = (2*.1^4)^(1/4) = .11892071,
+    // alpha^2 = r'^4 = 2.0e-4 > 2e-10 and |eta - 1| = 0.0204 >= 1e-4: continuous.
+    {
+        SCOPED_TRACE(143U);
+        EXPECT_EQ(values[143].x, 0.0F) << "the solid base alpha is coat-roughened";
+        EXPECT_EQ(values[143].y, 0.0F) << "coated full transmission must not use smooth glassMode";
+        EXPECT_EQ(values[143].z, 0.0F) << "actual coated samples must all be continuous";
+        EXPECT_GT(values[143].w, 0.0F) << "valid continuous samples are required";
     }
-    for (const uint32_t mode : {141U, 144U}) {
-        SCOPED_TRACE(mode);
-        EXPECT_EQ(values[mode].x, 1.0F) << "coat-off/below-threshold control remains delta";
-        EXPECT_EQ(values[mode].y, 1.0F) << "coat-off/below-threshold control remains glassMode";
-        EXPECT_EQ(values[mode].z, 256.0F) << "all full smooth-glass events remain valid deltas";
-        EXPECT_EQ(values[mode].w, 0.0F);
+    // Mode 141, thin sheet, no coat, r = .049: alpha_t = .049^2 * 3.4*.5*1^2/1.5^3 = 1.20938e-3,
+    // alpha_t^2 = 1.46261e-6 > 2e-10: CONTINUOUS (the retired 0.05 roughness threshold made it a
+    // delta; the reference does not: bsdf_microfacet.h:1606).
+    {
+        SCOPED_TRACE(141U);
+        EXPECT_EQ(values[141].x, 0.0F) << "r = .049 at IOR 1.5 is not almost specular";
+        EXPECT_EQ(values[141].y, 0.0F) << "no Fresnel split over a continuous transmission lobe";
+        EXPECT_EQ(values[141].z, 0.0F) << "no delta event";
+        EXPECT_EQ(values[141].w, 256.0F) << "every sample is a valid continuous one";
     }
+    // Mode 142, r = .051: alpha_t = 1.31013e-3, continuous as before.
     EXPECT_EQ(values[142].x, 0.0F);
     EXPECT_EQ(values[142].y, 0.0F);
     EXPECT_EQ(values[142].z, 0.0F) << "raw .051 remains continuous";
     EXPECT_GT(values[142].w, 0.0F);
+    // Mode 144, thin sheet, no coat, raw roughness 0: alpha_t = 0, the discrete sheet.
+    {
+        SCOPED_TRACE(144U);
+        EXPECT_EQ(values[144].x, 1.0F) << "control remains delta";
+        EXPECT_EQ(values[144].y, 1.0F) << "control remains glassMode";
+        EXPECT_EQ(values[144].z, 256.0F) << "all full smooth-glass events remain valid deltas";
+        EXPECT_EQ(values[144].w, 0.0F);
+    }
+    // Continuous transmission under the coat (mode 145: thin, raw r = .05, alpha_t = 4.43e-5) and
+    // the coated solid (mode 146) keep eval/pdf/sample consistency on every sample.
     for (const uint32_t mode : {145U, 146U}) {
         SCOPED_TRACE(mode);
         EXPECT_LE(values[mode].x, 2.0e-5F) << "sample/pdf relative consistency";
@@ -703,6 +737,13 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAbsorptionUsesSpecTwoPassTransport
 TEST_F(ShaderDispatchFixture, BsdfMeasure_SolidInteriorCoatOwnsOnlyTransmission) {
     const auto values = runShaderParts(kBsdfMeasureParts, 102U);
     ASSERT_EQ(values.size(), 102U);
+    // The probes of rows 98 and 101 carry base IOR 1.5005 under the coat of IOR 1.5: with coat ior
+    // = base ior at coat weight 1 the reference's closure ior is exactly 1 (Cycles f93
+    // openpbr_util.h:187-192, OpenPBR Eq. 74) and the SOLID's refraction is a singular event
+    // (bsdf_microfacet.h:1089), which `isDeltaTransmission` follows since 2026-12-20. The
+    // exit-side ownership of the CONTINUOUS transmission is what this test measures; 0.03% away
+    // from the index match the bending index, the directions and every expectation below are those
+    // of the former IOR-1.5 probes.
     // OpenPBR 1.1.2 lines 1421-1433: on a solid exit, base reflection uses internal Fresnel
     // but no exterior-coat/fuzz attenuation; only transmission is dimmed/roughened. The fuzz
     // reflection itself receives one coat-absorption passage. Nonwhite coat and darkening are active.

@@ -32,22 +32,21 @@ bool isDeltaSolidDielectricReflection(GpuMaterial mat, bool solidExiting, float 
 }
 
 /// Thin-glass alpha pair (OPENPBR_PARITY_PLAN.md Phase A1). Reflection keeps the raw
-/// isotropic sqr(roughness) alpha (Cycles f93 closure.h:389); the TRANSMISSION lobe carries
-/// the Kulla-Conty sharpening remap (Cycles f93 bsdf_microfacet.h:1544-1547; Kulla-Conty
-/// 2017 p.32 where "3.7" is a typo for 1.7*2 = 3.4). Eta is the modulated coat-relative
-/// specular IOR - Cycles' thin-glass closure ior. eval/pdf/sample each carry their own copy
-/// of the alpha block, so this pair keeps the flipped lobe consistent everywhere.
-void openpbrThinGlassAlphas(GpuMaterial mat, bool solidExiting, float baseRough,
+/// isotropic sqr(roughness) alpha (Cycles f93 svm/closure.h:624 hands it to
+/// `bsdf_thin_glass_setup`, kernel/closure/bsdf_microfacet.h:1530); the TRANSMISSION lobe
+/// carries the Kulla-Conty sharpening remap (`openpbrThinGlassTransmissionAlpha`). Eta is the
+/// thin-glass closure ior (`openpbrThinGlassIor`). Both alphas come from the shared helpers that
+/// `isDeltaTransmission` classifies, so the lobe can never disagree with its own singularity rule.
+/// A thin sheet has no interior: the caller's `solidExiting` never applies (it is false whenever
+/// this branch is taken), so the closure ior is not inverted.
+void openpbrThinGlassAlphas(GpuMaterial mat, float baseRough,
                             out float alphaX, out float alphaY,
                             out float transmissionAlphaX, out float transmissionAlphaY)
 {
-    const float thinAlpha = max(sqr(baseRough), 1.0e-8);
-    const float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
-        max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
-        solidExiting ? 0.0 : saturate(mat.coatColorWeight.w));
+    const float thinAlpha = openpbrThinGlassAlpha(baseRough);
     alphaX = thinAlpha;
     alphaY = thinAlpha;
-    transmissionAlphaX = saturate(thinAlpha * 3.4 * (eta - 1.0) * sqr(eta - 0.5) / (sqr(eta) * eta));
+    transmissionAlphaX = openpbrThinGlassTransmissionAlpha(thinAlpha, openpbrThinGlassIor(mat));
     transmissionAlphaY = transmissionAlphaX;
 }
 
@@ -118,7 +117,7 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
         // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
         // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
         // A1 applied 2026-12-18: the Kulla-Conty transmission-alpha remap (see the helper).
-        openpbrThinGlassAlphas(mat, solidExiting, baseRough, alphaX, alphaY,
+        openpbrThinGlassAlphas(mat, baseRough, alphaX, alphaY,
                                transmissionAlphaX, transmissionAlphaY);
     } else {
         computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
@@ -376,7 +375,7 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
         // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
         // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
         // A1 applied 2026-12-18: the Kulla-Conty transmission-alpha remap (see the helper).
-        openpbrThinGlassAlphas(mat, solidExiting, baseRough, alphaX, alphaY,
+        openpbrThinGlassAlphas(mat, baseRough, alphaX, alphaY,
                                transmissionAlphaX, transmissionAlphaY);
     } else {
         computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);
@@ -571,7 +570,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         // alpha = sqr(roughness) RAW/isotropic, bypassing coat roughening and Harmonia's
         // computeAlpha 0.001 floor (both inflated these thin alphas versus Cycles).
         // A1 applied 2026-12-18: the Kulla-Conty transmission-alpha remap (see the helper).
-        openpbrThinGlassAlphas(mat, solidExiting, baseRough, alphaX, alphaY,
+        openpbrThinGlassAlphas(mat, baseRough, alphaX, alphaY,
                                transmissionAlphaX, transmissionAlphaY);
     } else {
         computeAlpha(solidExiting ? baseRough : effSpecRough, baseAniso, alphaX, alphaY);

@@ -3,6 +3,36 @@
 Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. The complete list of releases is in
 [PLAN.md](PLAN.md), section 9.
 
+## Harmonia v1.2.2-pre-alpha (2026-12-20): prerelease
+
+Patch release (fixes only). The light-path AOV follows Cycles' light-pass rule for
+light-source hits: a continuation ray reaching a light is `direct` while no surface lies
+between the camera-visible surface and the light (`bounce == 1` at the light hit selects
+`*_direct` in the reference, `kernel/film/light_passes.h`; transparent bounces do not
+increment the counter, `path_state.h`). MIS splits one integral between NEE and BSDF
+sampling, so both halves must land in the same bucket or a bucket ratio between two
+renderers measures their MIS balance instead of their transport. The shared
+`aovAccumLightHit`/`aovAccumEmissionHit` classify by the path's surface count at the hit;
+Hyperion's miss shader and Theia's AOV pass use the same rule. Radiance is bit-identical
+through the change (invariance control: max|Δ| 0 over 172,800 channel values).
+
+Also: the `parity_batch1_test.slang` mirror drops the stale opacity-gate draw (the hash-based
+presence roll consumes none) — with fresh shader builds the full suite passes 448/448 (one
+opt-in skip). The release-time v1.2.1 runs had stale test shaders; see that entry's erratum.
+
+The dielectric transmission lobe's singularity now follows the reference's own criterion
+(`isDeltaTransmission`: thin-walled — `alpha_t² ≤ 2e-10` on the Kulla-Conty-remapped raw
+base alpha; solid — `alpha_x·alpha_y ≤ 2e-10` or index-matched `|eta−1| < 1e-4`; dispersive
+solids unchanged), one rule shared by eval/pdf/sample and the full-glass Fresnel split —
+previously a private 0.05 roughness threshold stood in for it. Reference constants and
+branches verified line by line against the pinned f93 kernel (`bsdf_microfacet.h`,
+`svm/closure.h`). A unit probe (`test_thin_wall_probe`) proves the continuous narrow-α
+transmission lobe carries unit energy exactly (E[w|transmitted]/2T = 1.00000, s.e. ≤ 3e-10) —
+the thin-wall jar deficit is not in the lobe; its carrier remains localized and recorded.
+The production SPIR-V is bit-identical (131/131) through the change; the affected test
+inputs were re-pinned to the reference's exact boundary values (no tolerances changed).
+Suite: 450 passed + 1 opt-in skip (451 total, three new probe tests).
+
 ## Harmonia v1.2.1-pre-alpha (2026-12-19): prerelease
 
 Patch release: the shared presence-gate roll. The geometry-opacity (presence) decision is now

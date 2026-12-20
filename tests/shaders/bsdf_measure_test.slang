@@ -530,8 +530,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     mat.baseColorWeight=float4(1,1,1,1);
     mat.specularColorWeight=float4(1,1,1,1);
     mat.specularRoughAnisoIor=float4(mode==1u || mode==3u || mode==8u || mode==11u ? .2 : 0,0,1.5,0);
-    if (mode==5u) mat.specularRoughAnisoIor.x=.05;
-    if (mode==6u) mat.specularRoughAnisoIor.x=.049;
+    // Modes 5/6 are the two sides of the reference's own bound for a SOLID: alpha_x*alpha_y =
+    // r^4 against 2e-10 (Cycles f93 `alpha_is_almost_specular`, bsdf_microfacet.h:899-902), i.e.
+    // r_b = (2e-10)^(1/4) = 0.003761. (Until 2026-12-20 they pinned a private 0.05 threshold.)
+    if (mode==5u) mat.specularRoughAnisoIor.x=.0038;  // r^4 = 2.085e-10 > 2e-10: continuous
+    if (mode==6u) mat.specularRoughAnisoIor.x=.0037;  // r^4 = 1.874e-10 <= 2e-10: discrete
     if (mode==7u) mat.transmissionParams.z=1;
     mat.transmissionColorWeight=float4(1,1,1,1);
     mat.coatColorWeight=float4(1,1,1,mode==4u || mode==9u ? .5 : 0);
@@ -657,6 +660,11 @@ void part02(uint3 id : SV_DispatchThreadID) {
             probe.opacityFlagsPad.w=0;
         } else if (mode==144u) {
             probe.coatColorWeight.w=0;
+        } else if (mode==145u) {
+            // Continuous transmission UNDER the coat: raw r = 0.05 keeps the thin sheet continuous
+            // (alpha_t = 0.05^2 * 3.4*0.020408*0.520408^2/1.020408^3 = 4.43e-5, alpha_t^2 > 2e-10)
+            // where r = 0 is the reference's discrete sheet (mode 140).
+            probe.specularRoughAnisoIor.x=.05;
         }
         float diffuseWeight,subsurfaceWeight,specularWeight,metalWeight,transmissionWeight,coatWeight,fuzzWeight,diffuseTransWeight;
         bool mirrorMode,glassMode;
@@ -913,7 +921,9 @@ void part03(uint3 id : SV_DispatchThreadID) {
     }
     if (mode==101u) {
         GpuMaterial coated=makeSolidInteriorProbe();
-        coated.specularRoughAnisoIor.z=1.5;
+        // 1.5005 for the same reason as row 98 (coat ior = base ior at weight 1 is the
+        // reference's index-matched solid); the passage ratio below does not depend on it.
+        coated.specularRoughAnisoIor.z=1.5005;
         coated.transmissionColorWeight.w=1;
         coated.coatRoughAnisoIorDark.z=1.5;
         coated.fuzzColorWeight.w=0;
@@ -959,7 +969,14 @@ void part04(uint3 id : SV_DispatchThreadID) {
     if (!ownsMode(mode,91u,98u)) return;
     if (mode==98u) {
         GpuMaterial coated=makeSolidInteriorProbe();
-        coated.specularRoughAnisoIor=float4(0,0,1.5,0);
+        // Base IOR 1.5005, not 1.5: with coat ior = base ior at coat weight 1 the reference's
+        // closure ior is exactly 1 (openpbr_util.h:187-192, OpenPBR Eq. 74) and the SOLID's
+        // refraction is a singular event (bsdf_microfacet.h:1089), which `isDeltaTransmission`
+        // follows. The exit-side coat ownership of the CONTINUOUS transmission is measured 0.03%
+        // away from that index match: bending index, refracted direction and every expectation
+        // of this row are unchanged (the paired samples below only need the two materials to
+        // refract alike, and both keep the absolute interior IOR 1.5005).
+        coated.specularRoughAnisoIor=float4(0,0,1.5005,0);
         coated.transmissionParams=float4(0,0,0,20);
         coated.transmissionColorWeight.w=1;
         coated.coatRoughAnisoIorDark.z=1.5;

@@ -39,21 +39,26 @@ struct BSDFSample {
 static const float kSmoothDielectricRoughness = 0.05;
 static const float kBsdfGrazingCosine = 1.0e-5;
 
+/// Cycles f93 `alpha_is_almost_specular` (kernel/closure/bsdf_microfacet.h:899-902): a microfacet
+/// closure whose alpha_x*alpha_y is at most 2e-10 has no continuous evaluation
+/// (`bsdf_microfacet_eval_flag`, :905-908) and is sampled as a delta (:1025-1033). This is the ONE
+/// singularity rule of the dielectric transmission lobe; eval, pdf and sample read it through
+/// `isDeltaTransmission`, and the full-glass Fresnel split exists exactly when it holds.
+static const float kAlmostSpecularAlphaProduct = 2.0e-10;
+/// Cycles f93 samples refraction through an index-matched interface as a delta event
+/// (bsdf_microfacet.h:1089, `fabsf(m_eta - 1.0f) < 1e-4f`).
+static const float kIndexMatchedIorEpsilon = 1.0e-4;
+
+bool alphaIsAlmostSpecular(float alphaX, float alphaY) {
+    return alphaX * alphaY <= kAlmostSpecularAlphaProduct;
+}
+
 /// G4: official OpenPBR 1.1.2 specification, Roughening equation (local spec lines
 /// 1031-1037), and v1.1.2/reference/open_pbr_surface.mtlx `effective_specular_roughness`.
 float openpbrEffectiveSpecularRoughness(float specularRoughness, float coatRoughness, float coatWeight)
 {
     float combined = pow(min(1.0, 2.0 * pow(coatRoughness, 4.0) + pow(specularRoughness, 4.0)), 0.25);
     return lerp(specularRoughness, combined, saturate(coatWeight));
-}
-
-// Nondispersive exact-Snell and smooth thin-sheet branches are discrete. Rough thin-wall
-// transmission is a continuous, undeflected GGX lobe (OpenPBR 1.1.2 §thin-wall dielectric).
-bool isDeltaTransmission(GpuMaterial mat) {
-    const float roughness = openpbrEffectiveSpecularRoughness(
-        mat.specularRoughAnisoIor.x, mat.coatRoughAnisoIorDark.x, mat.coatColorWeight.w);
-    return roughness < kSmoothDielectricRoughness &&
-        (mat.opacityFlagsPad.w > 0.5 || mat.transmissionParams.z <= 0.0);
 }
 
 /// Absolute interior IOR for one uniformly selected RGB hero channel. The
@@ -295,6 +300,69 @@ float openpbrModulatedEta(float specularIor, float specularWeight, float coatIor
     float scaledF0 = clamp(max(specularWeight, 0.0) * f0, 0.0, 0.99999);
     float eps = sign(etaS - 1.0) * sqrt(scaledF0);
     return (1.0 + eps) / max(1.0 - eps, 1.0e-4);
+}
+
+/// The thin-glass closure's index: Cycles f93 `specular.ior` handed to `bsdf_thin_glass_setup`
+/// (svm/closure.h:625) - the coat-aware, TIR-safe ratio (OpenPBR 1.1.2 Eq. 60/74) scaled by
+/// specular_weight (Eq. 25/26), both inside `openpbrModulatedEta`. A thin sheet never inverts it on
+/// its back side: `backfacing = (SR_BACKFACING) && !thin_wall` (svm/closure.h:552).
+float openpbrThinGlassIor(GpuMaterial mat) {
+    return openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0),
+                               max(mat.coatRoughAnisoIorDark.z, 1.01), saturate(mat.coatColorWeight.w));
+}
+
+/// The thin sheet's base alpha: RAW sqr(specular_roughness), not coat-roughened. The reference
+/// hands `sqr(specular.roughness)` to `bsdf_thin_glass_setup` (svm/closure.h:624), which stores
+/// it on the reflection closure (bsdf_microfacet.h:1530) as well as the transmission closure
+/// (:1575); the coat roughening of Eq. 73 (`openpbr_specular_roughness`, svm/closure.h:563) feeds
+/// the base of a SOLID only - the thin-wall branch at :615-629 bypasses it.
+float openpbrThinGlassAlpha(float roughness) {
+    return max(sqr(roughness), 1.0e-8);
+}
+
+/// Kulla-Conty remap of a thin sheet's alpha for its transmission lobe ("Roughen the transmission
+/// lobe since it undergoes two refraction events"): Cycles f93 `bsdf_thin_glass_transmission_alpha`,
+/// kernel/closure/bsdf_microfacet.h:1544-1547 (Kulla & Conty 2017 p.40; its "3.7" is 1.7*2 = 3.4).
+float openpbrThinGlassTransmissionAlpha(float alpha, float eta) {
+    return saturate(alpha * 3.4 * (eta - 1.0) * sqr(eta - 0.5) / (sqr(eta) * eta));
+}
+
+/// Singularity of the dielectric TRANSMISSION lobe, by the reference's own criterion. Discrete
+/// events are the exact-Snell solid interface and the straight-through thin sheet; every other
+/// transmission is a continuous GGX lobe (OpenPBR 1.1.2 §thin-wall dielectric).
+///  - A dispersive solid keeps its continuous per-channel lobe (three index channels are no single
+///    delta event), as before.
+///  - Thin-walled: the thin-glass transmission closure's alpha is the remapped raw base alpha
+///    (svm/closure.h:616-628 -> `bsdf_thin_glass_transmission_setup`, bsdf_microfacet.h:1575); it is
+///    discrete iff alpha_t^2 <= 2e-10 (`alpha_is_almost_specular(transmission_alpha,
+///    transmission_alpha)`, :1558-1560 and :1606-1619: a camera ray takes `wo = -wi` as a singular
+///    event, every other ray a transparent closure).
+///  - Solid: the ordinary microfacet pair, coat-roughened (openpbr_util.h:207-212, OpenPBR Eq. 73)
+///    and anisotropic (`openpbr_anisotropic_roughness`, bsdf_microfacet.h:1658-1673); discrete iff
+///    alpha_x*alpha_y <= 2e-10 (:1025) or the refraction is index-matched, |eta - 1| < 1e-4 (:1089).
+///    eta is the closure's ior as the reference hands it over: `specular.ior` AFTER
+///    `openpbr_specular` mixed it with the TIR-safe coat ratio (OpenPBR Eq. 74) and modulated it
+///    by specular_weight (Eq. 25/26), openpbr_util.h:184-196 - `openpbrModulatedEta`. A coat of
+///    the base's own IOR at full weight is therefore an index-matched solid.
+///    The anisotropic mapping is skipped for an almost-specular base (:1664) and clamps an applied
+///    pair to alpha >= 1.5e-5 (:1669), so the isotropic product alpha^2 decides either way.
+bool isDeltaTransmission(GpuMaterial mat) {
+    const bool thinWalled = mat.opacityFlagsPad.w > 0.5;
+    if (!thinWalled && mat.transmissionParams.z > 0.0) {
+        return false;
+    }
+    const float coatWeight = saturate(mat.coatColorWeight.w);
+    if (thinWalled) {
+        const float alphaT = openpbrThinGlassTransmissionAlpha(
+            openpbrThinGlassAlpha(saturate(mat.specularRoughAnisoIor.x)), openpbrThinGlassIor(mat));
+        return alphaIsAlmostSpecular(alphaT, alphaT);
+    }
+    const float roughness = openpbrEffectiveSpecularRoughness(
+        saturate(mat.specularRoughAnisoIor.x), saturate(mat.coatRoughAnisoIorDark.x), coatWeight);
+    const float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
+        max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01), coatWeight);
+    const float alpha = sqr(roughness);
+    return alphaIsAlmostSpecular(alpha, alpha) || abs(eta - 1.0) < kIndexMatchedIorEpsilon;
 }
 
 /// Absolute interior IOR used to bend a transmitted ray, distinct from the relative
@@ -1291,13 +1359,10 @@ void computeLobeWeights(
     // OpenPBR 1.1.2's reduction to lobes: transmission_weight mixes the opaque and translucent
     // substrates, while the primary dielectric reflection is layered above their entire mixture.
     // Only a fully transmitting, nonmetallic SMOOTH dielectric uses the optimized R+T Fresnel-split
-    // delta path. Rough full glass keeps its ordinary GGX reflection lobe above transmission.
+    // delta path: "smooth" is exactly the singularity rule of the transmission lobe
+    // (isDeltaTransmission), so the split never meets a continuous transmission lobe.
     // Resolve this from the textured material rather than a host-side scalar threshold.
-    const float transmissionRoughness = openpbrEffectiveSpecularRoughness(
-        mat.specularRoughAnisoIor.x, mat.coatRoughAnisoIorDark.x, mat.coatColorWeight.w);
-    glassMode = transmission >= 1.0 && metalness <= 0.0 &&
-                transmissionRoughness < kSmoothDielectricRoughness &&
-                (mat.opacityFlagsPad.w > 0.5 || mat.transmissionParams.z <= 0.0);
+    glassMode = transmission >= 1.0 && metalness <= 0.0 && isDeltaTransmission(mat);
     float dielectricBase = 1.0 - metalness;
     float opaqueBase = dielectricBase * (1.0 - transmission);
     coatWeight = saturate(mat.coatColorWeight.w);

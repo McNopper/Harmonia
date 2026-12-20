@@ -63,6 +63,7 @@ add_executable(harmonia_component_tests
     component/test_sms_queue.cpp
     component/test_frame_completion.cpp
     component/test_bsdf_measure.cpp
+    component/test_thin_wall_probe.cpp
     component/test_parity_batch1.cpp
     component/test_photon_map.cpp
     component/test_aces_gpu.cpp
@@ -160,6 +161,7 @@ compile_slang_shaders(harmonia_bsdf_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/sh
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/parity_batch1_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_cycles_probe.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/medium_state_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/thin_wall_probe_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/aces_test.slang")
 unset(COMPILE_SLANG_EXTRA_DEPENDS)
 unset(COMPILE_SLANG_EXTRA_INCLUDE_DIRS)
