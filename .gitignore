@@ -88,3 +88,6 @@ shaders/math_export_test.slang
 
 # Paper PDFs � reference only, not redistributed (see papers/README.md for links)
 papers/*.pdf
+
+# GPU fault-diagnostics dumps (FaultDiagnostics writes these to the CWD on a device fault)
+device_fault_*.bin
