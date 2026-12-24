@@ -17,18 +17,21 @@ import common;
 import math;
 __exported import bsdf_shared;
 
-// A zero-roughness external solid dielectric reflection is a discrete Fresnel event.
+// Ordinary EXTERNAL solid dielectric reflection is singular by the same alpha rule as the
+// reference's microfacet sampler (Cycles f93/fd544 bsdf_microfacet.h:899-902,1025-1033).
 // Keep domains needing a different discrete Fresnel model on their existing continuous path.
+// In particular, a fractional solid-exiting material owns TIR through its continuous reflection
+// lobe; making that lobe delta requires re-deriving the transmission failure/Fresnel split first.
 bool isDeltaSolidDielectricReflection(GpuMaterial mat, bool solidExiting, float effectiveRoughness, float metalWeight) {
     if (solidExiting || mat.opacityFlagsPad.w > 0.5 || metalWeight > 0.0 ||
-        mat.specularColorWeight.w <= 0.0 || mat.thinFilmParams.z > 0.0 || mat.transmissionParams.z > 0.0 ||
-        effectiveRoughness >= kSmoothDielectricRoughness) {
+        mat.specularColorWeight.w <= 0.0 || mat.thinFilmParams.z > 0.0 || mat.transmissionParams.z > 0.0) {
         return false;
     }
-    const float coatEta = max(mat.coatRoughAnisoIorDark.z, 1.01);
-    const float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
-        max(mat.specularColorWeight.w, 0.0), coatEta, saturate(mat.coatColorWeight.w));
-    return abs(eta - 1.0) > 1.0e-6;
+    // openpbr_anisotropic_roughness skips an almost-specular pair and otherwise applies its
+    // anisotropic floor to keep it continuous (bsdf_microfacet.h:1658-1672), so the isotropic
+    // product decides either way. The caller supplies the actual exterior lobe roughness.
+    const float alpha = sqr(saturate(effectiveRoughness));
+    return alphaIsAlmostSpecular(alpha, alpha);
 }
 
 /// Thin-glass alpha pair (OPENPBR_PARITY_PLAN.md Phase A1). Reflection keeps the raw
@@ -76,14 +79,14 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     float baseAniso = mat.specularRoughAnisoIor.y;
     float coatRough = mat.coatRoughAnisoIorDark.x;
     float coatAniso = mat.coatRoughAnisoIorDark.y;
-    float coatEta = max(mat.coatRoughAnisoIorDark.z, 1.01);
+    float coatEta = openpbrClosureIor(mat.coatRoughAnisoIorDark.z);
     const bool thinWalledMat = mat.opacityFlagsPad.w > 0.5;
     const bool solidExiting = exiting && !thinWalledMat;
     // G3: the base sees the dielectric F0/eta modulated by specular_weight (scaled_F0 =
     // specular_weight·F0, re-derived to a modulated eta), and — when coated — the IOR ratio
     // through the coat medium (specular_ior/coat_ior, TIR-safe). Uncoated + specular_weight=1
     // → eta = specular_ior unchanged. (Metal takes specular_weight as its lobe weight instead.)
-    const float reflectionEtaS = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), coatEta,
+    const float reflectionEtaS = openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z), max(mat.specularColorWeight.w, 0.0), coatEta,
         solidExiting ? 0.0 : saturate(mat.coatColorWeight.w));
     float eta = reflectionEtaS;
     // C7 thin-wall exception: geometry_thin_walled collapses the film to a single surface —
@@ -411,7 +414,7 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
             } else {
                 // A3: OpenPBR/PBRT-v4 transmission PDF (generalized half-vector + refraction Jacobian).
                 float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
-                    max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
+                    max(mat.specularColorWeight.w, 0.0), openpbrClosureIor(mat.coatRoughAnisoIorDark.z),
                     exiting ? 0.0 : saturate(mat.coatColorWeight.w));
                 float transmissionEta = exiting ? (1.0 / transmissionEtaS) : transmissionEtaS;
                 if (mat.transmissionParams.z > 0.0) {
@@ -474,7 +477,7 @@ float3 applyCoatOutgoingAbsorption(float3 weight, GpuMaterial mat, float3 direct
 {
     return weight * openpbrCoatPassageColorMultiplier(
         saturate3(mat.coatColorWeight.xyz), saturate(mat.coatColorWeight.w),
-        max(mat.coatRoughAnisoIorDark.z, 1.01), dot(direction, coatNormal));
+        openpbrClosureIor(mat.coatRoughAnisoIorDark.z), dot(direction, coatNormal));
 }
 
 /// Delta-event absorption with explicit solid-interior ownership. Internal reflection has
@@ -489,7 +492,7 @@ float3 applyCoatDeltaAbsorption(float3 weight, GpuMaterial mat, float3 direction
         }
         return weight * openpbrCoatPassageColorMultiplier(
             saturate3(mat.coatColorWeight.xyz), saturate(mat.coatColorWeight.w),
-            max(mat.coatRoughAnisoIorDark.z, 1.01), -dot(direction, coatNormal));
+            openpbrClosureIor(mat.coatRoughAnisoIorDark.z), -dot(direction, coatNormal));
     }
     return applyCoatOutgoingAbsorption(weight, mat, direction, coatNormal);
 }
@@ -544,12 +547,12 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     const float3 baseColor = saturate3(mat.baseColorWeight.xyz);
     const float3 subsurfaceColor = saturate3(mat.subsurfaceColorWeight.xyz);
     const float3 coatColor = saturate3(mat.coatColorWeight.xyz);
-    const float coatEta = max(mat.coatRoughAnisoIorDark.z, 1.01);
+    const float coatEta = openpbrClosureIor(mat.coatRoughAnisoIorDark.z);
     const float fuzzAtten = 1.0 - mx_zeltner_sheen_dir_albedo(woL.z, saturate(mat.fuzzRoughPad.x)) * fuzzWeight;
 
     // Reflection uses the relative base/coat IOR; refraction uses the separate absolute
     // interior IOR. Both are side-corrected for this hit, and thin walls never invert eta.
-    float reflectionEtaS = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0), coatEta,
+    float reflectionEtaS = openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z), max(mat.specularColorWeight.w, 0.0), coatEta,
         solidExiting ? 0.0 : coatWeight);
     float eta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / reflectionEtaS) : reflectionEtaS;
     float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),

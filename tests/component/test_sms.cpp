@@ -1000,7 +1000,9 @@ TEST_F(SmsFixture, SmsTransportDomainMatchesSamplerBoundariesAndProposalMass) {
                             Probe{{std::numeric_limits<float>::infinity(), 1, 0, 1}, {2, 0, 0, 0}},
                             Probe{{1, 1, 1, 0}, {0, 1, 1, 0}},
                             Probe{{1, 1, 1, 0}, {0, 1, 1, 1}},
-                            Probe{{1, 1, 1.0e-4F, 0}, {0, 1, 1, 0}}};
+                            Probe{{1, 1, 1.0e-4F, 0}, {0, 1, 1, 0}},
+                            Probe{{1, 1, .0038F, 0}, {6, 0, 0, 0}},
+                            Probe{{1, 1, .0037F, 0}, {6, 0, 0, 0}}};
     std::vector<sm::float4> outputs;
     ASSERT_NO_FATAL_FAILURE((runCompute<Probe, sm::float4>(inputs, outputs, "sms_transport_test.spv")));
     ASSERT_EQ(outputs.size(), inputs.size());
@@ -1043,6 +1045,15 @@ TEST_F(SmsFixture, SmsTransportDomainMatchesSamplerBoundariesAndProposalMass) {
     EXPECT_GT(outputs[17].z, 0.0F);
     EXPECT_EQ(outputs[18].x, 1.0F);
     EXPECT_NEAR(outputs[18].y, .8F * .96F / 2.25F, 1e-6F) << "At the no-volume boundary per-crossing tint remains";
+    // The caster classifier and the actual BSDF share Cycles' alpha bound (fd544
+    // bsdf_microfacet.h:899-902,1025): r^4=2.085e-10 is continuous, 1.874e-10 singular.
+    for (auto i : {19U, 20U}) {
+        EXPECT_EQ(outputs[i].x, outputs[i].y) << "SMS ownership == isDeltaTransmission";
+        EXPECT_EQ(outputs[i].x, outputs[i].z) << "SMS ownership == actual sampled event class";
+        EXPECT_NEAR(outputs[i].w, 1.5F, 1.0e-6F);
+    }
+    EXPECT_EQ(outputs[19].x, 0.0F);
+    EXPECT_EQ(outputs[20].x, 1.0F);
 }
 
 TEST_F(SmsFixture, SmsPartitionConditionalSeedsAndReciprocalNormalization) {

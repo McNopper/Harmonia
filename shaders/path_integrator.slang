@@ -580,16 +580,20 @@ void rectLightFrame(GpuLight light, out float3 Ln, out float3 Lt, out float3 Lb)
     Lb = cross(Ln, Lt);
 }
 
-/// BSDF-side analytic rect-light hit for continuation rays that missed all geometry.
-/// MIS pairs this with evalAnalyticLightNEE's area sampling (balance heuristic), so sharp
-/// lobes stop carrying the whole NEE highlight in single samples (the firefly source).
-/// `bsdfPdf` is the previous vertex's sampled-direction pdf (payload.lastBsdfPdf);
-/// delta chains keep full weight. Returns the MIS-weighted emitted radiance (no throughput).
+/// BSDF-side analytic rect-light hit for a continuation segment [0,tMax]. The miss shader uses
+/// tMax=inf; a geometry closest-hit uses RayTCurrent so a panel in front of that geometry owns the
+/// segment instead of disappearing behind it. MIS pairs this with evalAnalyticLightNEE's area
+/// sampling (balance heuristic), so sharp lobes stop carrying the whole NEE highlight in single
+/// samples (the firefly source). `bsdfPdf` is the previous vertex's sampled-direction pdf
+/// (payload.lastBsdfPdf); delta chains keep full weight. `hitDistance` is the nearest hit for medium
+/// transmittance. Returns the MIS-weighted emitted radiance (no throughput).
 float3 evalAnalyticRectLightHits(float3 rayOrigin, float3 rayDir, float bsdfPdf, bool deltaChain,
-                                 StructuredBuffer<GpuLight> lights, uint lightCount, out bool hitLight)
+                                 float tMax, StructuredBuffer<GpuLight> lights, uint lightCount,
+                                 out bool hitLight, out float hitDistance)
 {
     float3 result = 0.0.xxx;
     hitLight = false;
+    hitDistance = tMax;
     for (uint i = 0u; i < lightCount; ++i) {
         GpuLight light = lights[i];
         if (asuint(light.typeF) != kLightRect) {
@@ -606,9 +610,10 @@ float3 evalAnalyticRectLightHits(float3 rayOrigin, float3 rayDir, float bsdfPdf,
             continue;
         }
         const float t = dot(light.position - rayOrigin, Ln) / denom;
-        if (t <= 0.0) {
+        if (t <= 0.0 || t >= tMax) {
             continue;
         }
+        hitDistance = min(hitDistance, t);
         const float3 P = rayOrigin + rayDir * t;
         const float3 d = P - light.position;
         const float u = dot(d, Lt);
@@ -886,7 +891,7 @@ void integrateSurface<T : ITracer>(
     // by coat_color, mixed in by coat_weight. Ref: open_pbr_surface.mtlx `emission_edf`.
     float emCoatWeight = saturate(surf.mat.coatColorWeight.w);
     if (emCoatWeight > 0.0 && max(emission.x, max(emission.y, emission.z)) > 0.0) {
-        float emCoatEta = max(surf.mat.coatRoughAnisoIorDark.z, 1.01);
+        float emCoatEta = openpbrClosureIor(surf.mat.coatRoughAnisoIorDark.z);
         float emCoatF0 = sqr((emCoatEta - 1.0) / (emCoatEta + 1.0));
         float emNoV = saturate(dot(surf.wo, surf.normal));
         float emTransmit = (1.0 - emCoatF0) * (1.0 - pow(1.0 - emNoV, 5.0));

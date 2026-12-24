@@ -134,7 +134,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                               : row == 453u ? 75.0 : 85.0);
         const float muR = cos(angleR);
         const float coatRoughR = jarR.coatRoughAnisoIorDark.x;
-        const float coatEtaR = max(jarR.coatRoughAnisoIorDark.z, 1.01);
+        const float coatEtaR = openpbrClosureIor(jarR.coatRoughAnisoIorDark.z);
         float raX, raY;
         computeAlpha(coatRoughR, jarR.coatRoughAnisoIorDark.y, raX, raY);
         const float coatDirAlphaR = coatRoughR <= 0.0 ? 0.0 : sqrt(max(raX * raY, 1.0e-8));
@@ -161,7 +161,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                               : row == 443u ? 75.0 : 85.0);
         const float muF = cos(angleF);
         const float coatRoughF = jarF.coatRoughAnisoIorDark.x;
-        const float coatEtaF = max(jarF.coatRoughAnisoIorDark.z, 1.01);
+        const float coatEtaF = openpbrClosureIor(jarF.coatRoughAnisoIorDark.z);
         const float3 coatColorF = saturate3(jarF.coatColorWeight.xyz);
         float caX, caY;
         computeAlpha(coatRoughF, jarF.coatRoughAnisoIorDark.y, caX, caY);

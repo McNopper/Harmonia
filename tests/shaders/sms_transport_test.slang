@@ -35,6 +35,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     mat.transmissionColorWeight = float4(1,1,1,1);
     mat.textureIndices = mat.textureIndices2 = mat.textureIndices3 = mat.textureIndices4 = kNoTexture.xxxx;
     mat.opacityFlagsPad = float4(1,input.modes.x == 1u ? 3.0 : 2.0,0,0);
+    if (input.modes.x == 6u) {
+        // Shared smooth-glass ownership boundary: settings.z is roughness around r^4=2e-10.
+        mat.specularRoughAnisoIor.x = input.settings.z;
+        const float3 n = float3(0,0,1), t = float3(1,0,0), b = float3(0,1,0);
+        RngState rng = makeRngState(123u,0u);
+        const BSDFSample sampled = sampleBSDF(mat,n,n,t,b,n,t,b,false,rng);
+        pc.outputs[id.x] = float4(smsSmoothGlass(mat) ? 1.0 : 0.0,
+            isDeltaTransmission(mat) ? 1.0 : 0.0, sampled.isDelta ? 1.0 : 0.0, smsGlassEta(mat));
+        return;
+    }
     if (input.modes.x == 5u) {
         if (input.modes.y != 0u) {
             mat.opacityFlagsPad.y = 0.0;

@@ -129,11 +129,13 @@ float roughnessForAlphaT(float alphaT) {
 }
 
 /// Exact white-furnace albedo of the shader's single-scatter GGX lobe:
-/// E_ss = integral D(m) G2(i,o(m)) (o.m)/o.z dw_m over m with o(m).z > 0, with
-/// D(m) dw_m = p22(x~,y~) dx~ dy~, p22 = (1/pi)(1+x~^2+y~^2)^-2. In polar coordinates with
-/// s = 1/(1+rho^2): p22 rho drho dphi = (1/pi) s^2 rho drho dphi and rho drho = -ds/(2 s^2), so
-/// E_ss = (1/2pi) int dphi int_0^1 G2 (o.m)/o.z ds. wo lies in the x-z plane. Midpoint rule on
-/// 1024 x 2048 cells (second order; float64 refinement reads 0.996990 at alpha = 2.8e-2, 0 degrees).
+/// E_ss = integral D(m) G2(i,o(m)) (o.m)/o.z dw_m over m with o(m).z > 0.
+/// With normalized slopes m=(alpha*x~,alpha*y~,1)/sqrt(1+alpha²rho²), the solid-angle Jacobian
+/// gives D(m) dw_m = p22(x~,y~) dx~ dy~ / m.z (equivalently D(m)(o.m)dw = p22(o.m)/m.z),
+/// NOT p22 alone. In polar coordinates D(m)(o.m)/o.z dw_m = (1/2pi) G2 (o.m)/(m.z o.z) ds dphi,
+/// s=1/(1+rho²). Midpoint rule on 1024 x 2048 cells. Omitting 1/m.z created the formerly recorded
+/// +0.22..0.62% "sampler excess"; the corrected float64 normal-incidence integral is 0.999181904
+/// at alpha=0.028 and equals the independent deterministic sampler/pdf integral.
 float whiteFurnaceAlbedo(float mu, float alpha) {
     const uint nPhi=1024u, nS=2048u;
     const float sx=sqrt(max(1.0-mu*mu,0.0));
@@ -150,7 +152,7 @@ float whiteFurnaceAlbedo(float mu, float alpha) {
             const float odm=sx*m.x+mu*m.z;
             const float3 wi=2.0*odm*m-float3(sx,0.0,mu);
             if (wi.z>0.0) {
-                rowSum+=GGX_G2(wi,float3(sx,0.0,mu),alpha,alpha)*odm;
+                rowSum+=GGX_G2(wi,float3(sx,0.0,mu),alpha,alpha)*odm/m.z;
             }
         }
         add(total,i,rowSum);
@@ -186,8 +188,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (mode>=134u) probe.coatRoughAnisoIorDark=float4(.1,0,1.5,1);
         if (mode==135u) probe.specularRoughAnisoIor.z=1.5005;
         if (mode==136u) probe.transmissionParams.z=1.0;
-        const float eta=openpbrModulatedEta(max(probe.specularRoughAnisoIor.z,1.01),max(probe.specularColorWeight.w,0.0),
-            max(probe.coatRoughAnisoIorDark.z,1.01),saturate(probe.coatColorWeight.w));
+        const float eta=openpbrModulatedEta(openpbrClosureIor(probe.specularRoughAnisoIor.z),max(probe.specularColorWeight.w,0.0),
+            openpbrClosureIor(probe.coatRoughAnisoIorDark.z),saturate(probe.coatColorWeight.w));
         float dW,ssW,spW,mW,tW,cW,fzW,dtW;
         bool mm,gm;
         computeLobeWeights(probe,dW,ssW,spW,mW,tW,cW,fzW,dtW,mm,gm);

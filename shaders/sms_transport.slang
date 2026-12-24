@@ -48,7 +48,7 @@ bool smsPureAbsorption(GpuMaterial mat) {
 
 bool smsSmoothGlass(GpuMaterial mat) {
     return smsUntexturedOpaqueCaster(mat) && smsNonEmissive(mat) && uint(mat.opacityFlagsPad.y) == 2u &&
-        mat.specularRoughAnisoIor.x < kSmoothDielectricRoughness && mat.transmissionParams.z <= 0.0 &&
+        isDeltaTransmission(mat) && mat.transmissionParams.z <= 0.0 &&
         mat.opacityFlagsPad.w <= 0.5 && mat.baseColorWeight.w >= 1.0e-6 &&
         mat.coatColorWeight.w == 0.0 && mat.fuzzColorWeight.w == 0.0 &&
         (mat.transmissionParams.x <= 1.0e-4 || smsPureAbsorption(mat)) && smsGlassEta(mat) > 1.0;
@@ -63,8 +63,8 @@ bool smsOpaqueReceiver(GpuMaterial mat) {
 }
 
 float smsGlassEta(GpuMaterial mat) {
-    return openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
-        max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
+    return openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z),
+        max(mat.specularColorWeight.w, 0.0), openpbrClosureIor(mat.coatRoughAnisoIorDark.z),
         saturate(mat.coatColorWeight.w));
 }
 

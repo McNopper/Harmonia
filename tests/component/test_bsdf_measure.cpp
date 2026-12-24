@@ -583,10 +583,14 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatDarkeningBaseAlbedoIncludesNeutral
     EXPECT_NEAR(values[54].y, 1.0F, 1.0e-6F);
     EXPECT_NEAR(values[54].z, 1.0F, 1.0e-6F);
     // Half opaque glossy-diffuse (base_color=.08,.3,.05), half neutral transmission.
-    // Preserve the fixture's stored specular_ior=0: the production clamp is 1.01, so the
-    // coat-aware relative IOR is 1.47/1.01. Unit specular weight/color gives E_glossy=F0.
-    const float relativeIor = 1.47F / 1.01F;
-    const float glossy = std::pow((relativeIor - 1.0F) / (relativeIor + 1.0F), 2.0F);
+    // Preserve the fixture's stored specular_ior=0: Cycles sanitizes it to CLOSURE_EPS=1e-5
+    // (f93/fd544 constants.h:28; openpbr_util.h:178). Eq. 74 gives 1.47/1e-5, then
+    // openpbr_modulate_ior -> ior_from_F0 clamps the weighted F0 to 0.99 (bsdf_util.h:289-297).
+    const float unmodulatedIor = 1.47F / 1.0e-5F;
+    const float unmodulatedF0 = std::pow((unmodulatedIor - 1.0F) / (unmodulatedIor + 1.0F), 2.0F);
+    const float sqrtF0 = std::sqrt(std::min(unmodulatedF0, 0.99F));
+    const float modulatedIor = (1.0F + sqrtF0) / (1.0F - sqrtF0);
+    const float glossy = std::pow((modulatedIor - 1.0F) / (modulatedIor + 1.0F), 2.0F);
     constexpr std::array<float, 3> base{0.08F, 0.3F, 0.05F};
     for (std::size_t channel = 0; channel < base.size(); ++channel) {
         const float opaque = glossy + (1.0F - glossy) * base[channel];

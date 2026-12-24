@@ -36,8 +36,11 @@ struct BSDFSample {
     bool   mediumBulkSss;
 };
 
-static const float kSmoothDielectricRoughness = 0.05;
 static const float kBsdfGrazingCosine = 1.0e-5;
+/// Cycles f93/fd544 `CLOSURE_EPS` (kernel/constants.h:28), used for both OpenPBR base and coat IOR
+/// (kernel/closure/openpbr_util.h:132 and :178 in fd544; the same semantics in f93).
+static const float kClosureIorEpsilon = 1.0e-5;
+float openpbrClosureIor(float ior) { return max(ior, kClosureIorEpsilon); }
 
 /// Cycles f93 `alpha_is_almost_specular` (kernel/closure/bsdf_microfacet.h:899-902): a microfacet
 /// closure whose alpha_x*alpha_y is at most 2e-10 has no continuous evaluation
@@ -277,9 +280,11 @@ void computeAlpha(float roughness, float anisotropy, out float alphaX, out float
 /// coat-TIR inversion. This is the eta_s used by the spec's unmodulated_fresnel equation.
 float openpbrCoatAwareBaseIor(float specularIor, float coatIor, float coatWeight)
 {
-    float ratio = specularIor / max(coatIor, 1.0e-4);
+    specularIor = openpbrClosureIor(specularIor);
+    coatIor = openpbrClosureIor(coatIor);
+    float ratio = specularIor / coatIor;
     if (ratio < 1.0) {
-        ratio = coatIor / max(specularIor, 1.0e-4);
+        ratio = coatIor / specularIor;
     }
     return lerp(specularIor, ratio, saturate(coatWeight));
 }
@@ -287,19 +292,19 @@ float openpbrCoatAwareBaseIor(float specularIor, float coatIor, float coatWeight
 /// G3: the dielectric base F0/eta modulated by specular_weight, and — when a coat is present —
 /// seen through the coat's relative IOR. Spec: eta_s = mix(specular_ior, specular_ior/coat_ior
 /// [TIR-safe inverted], coat_weight); F0 = ((eta_s-1)/(eta_s+1))²; scaled_F0 = specular_weight·F0;
-/// then re-derive the modulated eta from the (sign-preserving) sqrt of the clamped scaled F0.
-/// The spec allows specular_weight > 1 (boosting reflectivity above specular_ior's level) with the
-/// mandated internal clamp ξ_s·F_s ≤ 1 — realized here as the 0.99999 scaled-F0 clamp, matching
-/// the reference's `scaled_specular_F0_clamped`. Ref: open_pbr_surface.mtlx `modulated_eta_s`.
+/// then re-derive the modulated eta from the (sign-preserving) sqrt of scaled F0.
+/// Cycles f93/fd544 `openpbr_modulate_ior` calls `ior_from_F0`: sqrt(clamp(F0,0,0.99)) and a direct
+/// quotient (openpbr_util.h:161-169; bsdf_util.h:289-297). The former 0.99999/1e-4 denominator
+/// pair was neither the reference clamp nor an identity at high F0.
 /// Returns the effective relative IOR.
 float openpbrModulatedEta(float specularIor, float specularWeight, float coatIor, float coatWeight)
 {
     float etaS = openpbrCoatAwareBaseIor(specularIor, coatIor, coatWeight);
     float f0sqrt = (etaS - 1.0) / (etaS + 1.0);
     float f0 = f0sqrt * f0sqrt;
-    float scaledF0 = clamp(max(specularWeight, 0.0) * f0, 0.0, 0.99999);
-    float eps = sign(etaS - 1.0) * sqrt(scaledF0);
-    return (1.0 + eps) / max(1.0 - eps, 1.0e-4);
+    float eps = sqrt(clamp(max(specularWeight, 0.0) * f0, 0.0, 0.99));
+    float modulated = (1.0 + eps) / (1.0 - eps);
+    return etaS < 1.0 ? 1.0 / modulated : modulated;
 }
 
 /// The thin-glass closure's index: Cycles f93 `specular.ior` handed to `bsdf_thin_glass_setup`
@@ -307,8 +312,8 @@ float openpbrModulatedEta(float specularIor, float specularWeight, float coatIor
 /// specular_weight (Eq. 25/26), both inside `openpbrModulatedEta`. A thin sheet never inverts it on
 /// its back side: `backfacing = (SR_BACKFACING) && !thin_wall` (svm/closure.h:552).
 float openpbrThinGlassIor(GpuMaterial mat) {
-    return openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01), max(mat.specularColorWeight.w, 0.0),
-                               max(mat.coatRoughAnisoIorDark.z, 1.01), saturate(mat.coatColorWeight.w));
+    return openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z), max(mat.specularColorWeight.w, 0.0),
+                               openpbrClosureIor(mat.coatRoughAnisoIorDark.z), saturate(mat.coatColorWeight.w));
 }
 
 /// The thin sheet's base alpha: RAW sqr(specular_roughness), not coat-roughened. The reference
@@ -359,8 +364,8 @@ bool isDeltaTransmission(GpuMaterial mat) {
     }
     const float roughness = openpbrEffectiveSpecularRoughness(
         saturate(mat.specularRoughAnisoIor.x), saturate(mat.coatRoughAnisoIorDark.x), coatWeight);
-    const float eta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
-        max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01), coatWeight);
+    const float eta = openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z),
+        max(mat.specularColorWeight.w, 0.0), openpbrClosureIor(mat.coatRoughAnisoIorDark.z), coatWeight);
     const float alpha = sqr(roughness);
     return alphaIsAlmostSpecular(alpha, alpha) || abs(eta - 1.0) < kIndexMatchedIorEpsilon;
 }
@@ -395,8 +400,8 @@ float3 openpbrBaseAlbedoEstimate(GpuMaterial mat)
     // specular_weight is therefore applied exactly once through F0, and specular_color tints
     // only the glossy interface contribution. Cycles clean-room commit
     // 1db8da84a861fa12b27fb9449eb7418ab82e2f60 independently implements the same redistribution.
-    const float dielectricEta = openpbrModulatedEta(max(mat.specularRoughAnisoIor.z, 1.01),
-        max(mat.specularColorWeight.w, 0.0), max(mat.coatRoughAnisoIorDark.z, 1.01),
+    const float dielectricEta = openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z),
+        max(mat.specularColorWeight.w, 0.0), openpbrClosureIor(mat.coatRoughAnisoIorDark.z),
         saturate(mat.coatColorWeight.w));
     const float3 F0 = iorToF0(dielectricEta);
     const float3 Eglossy = F0 * saturate3(mat.specularColorWeight.xyz);
@@ -461,12 +466,22 @@ OpenPbrCoatDarkening openpbrEvaluateCoatDarkening(float3 Ebase, float coatIor, f
 /// weighting are intentionally not used.
 OpenPbrCoatDarkening openpbrCoatDarkening(GpuMaterial mat, float coatIor, float cosTheta)
 {
+    // Cycles openpbr_util.h:236-245 returns before evaluating K when either presence is zero.
+    // Besides being the exact absent-layer limit, this prevents 0 * non-finite arithmetic at the
+    // reference's legitimate CLOSURE_EPS IOR sanitization limit.
+    if (saturate(mat.coatColorWeight.w) <= 0.0 || saturate(mat.coatRoughAnisoIorDark.w) <= 0.0) {
+        OpenPbrCoatDarkening inactive;
+        inactive.Ebase = openpbrBaseAlbedoEstimate(mat);
+        inactive.value = 1.0.xxx;
+        inactive.EF = inactive.Ks = inactive.Kr = inactive.K = inactive.rd = inactive.rb = 0.0;
+        return inactive;
+    }
     const uint flags = (uint)mat.opacityFlagsPad.y;
     const float metalness = flags == 1u ? 1.0 : saturate(mat.baseMetalnessDiffRough.x);
     const float specularRoughness = saturate(mat.specularRoughAnisoIor.x);
     const float specularWeight = max(mat.specularColorWeight.w, 0.0);
     const float relativeBaseIor = openpbrCoatAwareBaseIor(
-        max(mat.specularRoughAnisoIor.z, 1.01), coatIor, saturate(mat.coatColorWeight.w));
+        openpbrClosureIor(mat.specularRoughAnisoIor.z), coatIor, saturate(mat.coatColorWeight.w));
     const float f0sqrt = (1.0 - relativeBaseIor) / (1.0 + relativeBaseIor);
     const float Fs = sqr(f0sqrt);
     const float rd = lerp(1.0, specularRoughness, clamp(specularWeight * Fs, 0.0, 1.0));
@@ -496,6 +511,9 @@ float3 openpbrCoatTransmittedPassageColorMultiplier(float3 coatColor, float coat
 /// exponent 1/mu_t. Nonpositive cosines do not make an exterior-coat passage.
 float3 openpbrCoatPassageColorMultiplier(float3 coatColor, float coatWeight, float coatIor, float cosTheta)
 {
+    if (coatWeight <= 0.0) {
+        return 1.0.xxx;
+    }
     if (cosTheta <= 0.0) {
         return 1.0.xxx;
     }
@@ -1163,6 +1181,9 @@ float fresnelGgxDirAlbedo(float NdotV, float f0, float alpha)
 /// The separate coat closure has no thin film in OpenPBR; base thin film is evaluated below it.
 float openpbrCoatDirectionalTransmittance(float coatIor, float coatWeight, float coatAlpha, float cosTheta)
 {
+    if (coatWeight <= 0.0) {
+        return 1.0;
+    }
     // Negative means no exterior passage. At cos=0 the analytic/ smooth limits are evaluated,
     // not skipped: exact smooth Fresnel is one, while the rough model evaluates its horizon value.
     if (cosTheta < 0.0) {
