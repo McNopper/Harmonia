@@ -200,8 +200,8 @@ TEST_F(ShaderDispatchFixture, ThinWallProbe_DeltaClassIsTheReferenceAlmostSpecul
         const float modulatedF0 = std::sqrt(0.5F * f0sqrt * f0sqrt);
         const float expectedEta = (1.0F + modulatedF0) / (1.0F - modulatedF0);
         const float etaMinusHalf = expectedEta - 0.5F;
-        const float kEta = 3.4F * (expectedEta - 1.0F) * etaMinusHalf * etaMinusHalf /
-                           (expectedEta * expectedEta * expectedEta);
+        const float kEta =
+            3.4F * (expectedEta - 1.0F) * etaMinusHalf * etaMinusHalf / (expectedEta * expectedEta * expectedEta);
         const float expectedBound = std::sqrt(std::sqrt(2.0e-10F) / kEta);
         EXPECT_NEAR(row.z, expectedBound, 2.0e-6F * expectedBound) << "authored-IOR closure bound";
         // Fractional transmission (0.98): never the full-glass Fresnel split.
