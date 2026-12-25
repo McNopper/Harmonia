@@ -246,9 +246,10 @@ class App {
 
     /// True while a sequence capture renders. The capture restarts
     /// accumulation once per output frame and owns that restart, so a renderer
-    /// must not restart it again inside one: with a shutter the animation tick
-    /// and the camera change from sample to sample within a frame, and all of
-    /// those samples accumulate into the one exposure.
+    /// must not restart it again inside one: with a shutter the animation time
+    /// and the camera change once per time-sample stratum (not per accumulation
+    /// frame, see timeSampleOfFrame), and all of those samples accumulate into
+    /// the one exposure.
     [[nodiscard]] bool sequenceCaptureActive() const noexcept { return m_sequenceActive; }
 
   protected:

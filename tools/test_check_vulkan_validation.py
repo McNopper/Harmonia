@@ -14,6 +14,7 @@ Exit:   0 = all checks pass, 1 = any check fails.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -108,6 +109,28 @@ def main() -> int:
         "the gate derives its glare set from the parsed arguments",
         cv.resolve_glare_scenes(repeated.glare_scenes, manifest)
         == ("cornell_classic", "haze"),
+    )
+
+    # ── per-process timeout vs cold pipeline-creation bound ───────────────────
+    # A timeout below kCreationWaitTimeoutNs kills a cold-JIT process before the
+    # pipeline cache can write its blobs, so every process repeats the cold JIT.
+    one_shot = (
+        Path(__file__).resolve().parents[1] / "src/harmonia/core/OneShot.hpp"
+    ).read_text(encoding="utf-8")
+    m = re.search(r"kCreationWaitTimeoutNs\s*=\s*([0-9ULLul*\s]+);", one_shot)
+    creation_s = 0.0
+    if m is not None:
+        expr = m.group(1).replace("ULL", "").replace("ull", "").strip()
+        factors = [float(tok) for tok in expr.split("*") if tok.strip()]
+        if factors:
+            product = 1.0
+            for f in factors:
+                product *= f
+            creation_s = product / 1.0e9
+    check(
+        "offscreen timeout covers kCreationWaitTimeoutNs (no cold-JIT cache livelock)",
+        0 < creation_s <= cv.OFFSCREEN_TIMEOUT_S,
+        f"timeout={cv.OFFSCREEN_TIMEOUT_S}s, creation bound={creation_s}s",
     )
 
     print(

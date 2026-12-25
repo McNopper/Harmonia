@@ -78,7 +78,14 @@ DEFAULT_FRAMES = 4
 # scene of the manifest is, so the gate no longer rests on one scene (it used to rest
 # on cornell_classic alone).
 DEFAULT_GLARE = 0.1
-OFFSCREEN_TIMEOUT_S = 120
+# Per-process offscreen timeout must cover Harmonia's pipeline-creation bound
+# (kCreationWaitTimeoutNs = 600 s in core/OneShot.hpp). With a cold pipeline
+# binary cache Theia's gi.comp driver JIT measured ~365 s on driver 32.0.16.2147;
+# a 120 s timeout killed each process before PipelineBinaryCache could write its
+# blob, so every run cold-JITted again and timed out (measured: 8 scenes in 30 min,
+# 0 Theia EXRs written, Hyperion passing every run). At >= 600 s the first cold
+# process finishes and caches its binaries; subsequent runs reuse them in ~2 s.
+OFFSCREEN_TIMEOUT_S = 600
 
 
 def resolve_glare_scenes(
