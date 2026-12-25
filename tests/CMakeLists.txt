@@ -158,6 +158,7 @@ compile_slang_shaders(harmonia_bsdf_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/sh
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part08"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part09"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part10"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_measure_test.slang:part168"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/parity_batch1_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_cycles_probe.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/medium_state_test.slang"

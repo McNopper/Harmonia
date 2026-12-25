@@ -119,9 +119,10 @@ bool mediumParametersForMaterial(GpuMaterial mat, out bool hasMedium, out bool s
             mat.transmissionParams.x, state.sigmaT, state.albedo);
         state.g = clamp(mat.transmissionScatter.w, -0.95, 0.95);
     }
-    state.eta = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
-        max(mat.specularColorWeight.w, 0.0), openpbrClosureIor(mat.coatRoughAnisoIorDark.z),
-        saturate(mat.coatColorWeight.w));
+    // The medium's interface IOR is the closure's refraction IOR (openpbrClosureEta - the same value
+    // the BSDF refraction bends by at entry, so entry/exit interfaces are consistent): the reference
+    // hands `specular.ior` to its transmission closure (fd544 svm/closure.h:630/637).
+    state.eta = openpbrClosureEta(mat);
     supported = all(isfinite(state.sigmaT)) && all(isfinite(state.albedo)) && isfinite(state.g) &&
         isfinite(state.eta) && state.eta > 0.0;
     return supported;

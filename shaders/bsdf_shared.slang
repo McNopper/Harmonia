@@ -307,13 +307,22 @@ float openpbrModulatedEta(float specularIor, float specularWeight, float coatIor
     return etaS < 1.0 ? 1.0 / modulated : modulated;
 }
 
-/// The thin-glass closure's index: Cycles f93 `specular.ior` handed to `bsdf_thin_glass_setup`
-/// (svm/closure.h:625) - the coat-aware, TIR-safe ratio (OpenPBR 1.1.2 Eq. 60/74) scaled by
-/// specular_weight (Eq. 25/26), both inside `openpbrModulatedEta`. A thin sheet never inverts it on
-/// its back side: `backfacing = (SR_BACKFACING) && !thin_wall` (svm/closure.h:552).
+/// The dielectric closure's IOR: `specular.ior` after the reference's openpbr_specular (OpenPBR
+/// Eq. 60/74 coat-TIR-safe ratio via lerp, Eq. 25/26 weight modulation - openpbr_util.h:171-196).
+/// The reference uses this ONE value for both the reflection closure (`bsdf->ior = specular.ior`,
+/// fd544 svm/closure.h:674) and the solid transmission closure (`glass_ior = backfacing ?
+/// 1.0f/specular.ior : specular.ior`, :630/637) as well as the thin-glass closure (:619).
+float openpbrClosureEta(GpuMaterial mat) {
+    return openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z),
+        max(mat.specularColorWeight.w, 0.0), openpbrClosureIor(mat.coatRoughAnisoIorDark.z),
+        saturate(mat.coatColorWeight.w));
+}
+
+/// The thin-glass closure's index (openpbrClosureEta - the reference hands `specular.ior` to
+/// `bsdf_thin_glass_setup`, fd544 svm/closure.h:619). A thin sheet never inverts it on its back
+/// side: `backfacing = (SR_BACKFACING) && !thin_wall` (svm/closure.h:552).
 float openpbrThinGlassIor(GpuMaterial mat) {
-    return openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z), max(mat.specularColorWeight.w, 0.0),
-                               openpbrClosureIor(mat.coatRoughAnisoIorDark.z), saturate(mat.coatColorWeight.w));
+    return openpbrClosureEta(mat);
 }
 
 /// The thin sheet's base alpha: RAW sqr(specular_roughness), not coat-roughened. The reference
@@ -364,28 +373,9 @@ bool isDeltaTransmission(GpuMaterial mat) {
     }
     const float roughness = openpbrEffectiveSpecularRoughness(
         saturate(mat.specularRoughAnisoIor.x), saturate(mat.coatRoughAnisoIorDark.x), coatWeight);
-    const float eta = openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z),
-        max(mat.specularColorWeight.w, 0.0), openpbrClosureIor(mat.coatRoughAnisoIorDark.z), coatWeight);
     const float alpha = sqr(roughness);
+    const float eta = openpbrClosureEta(mat);
     return alphaIsAlmostSpecular(alpha, alpha) || abs(eta - 1.0) < kIndexMatchedIorEpsilon;
-}
-
-/// Absolute interior IOR used to bend a transmitted ray, distinct from the relative
-/// base/coat IOR used for dielectric reflection. This follows Adobe Eclair's physical
-/// slab preparation: a partial coat has IOR lerp(1, coat_ior, coat_weight), and
-/// specular_weight modulates the base IOR relative to that surrounding medium while
-/// preserving whether it is an internal or external interface. With no coat this is
-/// identical to openpbrModulatedEta. The MaterialX-reduced graph reuses its reflection
-/// eta for transmission; keeping this separate avoids that approximation for refraction.
-float openpbrRefractionEta(float specularIor, float specularWeight, float coatIor, float coatWeight)
-{
-    float weightedCoatIor = lerp(1.0, coatIor, saturate(coatWeight));
-    float relative = specularIor / max(weightedCoatIor, 1.0e-4);
-    float f0sqrt = (relative - 1.0) / (relative + 1.0);
-    float scaledF0 = clamp(max(specularWeight, 0.0) * f0sqrt * f0sqrt, 0.0, 0.9999);
-    float externalIor = (1.0 + sqrt(scaledF0)) / max(1.0 - sqrt(scaledF0), 1.0e-4);
-    float weightedRelativeIor = relative < 1.0 ? (1.0 / externalIor) : externalIor;
-    return weightedCoatIor * weightedRelativeIor;
 }
 
 /// Estimate the normal-incidence albedo of the entire base beneath the coat. This is kept

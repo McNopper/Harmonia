@@ -96,10 +96,10 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
     if (solidExiting) {
         eta = 1.0 / eta; // C7: interior side — exit branch (Fresnel/etap side-correct, TIR-capable)
     }
-    const float coatWeightForIor = saturate(mat.coatColorWeight.w);
-    float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
-        max(mat.specularColorWeight.w, 0.0), coatEta,
-        thinWalledMat ? coatWeightForIor : (exiting ? 0.0 : coatWeightForIor));
+    // Refraction and reflection share the reference's closure IOR (`specular.ior`):
+    // openpbrClosureEta (fd544 svm/closure.h:630/637 vs :674). Only the side-correction below
+    // inverts it on a solid's exit; a thin wall never inverts.
+    float transmissionEtaS = openpbrClosureEta(mat);
     float transmissionEta = (exiting && !thinWalledMat) ? (1.0 / transmissionEtaS) : transmissionEtaS;
     float3 dispersedReflectionEta = 0.0.xxx;
     if (!thinWalledMat && mat.transmissionParams.z > 0.0) {
@@ -319,7 +319,7 @@ float3 evalBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float
                 }
                 result += transmissionLayerScale * transmissionWeight * dispersed;
             } else {
-                result += transmissionLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, eta, transmissionAlphaX, transmissionAlphaY, woL, wiL, importance);
+                result += transmissionLayerScale * transmissionWeight * evalTransmissionMicrofacet(transColor, mat.transmissionParams.x, transmissionEta, transmissionEta, transmissionAlphaX, transmissionAlphaY, woL, wiL, importance);
             }
         }
     }
@@ -413,9 +413,8 @@ float pdfBSDF(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 
                 pdf += transmissionWeight * reflectionPdf(woL, wiReflected, transmissionAlphaX, transmissionAlphaY);
             } else {
                 // A3: OpenPBR/PBRT-v4 transmission PDF (generalized half-vector + refraction Jacobian).
-                float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
-                    max(mat.specularColorWeight.w, 0.0), openpbrClosureIor(mat.coatRoughAnisoIorDark.z),
-                    exiting ? 0.0 : saturate(mat.coatColorWeight.w));
+                // The closure's modulated IOR (openpbrClosureEta); side-corrected at transmissionEta.
+                float transmissionEtaS = openpbrClosureEta(mat);
                 float transmissionEta = exiting ? (1.0 / transmissionEtaS) : transmissionEtaS;
                 if (mat.transmissionParams.z > 0.0) {
                     float dispersedPdf = 0.0;
@@ -550,14 +549,13 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     const float coatEta = openpbrClosureIor(mat.coatRoughAnisoIorDark.z);
     const float fuzzAtten = 1.0 - mx_zeltner_sheen_dir_albedo(woL.z, saturate(mat.fuzzRoughPad.x)) * fuzzWeight;
 
-    // Reflection uses the relative base/coat IOR; refraction uses the separate absolute
-    // interior IOR. Both are side-corrected for this hit, and thin walls never invert eta.
+    // Reflection and refraction both use the reference's closure `specular.ior` (openpbrClosureEta;
+    // fd544 svm/closure.h:630/637 for the solid transmission, :674 for the reflection). Side-corrected
+    // for this hit on the solid side only; thin walls never invert eta.
     float reflectionEtaS = openpbrModulatedEta(openpbrClosureIor(mat.specularRoughAnisoIor.z), max(mat.specularColorWeight.w, 0.0), coatEta,
         solidExiting ? 0.0 : coatWeight);
     float eta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / reflectionEtaS) : reflectionEtaS;
-    float transmissionEtaS = openpbrRefractionEta(max(mat.specularRoughAnisoIor.z, 1.0),
-        max(mat.specularColorWeight.w, 0.0), coatEta,
-        mat.opacityFlagsPad.w > 0.5 ? coatWeight : (exiting ? 0.0 : coatWeight));
+    float transmissionEtaS = openpbrClosureEta(mat);
     float transmissionEta = (exiting && mat.opacityFlagsPad.w <= 0.5) ? (1.0 / transmissionEtaS) : transmissionEtaS;
     float baseRough = mat.specularRoughAnisoIor.x;
     float baseAniso = mat.specularRoughAnisoIor.y;
@@ -744,7 +742,11 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         // so (transmissionWeight*fT)/(transmissionWeight/total) = total*fT. Using total/T here
         // would divide by the transmission weight twice on fractional materials.
         float deltaScale = total;
-        float F = fresnelDielectric(abs(woL.z), eta);
+        // The transmission closure's Fresnel uses the SAME IOR as its refraction (one glass_ior
+        // closure index, fd544 svm/closure.h:630/637 -> bsdf->ior; reciprocity across the
+        // interface). On solid exit `eta` is the reflection's index and may differ (its coat is
+        // dropped); thin walls overwrite F below with their own R+T ladder.
+        float F = fresnelDielectric(abs(woL.z), transmissionEta);
         if (thinWalled) {
             F = openpbrThinWallReflectance(eta, woL.z);
         }

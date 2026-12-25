@@ -578,6 +578,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 ///   part07  64-72
 ///   part08  54-63
 ///   part09  40-53
+///   part168 168
 ///   part10  12-39
 ///
 /// Owning a range is enforced, not assumed. In the single-`main` chain every block ended in
@@ -921,14 +922,17 @@ void part03(uint3 id : SV_DispatchThreadID) {
     }
     if (mode==101u) {
         GpuMaterial coated=makeSolidInteriorProbe();
-        // 1.5005 for the same reason as row 98 (coat ior = base ior at weight 1 is the
-        // reference's index-matched solid); the passage ratio below does not depend on it.
-        coated.specularRoughAnisoIor.z=1.5005;
+        // Base IOR 2.25 under the 1.5 coat at weight 1 gives eta_s = ratio(2.25,1.5) = 1.5 and
+        // closure eta = openpbrModulatedEta(1.5, w=1) = 1.5 exactly; the eval direction below is
+        // refracted at that closure eta.
+        coated.specularRoughAnisoIor.z=2.25;
         coated.transmissionColorWeight.w=1;
         coated.coatRoughAnisoIorDark.z=1.5;
+        coated.coatRoughAnisoIorDark.w=0;
         coated.fuzzColorWeight.w=0;
         GpuMaterial reference=coated;
         reference.coatColorWeight.w=0;
+        reference.specularRoughAnisoIor.z=1.5;
         // Give the reference the same transmission alpha, isolating absorption from roughness.
         reference.specularRoughAnisoIor.x=openpbrEffectiveSpecularRoughness(.2,.1,1);
         reference.transmissionParams.y=reference.specularRoughAnisoIor.x;
@@ -937,7 +941,8 @@ void part03(uint3 id : SV_DispatchThreadID) {
         float3 ns,ts,bs;
         orientFrame(wo,n,t,b,ns,ts,bs);
         const float3 woL=toLocal(wo,ts,bs,ns);
-        const float3 wiLocal=refract(-woL,float3(0,0,1),1.5);
+        const float closureEta=openpbrClosureEta(coated);
+        const float3 wiLocal=refract(-woL,float3(0,0,1),closureEta);
         const float3 wi=toWorld(wiLocal,ts,bs,ns);
         const float actual=evalBSDF(coated,wo,wi,n,t,b,n,t,b,true).x;
         const float uncoated=evalBSDF(reference,wo,wi,n,t,b,n,t,b,true).x;
@@ -969,22 +974,26 @@ void part04(uint3 id : SV_DispatchThreadID) {
     if (!ownsMode(mode,91u,98u)) return;
     if (mode==98u) {
         GpuMaterial coated=makeSolidInteriorProbe();
-        // Base IOR 1.5005, not 1.5: with coat ior = base ior at coat weight 1 the reference's
-        // closure ior is exactly 1 (openpbr_util.h:187-192, OpenPBR Eq. 74) and the SOLID's
-        // refraction is a singular event (bsdf_microfacet.h:1089), which `isDeltaTransmission`
-        // follows. The exit-side coat ownership of the CONTINUOUS transmission is measured 0.03%
-        // away from that index match: bending index, refracted direction and every expectation
-        // of this row are unchanged (the paired samples below only need the two materials to
-        // refract alike, and both keep the absolute interior IOR 1.5005).
-        coated.specularRoughAnisoIor=float4(0,0,1.5005,0);
+        // Closure-eta rule (2026-12-25): refraction bends by the reference's closure IOR
+        // `specular.ior` (openpbrClosureEta), not an interior IOR. Row 98 needs both materials
+        // to refract alike so only coat absorption differs: choose the coated probe's base IOR
+        // z_c so its coat-aware base IOR eta_s equals the uncoated probe's base IOR, giving both
+        // the same closure eta = openpbrModulatedEta(eta_s, w) with w = specular weight 1 (so
+        // closure eta = eta_s exactly). eta_s = 1.5: for the coated side eta_s = ratio(z_c, 1.5)
+        // = z_c/1.5 = 1.5 -> z_c = 2.25; for the uncoated side (coat weight 0) eta_s = z_u = 1.5.
+        coated.specularRoughAnisoIor=float4(0,0,2.25,0);
         coated.transmissionParams=float4(0,0,0,20);
         coated.transmissionColorWeight.w=1;
         coated.coatRoughAnisoIorDark.z=1.5;
+        // Darkening off (coatRoughAnisoIorDark.w = 0 -> unit factor, openpbr_util.h:241-245):
+        // this row isolates the passage absorption multiplier, which is darkening-free.
+        coated.coatRoughAnisoIorDark.w=0;
         coated.fuzzColorWeight.w=0;
         GpuMaterial uncoated=coated;
         uncoated.coatColorWeight.w=0;
         // Match the reference transmission alpha so only coat absorption differs.
         uncoated.specularRoughAnisoIor.x=openpbrEffectiveSpecularRoughness(0,.1,1);
+        uncoated.specularRoughAnisoIor.z=1.5;
         uncoated.transmissionParams.y=uncoated.specularRoughAnisoIor.x;
         const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
         const float3 wo=float3(.5,0,-sqrt(.75));
@@ -1937,3 +1946,39 @@ void part10(uint3 id : SV_DispatchThreadID) {
         return;
     }
 }
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part168(uint3 id : SV_DispatchThreadID) {
+    const uint mode=id.x;
+    if (mode!=168u) return;
+    // Known answer for the closure-eta refraction rule (item k): a solid with a coat of
+    // its own IOR at full weight has closure IOR = specular.ior = 1 (openpbr_specular
+    // Eq. 60: mix(ior, ratio(1.5,1.5)=1, 1) = 1; modulation with F0=0 -> 1). Every
+    // transmitted sample therefore travels exactly straight through (direction = -wo),
+    // and the estimator's mean sampled radiance is 1 (unit transport - no 1/eta^2 scale).
+    // The layer/lobe PMF allocates branch weights (transmitted branch weight != mean); the
+    // unbiased check is the mean over all samples. 32768 samples: MC standard error of the
+    // two-point branch weights is ~0.0025, so the 0.02 tolerance is ~8 standard errors.
+    GpuMaterial probe=makeThinProbe(0,1,1,1.0.xxx);
+    probe.opacityFlagsPad=float4(1,0,0,0);
+    probe.specularColorWeight=float4(1,1,1,1);
+    probe.specularRoughAnisoIor=float4(0,0,1.5,0);
+    probe.coatRoughAnisoIorDark=float4(0,0,1.5,0);
+    probe.coatColorWeight=float4(1,1,1,1);
+    probe.fuzzColorWeight=float4(1,1,1,0);
+    const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+    const float3 wo=float3(0.5,0,sqrt(0.75));
+    float maxDirErr=0.0, sumW=0.0; uint tCnt=0u; const uint nSamples=32768u;
+    for(uint attempt=0u;attempt<nSamples;++attempt) {
+        RngState rng=makeRngState(4242u,attempt);
+        const BSDFSample s=sampleBSDF(probe,wo,n,t,b,n,t,b,false,rng);
+        sumW += s.weight.x;
+        if (s.direction.z<0.0) {
+            ++tCnt;
+            maxDirErr=max(maxDirErr,maxComp(abs(s.direction-(-wo))));
+        }
+    }
+    pc.outputs[mode]=float4(maxDirErr, sumW/float(nSamples), openpbrClosureEta(probe), float(tCnt));
+}
+

@@ -22,7 +22,8 @@ constexpr const char* kBsdfMeasureParts[] = {"bsdf_measure_test.main.spv",
                                              "bsdf_measure_test.part07.spv",
                                              "bsdf_measure_test.part08.spv",
                                              "bsdf_measure_test.part09.spv",
-                                             "bsdf_measure_test.part10.spv"};
+                                             "bsdf_measure_test.part10.spv",
+                                             "bsdf_measure_test.part168.spv"};
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_DiscreteEventsHaveNoContinuousDensity) {
     const auto values = runShaderParts(kBsdfMeasureParts, 12U);
@@ -738,16 +739,24 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAbsorptionUsesSpecTwoPassTransport
     EXPECT_NEAR(values[91].z, 1.0F, 2.0e-5F) << "uncoated full-glass delta reflection control";
 }
 
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatWithBaseIorRefractsStraightThrough) {
+    const auto values = runShaderParts(kBsdfMeasureParts, 169U);
+    ASSERT_EQ(values.size(), 169U);
+    // Closure-eta rule (item k): a coat of the base's own IOR at full weight gives closure
+    // eta = 1 -> exact straight-through delta refraction and unit mean radiance transport
+    // (the old interior-IOR path bent by 1.5 with a 1/2.25 scale).
+    EXPECT_NEAR(values[168].z, 1.0F, 1.0e-6F) << "closure IOR is exactly 1";
+    EXPECT_LE(values[168].x, 1.0e-6F) << "straight-through direction deviation on transmitted samples";
+    EXPECT_NEAR(values[168].y, 1.0F, 0.02F) << "unit mean radiance weight (MC standard error ~0.0025)";
+    EXPECT_GT(values[168].w, 0.0F) << "transmitted samples exercised";
+}
+
 TEST_F(ShaderDispatchFixture, BsdfMeasure_SolidInteriorCoatOwnsOnlyTransmission) {
     const auto values = runShaderParts(kBsdfMeasureParts, 102U);
     ASSERT_EQ(values.size(), 102U);
-    // The probes of rows 98 and 101 carry base IOR 1.5005 under the coat of IOR 1.5: with coat ior
-    // = base ior at coat weight 1 the reference's closure ior is exactly 1 (Cycles f93
-    // openpbr_util.h:187-192, OpenPBR Eq. 74) and the SOLID's refraction is a singular event
-    // (bsdf_microfacet.h:1089), which `isDeltaTransmission` follows since 2026-12-20. The
-    // exit-side ownership of the CONTINUOUS transmission is what this test measures; 0.03% away
-    // from the index match the bending index, the directions and every expectation below are those
-    // of the former IOR-1.5 probes.
+    // The probes of rows 98 and 101 put eta_s = 1.5 through both sides of the closure-eta rule
+    // (base 2.25 under the 1.5 coat at weight 1 -> ratio = 1.5; base 1.5 at coat weight 0), with
+    // specular weight 1, so both closure IORs are exactly 1.5 and the pairs refract identically.
     // OpenPBR 1.1.2 lines 1421-1433: on a solid exit, base reflection uses internal Fresnel
     // but no exterior-coat/fuzz attenuation; only transmission is dimmed/roughened. The fuzz
     // reflection itself receives one coat-absorption passage. Nonwhite coat and darkening are active.
@@ -1014,15 +1023,21 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_ShadowOriginFollowsReflectionOrTransmi
     EXPECT_NEAR(values[63].w, values[63].z, 1.0e-7F);
 }
 
-TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesAbsoluteInteriorIorForRefraction) {
+TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatedTransmissionUsesClosureIorForRefraction) {
     const auto values = runShaderParts(kBsdfMeasureParts, 53U);
     ASSERT_EQ(values.size(), 53U);
     ASSERT_GT(values[52].z, 0.0F) << "coated transmission samples were not exercised";
-    // Adobe Eclair openpbr_bsdf.h: weighted absolute interior IOR is 1.122112414 for
-    // specular_ior=1.001, specular_weight=.5, coat_ior=1.47, coat_weight=1.
-    // Snell refraction of the 45-degree entry therefore gives this direction.
-    EXPECT_NEAR(values[52].x, -0.63015681F, 1.0e-5F);
-    EXPECT_NEAR(values[52].y, -0.77646790F, 1.0e-5F);
+    // Closure-eta refraction rule (2026-12-25): the solid transmission closure bends by the
+    // reference's `specular.ior` (fd544 svm/closure.h:630/637, the same value the reflection
+    // closure uses at :674), not an interior IOR. For this probe (base IOR 1.001, specular
+    // weight 0.5, coat IOR 1.47, coat weight 1, base roughness 0 -> smooth delta Snell event):
+    //   eta_s = max/min = 1.47/1.001 = 1.46853147 (Eq. 74/60), then specular_weight modulation
+    //   (Eq. 25/26, ior_from_F0): F0 = ((eta_s-1)/(eta_s+1))^2, eps = sqrt(0.5*F0),
+    //   closure eta = (1+eps)/(1-eps) = 1.310029175.
+    //   Snell at 45 degrees: sin(t) = sin(45)/closureEta = 0.53976415, cos(t) = -0.84181629.
+    // Independent derivation verified against the GPU output (agrees to 1.2e-6, float32).
+    EXPECT_NEAR(values[52].x, -0.53976415F, 1.0e-5F);
+    EXPECT_NEAR(values[52].y, -0.84181629F, 1.0e-5F);
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_TapeMatchesAdobeWithinTransportAndLayerApproximations) {
