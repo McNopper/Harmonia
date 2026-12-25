@@ -86,8 +86,9 @@ renderers are described in
 - **Material model.** OpenPBR Surface 1.1.2 is the standard and MaterialX (`mx_*`
   functions) its reference implementation. Parameter names follow OpenPBR; the
   shadow-terminator factor is applied at every next-event-estimation site and at the
-  BSDF continuation, in the shared integrator, in the SMS compute source and in Theia's
-  mirrors; keep the sites in sync. Vertices fetched with position fetch are in object
+  non-transmit BSDF continuation, in the shared integrator, in the SMS compute source and in Theia's
+  mirrors; keep the sites in sync. Transmitted continuations do not receive the terminator factor,
+  matching the reference (`label & LABEL_TRANSMIT` branch in `kernel/closure/bsdf.h`). Vertices fetched with position fetch are in object
   space and are transformed by the instance matrix.
 - **Acceleration structures.** Builds run on the device only
   (`vkCmdBuildAccelerationStructuresKHR`); structures are created with

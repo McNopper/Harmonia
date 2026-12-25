@@ -1003,21 +1003,27 @@ void integrateSurface<T : ITracer>(
 
     // 6) Advance throughput and spawn the continuation ray, offset along the geometric
     //    normal toward the side the new ray travels.
-    //    Shadow-terminator consistency (Chiang 2019, see bsdf_shared.slang): the same
-    //    shadowing that attenuates NEE must attenuate light gathered through BSDF
-    //    sampling — otherwise MIS combines two different integrands and the terminator
-    //    brightness depends on which technique won. The stochastic opacity pass-through
-    //    (step 2) is exempt by construction (it returns earlier, no surface interaction).
-    float gCont;
-    float fCont = shadowTerminatorFactor(surf.normal, surf.geoNormal,
-                                         normalize(bsdfSample.direction), gCont);
-    if (fCont <= 0.0) {
-        state.terminated = true; // sampled direction is self-shadowed by the microstructure
-        return;
+    //    Shadow-terminator consistency on NON-TRANSMIT continuations only: the reference
+    //    applies its shadow terminator offset and bump shadowing term in the non-transmit
+    //    branch (`if (label & LABEL_TRANSMIT) {} else if (label != LABEL_NONE) { ... }`,
+    //    fd544 kernel/closure/bsdf.h:305-323). Applying it to transmitted continuations
+    //    attenuates transmission where the reference does not. `lobeType == 2` marks every
+    //    transmission lobe sample (refraction and diffuse transmission). Non-transmit
+    //    throughput multiplication is unchanged bit-for-bit.
+    if (bsdfSample.lobeType != 2u) {
+        float gCont;
+        const float fCont = shadowTerminatorFactor(surf.normal, surf.geoNormal,
+                                                   normalize(bsdfSample.direction), gCont);
+        if (fCont <= 0.0) {
+            state.terminated = true; // sampled direction is self-shadowed by the microstructure
+            return;
+        }
+        state.throughput *= bsdfSample.weight * fCont;
+    } else {
+        state.throughput *= bsdfSample.weight;
     }
     state.specularBounce = bsdfSample.isDelta;
     state.lastBsdfPdf    = bsdfSample.isDelta ? 1.0e30 : bsdfSample.pdf;
-    state.throughput    *= bsdfSample.weight * fCont;
     if (captureHere) {
         // GI-ENH (a): the reconnection record's suffix anchor — x_k's continuation
         // direction/pdf (the walk's own factors, not a re-derivation). The throughput
