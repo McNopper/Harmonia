@@ -23,7 +23,8 @@ constexpr const char* kBsdfMeasureParts[] = {"bsdf_measure_test.main.spv",
                                              "bsdf_measure_test.part08.spv",
                                              "bsdf_measure_test.part09.spv",
                                              "bsdf_measure_test.part10.spv",
-                                             "bsdf_measure_test.part168.spv"};
+                                             "bsdf_measure_test.part168.spv",
+                                             "bsdf_measure_test.part169.spv"};
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_DiscreteEventsHaveNoContinuousDensity) {
     const auto values = runShaderParts(kBsdfMeasureParts, 12U);
@@ -737,6 +738,19 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatAbsorptionUsesSpecTwoPassTransport
     ASSERT_GT(values[91].z, 0.0F);
     EXPECT_NEAR(values[91].x, 0.233196159122F, 2.0e-5F);
     EXPECT_NEAR(values[91].z, 1.0F, 2.0e-5F) << "uncoated full-glass delta reflection control";
+}
+
+TEST_F(ShaderDispatchFixture, BsdfMeasure_SampledLobeTypeMatchesSampledBranch) {
+    const auto values = runShaderParts(kBsdfMeasureParts, 170U);
+    ASSERT_EQ(values.size(), 170U);
+    // Exact lobe-identity tagging on positive-weight samples (zero-weight candidates
+    // terminate in the integrator and never propagate aovComponent): tag equals the lobe
+    // kind sampled - diffuse 0, glossy reflection 1 (metal and dielectric reflection),
+    // transmission refraction 2.
+    EXPECT_EQ(values[169].x, 0.0F) << "diffuse/reflection lobeType mismatches (or poor coverage)";
+    EXPECT_EQ(values[169].y, 0.0F) << "metal reflection lobeType mismatches";
+    EXPECT_EQ(values[169].z, 0.0F) << "dielectric transmission/reflection lobeType mismatches";
+    EXPECT_GT(values[169].w, 0.0F);
 }
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_CoatWithBaseIorRefractsStraightThrough) {

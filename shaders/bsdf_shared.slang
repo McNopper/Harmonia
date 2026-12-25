@@ -16,6 +16,11 @@ struct BSDFSample {
     // transmission -> that lobe's own linear roughness. sampleBSDF defaults it to
     // the material proxy, so any path that does not set it keeps today's behaviour.
     float  lobeAlpha;
+    /// Explicit identity of the SAMPLED lobe for the light-path AOV (independent of `lobeAlpha`,
+    /// which is ReSTIR's hybrid roughness proxy and conflates roughness with lobe kind):
+    /// 0 = diffuse/subsurface, 1 = glossy reflection (specular/metal/coat/fuzz and dielectric
+    /// lobe's reflection events), 2 = transmission refraction (+ diffuse transmission).
+    uint   lobeType;
     // Step 3 (bulk subsurface random walk): set when this sample refracts INTO a bulk
     // subsurface medium instead of continuing as an ordinary surface bounce. The renderer's
     // path integrator hands off to its own volumetric random-walk loop when `entersMedium`

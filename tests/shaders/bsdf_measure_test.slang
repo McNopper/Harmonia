@@ -1982,3 +1982,49 @@ void part168(uint3 id : SV_DispatchThreadID) {
     pc.outputs[mode]=float4(maxDirErr, sumW/float(nSamples), openpbrClosureEta(probe), float(tCnt));
 }
 
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void part169(uint3 id : SV_DispatchThreadID) {
+    const uint mode=id.x;
+    if (mode!=169u) return;
+    // Exact lobe-identity tagging (BSDFSample.lobeType) on samples that carry radiance
+    // (weight > 0 - the only ones that continue a path and propagate aovComponent):
+    // - metal probe (only the metal reflection lobe): every tagged 1;
+    // - glass probe (the dielectric lobe): tag 2 on refraction (z < 0), tag 1 on its
+    //   Fresnel-split reflection (z > 0);
+    // - diffuse-layered probe (diffuse lobe + the always-present dielectric reflection lobe):
+    //   tag follows the lobe actually sampled (lobeAlpha == 1.0 marks lobe 0 diffuse here,
+    //   lobeAlpha 0.3 marks lobe 2 reflection), with both kinds present in positive weight.
+    GpuMaterial diff = makeThinProbe(0.3, 0, 1, 1.0.xxx);
+    diff.baseColorWeight = float4(1,1,1,1);
+    diff.opacityFlagsPad = float4(1,0,0,0);
+    GpuMaterial metal = makeThinProbe(0.2, 0, 1, 1.0.xxx);
+    metal.baseMetalnessDiffRough = float4(1,0,0,0);
+    metal.baseColorWeight = float4(1,1,1,1);
+    GpuMaterial glass = makeThinProbe(0.2, 1, 1, 1.0.xxx);
+    glass.opacityFlagsPad = float4(1,0,0,0);
+    glass.coatColorWeight.w = 0;
+    const float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
+    const float3 wo=float3(0.5,0,sqrt(0.75));
+    uint m=0u, gBad=0u, rBad=0u, d0=0u, d1=0u, rCnt=0u;
+    for(uint attempt=0u;attempt<512u;++attempt) {
+        RngState r1=makeRngState(11u,attempt);
+        const BSDFSample sd=sampleBSDF(diff,wo,n,t,b,n,t,b,false,r1);
+        if (sd.weight.x > 0.0) {
+            const uint expect = (sd.lobeAlpha < 0.999) ? 1u : 0u;
+            if (sd.lobeType!=expect) ++m;
+            if (expect==0u) ++d0; else ++d1;
+        }
+        RngState r2=makeRngState(22u,attempt);
+        const BSDFSample sm=sampleBSDF(metal,wo,n,t,b,n,t,b,false,r2);
+        if (sm.weight.x > 0.0) { ++rCnt; if (sm.lobeType!=1u) ++rBad; }
+        RngState r3=makeRngState(33u,attempt);
+        const BSDFSample sg=sampleBSDF(glass,wo,n,t,b,n,t,b,false,r3);
+        if (sg.weight.x > 0.0) {
+            if (sg.direction.z<0.0) { if (sg.lobeType!=2u) ++gBad; }
+            else                    { if (sg.lobeType!=1u) ++gBad; }
+        }
+    }
+    const float coverage = (d0>64u && d1>64u && rCnt>64u) ? 0.0 : 1.0;
+    pc.outputs[mode]=float4(float(m) + coverage, float(rBad), float(gBad), float(d0 + d1));
+}

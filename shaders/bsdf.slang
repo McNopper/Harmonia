@@ -513,6 +513,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
     // actually selected below overwrites it, and delta interfaces zero it, so any
     // path that reaches an early return without touching it keeps prior behaviour.
     sample.lobeAlpha = saturate(mat.specularRoughAnisoIor.x);
+    sample.lobeType = 0u;
     // The field describes state AFTER the sampled transmission. Volume branches assign !exiting:
     // a front-face crossing enters the interior, while a backface transmission leaves it (C7).
     sample.entersMedium = false;
@@ -606,6 +607,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         sample.pdf = 1.0;
         sample.isDelta = true;
         sample.lobeAlpha = 0.0;
+        sample.lobeType = 1u;
         return sample;
     }
 
@@ -636,6 +638,17 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
         sample.lobeAlpha = saturate(coatRough);    // coat GGX, its own roughness
     } else {
         sample.lobeAlpha = 1.0;                    // diffuse, subsurface, sheen, diffuse-trans
+    }
+    // AOV lobe identity of the selected lobe (matches the depth-0 grouping at
+    // path_integrator.slang: 0 = diffuse+sss, 1 = glossy (metal/coat/fuzz/reflection),
+    // 2 = transmission (+diffuse-trans)). Reflection events inside the lobe-3 dielectric
+    // branch override this to 1 before returning.
+    if (lobe == 0u || lobe == 1u) {
+        sample.lobeType = 0u;
+    } else if (lobe == 2u || lobe == 4u || lobe == 5u) {
+        sample.lobeType = 1u;
+    } else {
+        sample.lobeType = 2u;
     }
 
     float3 wiLocal = 0.0.xxx;
@@ -776,6 +789,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
             sample.pdf = 1.0;
             sample.isDelta = true;
             sample.lobeAlpha = 0.0;
+            sample.lobeType = 1u; // dielectric reflection branch (AOV glossy, not transmission)
             return sample;
         }
 
@@ -887,6 +901,7 @@ BSDFSample sampleBSDF(GpuMaterial mat, float3 wo, float3 N, float3 T, float3 B, 
                 sample.pdf = 1.0;
                 sample.isDelta = true;
                 sample.lobeAlpha = 0.0;
+                sample.lobeType = 1u; // TIR reflection is a reflection event, not transmission
                 return sample;
             }
             float smoothTransmission = glassMode ? 1.0 : (1.0 - F);

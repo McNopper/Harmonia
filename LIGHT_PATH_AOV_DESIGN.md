@@ -86,9 +86,17 @@ record `AOV_NOOK_LOCALIZATION_20261218.md`, 2026-12-20).
   *parallel* accumulation: it never alters `radiance`, `throughput`, the sampling, or the RNG
   draws. Gated behind `aovEnabled` (push constant); when off, zero cost and bit-identical output.
 - Tagging points inside `integrateSurface`:
-  - depth 0: classify `aovComponent` from `computeLobeWeights` / the sampled lobe identity;
-    NEE (emissive-triangle + analytic + env) → `aovComponent_direct`; emission → `emit`.
-  - depth ≥ 1: NEE → `aovComponent_indirect`.
+  - depth 0: classify `aovComponent` from `computeLobeWeights` (the dominant lobe: 0 =
+    diffuse+sss, 1 = glossy incl. metal/coat/fuzz, 2 = transmission + diffuse-trans);
+    NEE (emissive-triangle + analytic + env) at depth 0 → `aovComponent_direct`.
+  - continuation attribution: after the BSDF sample at depth 0, `aovComponent` is set to
+    `BSDFSample.lobeType` — an explicit tag set per branch in `sampleBSDF` (0 = diffuse/
+    subsurface, 1 = glossy reflection incl. the dielectric lobe's Fresnel-split/TIR reflection
+    events, 2 = transmission refraction incl. diffuse-trans). It is NOT derived from
+    `lobeAlpha` (ReSTIR's hybrid roughness proxy), which lumped transmission into glossy and
+    left `Trans*` structurally zero. Only positive-weight samples propagate `aovComponent`
+    (zero-weight samples terminate the integrator), so candidates of zero Fresnel weight
+    never pollute the buckets.
   - light-source hits (`aov_types.slang` `aovAccumLightHit`): an emitter hit inside
     `integrateSurface` (`aovAccumEmissionHit`), and the environment / analytic rect-light hits in
     the renderer's miss shader or AOV walk → `aovComponent_direct` at depth 1 (only the

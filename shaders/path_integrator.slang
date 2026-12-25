@@ -956,12 +956,12 @@ void integrateSurface<T : ITracer>(
         return;
     }
 
-    // Per-lobe indirect attribution (LIGHT_PATH_AOV_DESIGN.md v1->v2): the indirect continuation
-    // (depth >= 1) is attributed to the lobe the BSDF actually SAMPLED here — lobeAlpha 1.0 =
-    // diffuse/subsurface/sheen, < 1.0 = glossy/transmission/delta — not the first hit's dominant
-    // lobe (which tie-breaks to glossy on multi-lobe materials and masks the DiffInd/GlossInd split).
+    // Per-lobe indirect attribution (LIGHT_PATH_AOV_DESIGN.md): attribute the continuation to the
+    // lobe actually SAMPLED here via its explicit `lobeType` tag (0 diffuse/subsurface, 1 glossy
+    // reflection, 2 transmission) - NOT `lobeAlpha` (the ReSTIR hybrid roughness proxy), which
+    // lumped every non-diffuse continuation into Glossy* and left Trans* structurally zero.
     if (state.aovEnabled != 0u && state.depth == 0u) {
-        state.aovComponent = (bsdfSample.lobeAlpha >= 1.0) ? 0u : 1u;
+        state.aovComponent = bsdfSample.lobeType;
     }
 
     // Gap B: the HYBRID pair decision is made HERE, immediately after this vertex's
