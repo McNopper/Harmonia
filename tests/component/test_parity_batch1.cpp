@@ -138,3 +138,35 @@ TEST_F(ParityBatch1, SmoothSingular_RoughOpaqueAndNoInterfaceRemainConsistent) {
     EXPECT_EQ(values[42].w, 0.0F) << "rough specular remains continuous";
     EXPECT_EQ(values[43].w, 128.0F) << "opaque smooth specular also uses the singular limit";
 }
+
+TEST_F(ParityBatch1, ContinuationTerminatorSkippedOnTransmitAndKeptOnReflection) {
+    const auto values = runShader("parity_batch1_test.spv", 64U);
+    ASSERT_EQ(values.size(), 64U);
+
+    // Modes 50 (delta glass refraction) and 53 (rough glass refraction) pick tilted frames
+    // with fTerm on the sampled refraction in (0.2, 0.85). Per the reference's LABEL_TRANSMIT
+    // branch, transmit throughput is weight alone; the old code multiplied by fTerm, which
+    // would differ by at least 15% of weight (>> the 1e-5 tolerance).
+    for (const uint32_t mode : {50U, 53U}) {
+        SCOPED_TRACE(mode);
+        const auto& trans = values[mode];
+        ASSERT_EQ(trans.w, 1.0F) << "transmit continuation must not be terminated";
+        EXPECT_GT(trans.z, 0.2F);
+        EXPECT_LT(trans.z, 0.85F) << "fTerm must be non-trivial so branches are distinguishable";
+        EXPECT_NEAR(trans.x, trans.y, 1.0e-5F) << "transmit throughput equals weight alone";
+    }
+
+    // Mode 51: non-transmit reflection with fTerm == 0 still terminates and leaves
+    // throughput untouched (== pre-continuation 1.0).
+    const auto& zeroRefl = values[51];
+    EXPECT_EQ(zeroRefl.z, 0.0F);
+    ASSERT_EQ(zeroRefl.w, 1.0F) << "non-transmit fTerm == 0 must still self-shadow terminate";
+    EXPECT_FLOAT_EQ(zeroRefl.x, 1.0F) << "terminated continuation leaves pre-continuation throughput";
+
+    // Mode 52: non-transmit reflection with 0.1 < fTerm < 0.8 keeps throughput == weight*fTerm.
+    const auto& bandRefl = values[52];
+    ASSERT_EQ(bandRefl.w, 1.0F) << "non-zero fTerm reflection continuation must complete";
+    EXPECT_GT(bandRefl.z, 0.1F);
+    EXPECT_LT(bandRefl.z, 0.8F);
+    EXPECT_NEAR(bandRefl.x, bandRefl.y, 1.0e-4F) << "non-transmit continuation keeps weight * fTerm";
+}

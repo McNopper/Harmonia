@@ -287,6 +287,86 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint mode = id.x;
     if (mode >= 64u) return;
     pc.outputs[mode] = float4(0, 0, 0, 0);
+    if (mode >= 50u && mode <= 53u) {
+        // D-C: transmitted continuations do NOT receive the Chiang shadow-terminator
+        // factor (reference LABEL_TRANSMIT branch skips it, fd544 bsdf.h:305-323);
+        // non-transmit continuations keep both fTerm==0 termination and weight*fTerm.
+        // wo at grazing 80 deg so tilted shading frames give refracted fTerm well below 1.
+        GpuMaterial mat = diffuseProbe();
+        float3 wo = normalize(float3(0.984807753, 0.0, 0.173648178));
+        if (mode == 50u || mode == 53u) {
+            mat.baseColorWeight = float4(0.8, 0.8, 0.8, 0.0); // base_weight 0
+            mat.specularColorWeight = float4(1, 1, 1, 1);
+            mat.transmissionColorWeight = float4(1, 1, 1, 1);
+            mat.specularRoughAnisoIor = float4(mode == 53u ? 0.15 : 0.0, 0.0, 1.5, 0);
+        } else {
+            mat.baseMetalnessDiffRough = float4(1.0, 0.0, 0.0, 0.0); // metal
+            mat.specularColorWeight = float4(1, 1, 1, 1);
+            mat.specularRoughAnisoIor = float4(0.25, 0.0, 1.5, 0);
+            mat.transmissionColorWeight = float4(1, 1, 1, 0.0);
+        }
+        SurfaceHit surf = {};
+        surf.position = surf.shadowPos = 0.0.xxx;
+        surf.geoNormal = float3(0, 0, 1);
+        surf.wo = wo;
+        surf.mat = mat;
+        surf.backface = false;
+
+        bool found = false;
+        uint foundKey = 0u;
+        float fTermChosen = 0.0;
+        float3 expected = 0.0.xxx;
+        SurfaceHit chosen = surf;
+        for (uint deg = 5u; deg <= 80u && !found; deg += 5u) {
+            for (uint yi = 0u; yi < 12u && !found; ++yi) {
+                float phi = float(deg) * 0.0174532925;
+                float yaw = float(yi * 30u) * 0.0174532925;
+                float3 ns = float3(sin(phi) * cos(yaw), sin(phi) * sin(yaw), cos(phi));
+                if (dot(ns, wo) <= 0.2) continue;
+                float3 t = normalize(float3(-ns.y, ns.x, 0.0));
+                float3 b = cross(ns, t);
+                for (uint key = 0u; key < 128u; ++key) {
+                    RngState probe = makeRngState(key, 7u);
+                    BSDFSample s = sampleBSDF(mat, wo, ns, t, b, ns, t, b, false, probe);
+                    if (s.weight.x <= 1.0e-3 || !all(isfinite(s.weight))) continue;
+                    float g = 1.0;
+                    float fTerm = shadowTerminatorFactor(ns, float3(0, 0, 1), normalize(s.direction), g);
+                    bool okSample = false;
+                    bool okBand = false;
+                    if (mode == 50u) { okSample = s.lobeType == 2u && s.isDelta; okBand = fTerm > 0.2 && fTerm < 0.85; }
+                    else if (mode == 53u) { okSample = s.lobeType == 2u && !s.isDelta; okBand = fTerm > 0.2 && fTerm < 0.85; }
+                    else if (mode == 51u) { okSample = s.lobeType != 2u && !s.isDelta; okBand = fTerm == 0.0; }
+                    else { okSample = s.lobeType != 2u && !s.isDelta; okBand = fTerm > 0.1 && fTerm < 0.8; }
+                    if (!okSample || !okBand) continue;
+                    found = true;
+                    foundKey = key;
+                    fTermChosen = fTerm;
+                    expected = mode == 51u ? 1.0.xxx
+                        : (mode == 52u ? s.weight * fTerm : s.weight);
+                    chosen.normal = chosen.coatN = ns;
+                    chosen.T = chosen.coatT = t;
+                    chosen.B = chosen.coatB = b;
+                    break;
+                }
+            }
+        }
+
+        PathState state = {};
+        state.depth = 0u;
+        state.disableRR = 1u;
+        state.seed = makeRngState(foundKey, 7u);
+        state.throughput = 1.0.xxx;
+        state.captureTarget = 0xFFFFFFFFu;
+        NoShadowTracer tracer;
+        integrateSurface(tracer, chosen, 0u, dummyEmissive, dummyEmissiveCdf,
+            dummyMarginalCdf, dummyConditionalCdf, 0u, 0u, false, 0.0, float4(0, 0, 0, 1),
+            dummyEnv, dummySampler, dummyLights, 0u, false, state);
+        bool expectedTerm = (mode == 51u);
+        bool ok = found && (state.terminated == expectedTerm) &&
+                  (mode == 51u || (!state.passedThrough && state.throughput.x > 1.0e-3));
+        pc.outputs[mode] = float4(state.throughput.x, expected.x, fTermChosen, ok ? 1.0 : 0.0);
+        return;
+    }
     if (mode == 45u || mode == 46u) {
         // Medium classification carried WITH the walk (BSDFSample.mediumBulkSss). The
         // renderers' exit gate reads it instead of re-deriving bulk SSS from the untextured

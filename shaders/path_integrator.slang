@@ -169,6 +169,8 @@ struct PathState {
     uint    disableRR;      ///< GI-ENH §6.2.4: 1 = skip Russian roulette (replay path — avoid killing valid paths)
     uint    captureHybridMode; ///< Gap B: 1 = mask bit1 -> hybrid pair criteria pick captureTarget
     float   sampledAlphaPrev;  ///< Gap B: SAMPLED-lobe alpha at x_{k-1} (BSDFSample.lobeAlpha)
+    uint    lastLobeType;      ///< lobeType of the latest BSDF continuation sample (2 = transmit);
+                               ///< used by Theia's hop/shift mirrors for terminator parity
     float   arrivalDist;       ///< Gap B: ||x_k - x_{k-1}|| of the vertex being shaded
     float3  prevPosition;      ///< Gap A: origin vertex of the hop / predecessor of the edge
     float3  prevNormal;        ///< (shading normal of that origin vertex)
@@ -216,7 +218,9 @@ struct ReconnectionCapture {
     uint   flags;          ///< bit0 = captured a full vertex; bit1 = no medium entry on x_k's
                            ///< continuation; bit2 = continuation weight per-channel > 0;
                            ///< bit3 = x_k's continuation is non-delta; bit4 = primary edge
-                           ///< was non-delta; bit5 = primary continuation entered no medium
+                           ///< was non-delta; bit5 = primary continuation entered no medium;
+                           ///< bit6 (0x40) = omegaK is a transmit (lobeType 2) continuation;
+                           ///< bits 8..11 (0x100 << j) = hopDir[j] is a transmit continuation
     // ── GI-ENH k≥3: hop + reconnection-edge data for the hybrid extension. ──
     // For k=2 the existing fields above ARE the reconnection edge (x_1→x_k). For k=3
     // they store the HOP (x_1→x_2) and these new fields store the reconnection edge
@@ -1000,6 +1004,7 @@ void integrateSurface<T : ITracer>(
     }
     // Gap B: remember THIS vertex's sampled-lobe alpha for the next pair test.
     state.sampledAlphaPrev = bsdfSample.lobeAlpha;
+    state.lastLobeType = bsdfSample.lobeType;
 
     // 6) Advance throughput and spawn the continuation ray, offset along the geometric
     //    normal toward the side the new ray travels.
@@ -1032,7 +1037,8 @@ void integrateSurface<T : ITracer>(
         state.rec.pdfOmegaK = bsdfSample.isDelta ? 1.0e30 : bsdfSample.pdf;
         state.rec.flags |= 1u
             | (bsdfSample.entersMedium ? 0u : 2u)
-            | (bsdfSample.isDelta ? 0u : 8u);
+            | (bsdfSample.isDelta ? 0u : 8u)
+            | (bsdfSample.lobeType == 2u ? 0x40u : 0u);
         state.reCaptured = 1u;
     }
     state.insideMedium   = bsdfSample.entersMedium;
