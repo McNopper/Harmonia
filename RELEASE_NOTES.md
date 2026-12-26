@@ -3,12 +3,14 @@
 Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. The complete list of releases is in
 [PLAN.md](PLAN.md), section 9.
 
-## Harmonia Unreleased integration candidate (2026-12-26) - local, untagged, not pushed
+## Harmonia v1.2.3-pre-alpha (2026-12-26): prerelease
 
-Integration candidate on top of v1.2.2-pre-alpha (`575475e`) and the session's OpenPBR 1.1.2
-alignment work. Project version and `FetchContent` pins are deliberately unchanged: pins move
-only in a coordinated release commit after upstream tags exist on their remotes. Local builds
-used `FETCHCONTENT_SOURCE_DIR_*` overrides to the local sibling checkouts.
+Prerelease on top of v1.2.2-pre-alpha (code and test changes in commit `476a789`), released
+with the family tag `v1.2.3-pre-alpha`. Project version is `1.2.3`; the Aether
+`FetchContent` `GIT_TAG` pin moves to `v1.2.3-pre-alpha` in the release commit, and
+`slang-math` stays pinned to tag `v1.0.0-pre-alpha`. Local verification used
+`FETCHCONTENT_SOURCE_DIR_*` overrides to the local sibling checkouts matching the release
+commits.
 
 ### Changes
 - Light-pass AOV partition aligned to Cycles pass weights: per-channel `float3` diffuse and
@@ -72,19 +74,21 @@ used `FETCHCONTENT_SOURCE_DIR_*` overrides to the local sibling checkouts.
   CMake default target, `ruff`, `bandit`, `actionlint`, `yamllint -d relaxed` (exit 0; relaxed
   line-length warnings expected), `docs-refs --strict` (0 findings, 0 warnings), `check_dead.py`,
   `check_vk_extensions.py`, OSV advisories (control probe OK).
-- Linux CI cross-check in WSL2 Ubuntu (g++ 15.2.0, exact CI Configure (Linux) flags, `-Wall
-  -Wextra -Werror` from `cmake/Platform.cmake`): **Harmonia Linux build PASS** (401/401 Ninja
-  steps; zero first-party compiler or Slang warnings, only vcpkg's `libminizip-ng` static
-  archive `ld.bfd` `mktemp` note); Linux `cppcheck` CI leg (`--enable=warning,portability` on
-  `src include`) **PASS** on all three repos (100% done, 0 error-severity and 0
-  warning/portability findings); Linux `ruff` CI leg **PASS** on all three repos. WSL
-  deviation: user-owned vcpkg runtime copy of root-owned `/opt/vcpkg` (same vcpkg binary
-  2026-09-26). Not completed on Linux due to a host WSL service fault: Hyperion and Theia
-  full Linux builds (Hyperion reached 254/295 compile/link steps cleanly, then the host WSL
-  service dropped sessions and began returning Wsl/Service/E_UNEXPECTED on all session
-  creation; WSL not force-restarted to avoid killing containers running inside it). Linux
-  build completion for Hyperion and Theia is left to hosted CI (`ubuntu-26.04`) or a user-run
-  local WSL retry and is **not claimed green here**.
+- Linux CI cross-check in WSL2 Ubuntu (g++ 15.2.0, exact CI Configure (Linux) flags with
+  sibling `FETCHCONTENT_SOURCE_DIR_*` overrides like CI, `-Wall -Wextra -Werror` from
+  `cmake/Platform.cmake`): **Harmonia Linux build PASS** (full 401/401 Ninja steps plus the
+  release-version incremental pass rc=0; zero first-party compiler or Slang warnings, only
+  vcpkg's `libminizip-ng` static archive `ld.bfd` `mktemp` linker note); **Aether Linux build
+  PASS** with 226/226 executed `ctest` tests passing. Linux `cppcheck` CI leg
+  (`--enable=warning,portability` on `src include`) and `ruff` CI leg **PASS** on Harmonia,
+  Hyperion and Theia. WSL deviation: user-writable vcpkg runtime copy of root-owned
+  `/opt/vcpkg` (same vcpkg binary 2026-09-26). Hyperion and Theia full Linux builds did not
+  complete in local WSL: overlapping heavy `slangc` compiles peaked `init.scope` at 14.9 GB
+  RAM plus 3.9 GB swap and triggered a global OOM kill of `slangc` and session teardown
+  (Wsl/Service/E_UNEXPECTED during recovery). Per the owner's release instruction the
+  family is pushed and tagged on GitHub; GitHub Releases are published only after hosted
+  `Build` CI passes on both `windows-latest` and `ubuntu-26.04` on the release commits
+  (governance section 8).
 
 - Open boundary (not claimed closed): Hyperion-vs-Cycles OpenPBR official-scene acceptance is
   unchanged as a separate gate. Cycles scene parity numbers cited from hyp3 predate the
