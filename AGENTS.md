@@ -85,10 +85,17 @@ renderers are described in
   walk. The estimator math of the medium walk lives once, in `medium_walk.slang`.
 - **Material model.** OpenPBR Surface 1.1.2 is the standard and MaterialX (`mx_*`
   functions) its reference implementation. Parameter names follow OpenPBR; the
-  shadow-terminator factor is applied at every next-event-estimation site and at the
-  non-transmit BSDF continuation, in the shared integrator, in the SMS compute source and in Theia's
-  mirrors; keep the sites in sync. Transmitted continuations do not receive the terminator factor,
-  matching the reference (`label & LABEL_TRANSMIT` branch in `kernel/closure/bsdf.h`). Vertices fetched with position fetch are in object
+  shadow-terminator and bump/normal-map handling follows Cycles fd544's per-closure
+  `bump_shadowing_term` and `maybe_ensure_valid_specular_reflection` (ported in
+  `bsdf_shared.slang`, active when the caller supplies `meshNormal`). It is applied
+  inside `evalBSDF`/`sampleBSDF` as one symmetric effective BSDF `M_c` (never as an outer
+  scalar on throughput after MIS), and `pdfBSDF` stays the exact continuous sampler
+  proposal density in the matching valid microfacet frames. Every caller that shades a
+  hit — every NEE site, BSDF continuation, AOV pass weights, SMS receiver, photon
+  continuation, and Theia's mirrors and shift/reconnection weights — passes the same
+  unperturbed smooth normal `meshNormal` (`sd->N`) and geometric normal `geoNormal`
+  (`sd->Ng`) to the shared BSDF entry points; keep the sites in sync. A zero `meshNormal`
+  is an exact no-op (bit-identical legacy BSDF). Vertices fetched with position fetch are in object
   space and are transformed by the instance matrix.
 - **Acceleration structures.** Builds run on the device only
   (`vkCmdBuildAccelerationStructuresKHR`); structures are created with

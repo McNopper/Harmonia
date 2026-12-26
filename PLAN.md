@@ -373,12 +373,15 @@ versioning tool (OpenPBR pull request 307). The patch release 1.1.2 and the mino
 | Re-checking single formulas against MaterialX (extinction and phase mapping, thin-walled lobe split, Smith masking function) | Belongs to the parity check; the masking function was verified to make no difference |
 | Owner-only medium-boundary rewrite for immersed objects | Rejected after the contact-scale submerged-emissive control produced the same result with the old and candidate paths; the clear-shell EXR was bit-identical. The change was reverted. The remaining jar gap is caustic sampling, not a reason to add ownership complexity without a failing oracle |
 
-Worth knowing: bounded visible-normal sampling (Eto and Tokuyoshi 2023)
-replaced an earlier port that was biased by up to 35 percent at grazing angles. It is
-validated by importance-sampling consistency (the mean of f/p equals π inside the 95
-percent confidence interval over 28 roughness and view configurations). The anisotropic
-micrograin distribution (Lucas, Ribardière and Pacanowski 2024) is implemented in
-`math.slang`.
+Worth knowing: bounded visible-normal sampling (Eto and Tokuyoshi 2023) for reflection
+lobes replaced an earlier port that was biased by up to 35 percent at grazing angles. It is
+validated by importance-sampling consistency on the real Slang shaders on GPU. Its PDF
+`GGX_VNDF_PDF` is gated to the exact cap support (`o_z > -b`); without that gate the PDF
+integrated to 1.008–1.048 and leaked NEE MIS weights. Solid rough refraction uses standard
+unbounded Heitz 2018 VNDF (`sampleGGX_VNDF_Unbounded` / `transmissionPdf`), because bounded
+VNDF's half-vector cap excludes microfacet normals that refract into valid directions
+(0.1–3% of BTDF energy). The anisotropic micrograin distribution (Lucas, Ribardière and
+Pacanowski 2024) is implemented in `math.slang`.
 
 ### Known limitations
 

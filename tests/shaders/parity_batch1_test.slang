@@ -102,15 +102,13 @@ float4 surfaceCase(uint index, bool survive) {
         // mirror's draw sequence starts at the BSDF sample, exactly like integrateSurface.
         BSDFSample sampled = sampleBSDF(mat, surf.wo, n, t, b, n, t, b, false, probe);
         if (sampled.pdf <= 0.0 || maxComp(sampled.weight) <= 0.0 || !all(isfinite(sampled.weight))) continue;
-        float g;
-        float continuation = shadowTerminatorFactor(surf.normal, surf.geoNormal, normalize(sampled.direction), g);
-        if (continuation <= 0.0) continue;
+        // N == Ng on diffuseSurface and continuation carries no outer Chiang scalar now.
         float u = randFloat(probe); // prospective actual RR draw
         if ((survive && u <= targetQ) || (!survive && u > targetQ)) {
             found = true;
             selectedKey = key;
             selectedU = u;
-            initial = targetQ / (sampled.weight.x * continuation);
+            initial = targetQ / sampled.weight.x;
             break;
         }
     }
@@ -288,10 +286,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (mode >= 64u) return;
     pc.outputs[mode] = float4(0, 0, 0, 0);
     if (mode >= 50u && mode <= 53u) {
-        // D-C: transmitted continuations do NOT receive the Chiang shadow-terminator
-        // factor (reference LABEL_TRANSMIT branch skips it, fd544 bsdf.h:305-323);
-        // non-transmit continuations keep both fTerm==0 termination and weight*fTerm.
-        // wo at grazing 80 deg so tilted shading frames give refracted fTerm well below 1.
+        // Continuation carries NO outer Chiang scalar: when meshNormal is unset (zero on {} SurfaceHit),
+        // integrateSurface advances throughput by sampleBSDF.weight alone across delta transmission
+        // (50), rough transmission (53) and continuous reflection (51, 52) classes. The per-lobe Cycles
+        // M_c is already inside sampleBSDF.weight when meshNormal is supplied (tested by BumpTerminator).
         GpuMaterial mat = diffuseProbe();
         float3 wo = normalize(float3(0.984807753, 0.0, 0.173648178));
         if (mode == 50u || mode == 53u) {
@@ -314,7 +312,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 
         bool found = false;
         uint foundKey = 0u;
-        float fTermChosen = 0.0;
         float3 expected = 0.0.xxx;
         SurfaceHit chosen = surf;
         for (uint deg = 5u; deg <= 80u && !found; deg += 5u) {
@@ -328,21 +325,15 @@ void main(uint3 id : SV_DispatchThreadID) {
                 for (uint key = 0u; key < 128u; ++key) {
                     RngState probe = makeRngState(key, 7u);
                     BSDFSample s = sampleBSDF(mat, wo, ns, t, b, ns, t, b, false, probe);
-                    if (s.weight.x <= 1.0e-3 || !all(isfinite(s.weight))) continue;
-                    float g = 1.0;
-                    float fTerm = shadowTerminatorFactor(ns, float3(0, 0, 1), normalize(s.direction), g);
+                    if (s.weight.x <= 0.02 || s.pdf <= 0.0 || !all(isfinite(s.weight))) continue;
                     bool okSample = false;
-                    bool okBand = false;
-                    if (mode == 50u) { okSample = s.lobeType == 2u && s.isDelta; okBand = fTerm > 0.2 && fTerm < 0.85; }
-                    else if (mode == 53u) { okSample = s.lobeType == 2u && !s.isDelta; okBand = fTerm > 0.2 && fTerm < 0.85; }
-                    else if (mode == 51u) { okSample = s.lobeType != 2u && !s.isDelta; okBand = fTerm == 0.0; }
-                    else { okSample = s.lobeType != 2u && !s.isDelta; okBand = fTerm > 0.1 && fTerm < 0.8; }
-                    if (!okSample || !okBand) continue;
+                    if (mode == 50u) okSample = s.lobeType == 2u && s.isDelta;
+                    else if (mode == 53u) okSample = s.lobeType == 2u && !s.isDelta;
+                    else okSample = s.lobeType != 2u && !s.isDelta;
+                    if (!okSample) continue;
                     found = true;
                     foundKey = key;
-                    fTermChosen = fTerm;
-                    expected = mode == 51u ? 1.0.xxx
-                        : (mode == 52u ? s.weight * fTerm : s.weight);
+                    expected = s.weight;
                     chosen.normal = chosen.coatN = ns;
                     chosen.T = chosen.coatT = t;
                     chosen.B = chosen.coatB = b;
@@ -361,10 +352,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         integrateSurface(tracer, chosen, 0u, dummyEmissive, dummyEmissiveCdf,
             dummyMarginalCdf, dummyConditionalCdf, 0u, 0u, false, 0.0, float4(0, 0, 0, 1),
             dummyEnv, dummySampler, dummyLights, 0u, false, state);
-        bool expectedTerm = (mode == 51u);
-        bool ok = found && (state.terminated == expectedTerm) &&
-                  (mode == 51u || (!state.passedThrough && state.throughput.x > 1.0e-3));
-        pc.outputs[mode] = float4(state.throughput.x, expected.x, fTermChosen, ok ? 1.0 : 0.0);
+        bool ok = found && !state.terminated && !state.passedThrough && state.throughput.x > 1.0e-3;
+        pc.outputs[mode] = float4(state.throughput.x, expected.x, float(mode), ok ? 1.0 : 0.0);
         return;
     }
     if (mode == 45u || mode == 46u) {

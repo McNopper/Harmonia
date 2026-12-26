@@ -748,6 +748,26 @@ float3 thinFilmFresnel(float metalness, float3 dielectricF0, float3 baseColor, f
     return lerp(schlick, conductor, saturate(metalness));
 }
 
+/// Untinted dielectric interface Fresnel blended with the MaterialX Airy thin-film reflectance.
+/// Shared by transmission eval and delta-sample Fresnel splitting so transmission uses 1 - F on
+/// the EXACT SAME F that reflection uses (normative OpenPBR reference `openpbr_transmission_coefficient`,
+/// openpbr_reflection_transmission_coefficient.h:150-176: `transmission * (1 - reflectance_dielectric)`
+/// mixed by thin_film_presence; Cycles `microfacet_fresnel` `FresnelCoeff::operator*` = `(F, 1-F)`,
+/// bsdf_microfacet.h:58-63,611). Pairing Airy F_tf on reflection with plain 1-F_diel on transmission
+/// created energy where F_tf > F_diel (+3.76% G measured at 400 nm) and destroyed it where F_tf < F_diel
+/// (-4.07% R measured at 550 nm). When thin film is absent this returns fresnelDielectric unchanged.
+float3 openpbrDielectricThinFilmFresnelRGB(float eta, float VoH, float3 f82Tint,
+    float tfThicknessNm, float tfIor, float tfWeight)
+{
+    const float Fd = fresnelDielectric(VoH, eta);
+    if (tfWeight <= 0.0 || tfThicknessNm <= 0.0) {
+        return Fd.xxx;
+    }
+    const float3 F0 = iorToF0(eta);
+    const float3 Ftf = mx_fresnel_airy(VoH, false, F0, f82Tint, 0.0.xxx, 0.0.xxx, tfThicknessNm, max(tfIor, 1.0));
+    return lerp(Fd.xxx, Ftf, saturate(tfWeight));
+}
+
 /// Generalized-Schlick conductor Fresnel with F82-tint is defined above (moved earlier so
 /// the thin-film Schlick base can reuse it).
 
@@ -1077,6 +1097,26 @@ float ggxTransmissionMultiScatterCompensation(float NdotV, float alpha)
     return 1.0 / max(Ess, 1.0e-3);
 }
 
+/// Per-unit-weight directional albedo estimate of a dielectric microfacet reflection lobe evaluated
+/// by evalReflectionMicrofacetWithFresnel (exact dielectric Fresnel tinted by `color`, compensated by
+/// ggxMultiScatterCompensation(iorToF0(eta)*color, mu, alpha)). Uses the exact-dielectric smooth-limit
+/// renormalization of openpbrCoatDirectionalTransmittance (Schlick F90 shape re-anchored to exact
+/// dielectric Fresnel, never TIR-blind on internal exits) times the lobe's own `color` and compensation.
+/// Used for the opaque dielectric complement (1 - E) attenuating diffuse beneath specular.
+float3 openpbrDielectricDirectionalAlbedo(float eta, float3 color, float alpha, float cosTheta)
+{
+    const float mu = saturate(cosTheta);
+    const float f0 = iorToF0(eta).x;
+    const float2 ab = mx_ggx_dir_albedo_ab(mu, alpha);
+    const float2 ab0 = mx_ggx_dir_albedo_ab(mu, 0.0);
+    const float single = f0 * ab.x + ab.y;
+    const float singleSmooth = max(f0 * ab0.x + ab0.y, 1.0e-6);
+    const float exactSmooth = fresnelDielectric(mu, eta);
+    const float singleRenorm = saturate(single * (exactSmooth / singleSmooth));
+    const float3 comp = ggxMultiScatterCompensation(iorToF0(eta) * color, mu, max(alpha, 1.0e-8));
+    return saturate3((singleRenorm * color) * comp);
+}
+
 /// Core microfacet reflection eval with a caller-supplied angular Fresnel `F` (already
 /// evaluated at VoH). Applies GGX D·G/(4·NoL·NoV)·F plus multiple-scattering compensation
 /// keyed on F0. Shared by the plain-Fresnel and thin-film wrappers below.
@@ -1278,7 +1318,8 @@ float3 evalReflectionMicrofacetThinFilm(float dielectricEta, float3 dielectricCo
 // Ref: PBRT-v4 src/pbrt/bxdfs.cpp DielectricBxDF::f/PDF; Walter et al. 2007.
 // `eta` is the absolute-interior geometric refraction ratio. `fresnelEta` is the
 // relative base/coat reflection ratio; they differ only for a coated dielectric.
-float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float fresnelEta, float alphaX, float alphaY, float3 wo, float3 wi, bool importance = false)
+float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float fresnelEta, float alphaX, float alphaY, float3 wo, float3 wi, bool importance = false,
+    float tfThicknessNm = 0.0, float tfIor = 1.0, float tfWeight = 0.0, float3 tfF82 = 1.0.xxx)
 {
     // Transmission only: wo, wi must lie in opposite hemispheres.
     if (wo.z * wi.z >= 0.0) {
@@ -1302,12 +1343,14 @@ float3 evalTransmissionMicrofacet(float3 color, float depth, float eta, float fr
         return 0.0.xxx;
     }
 
-    const float F = fresnelDielectric(abs(dot(wo, wm)), fresnelEta);
+    // Complementary (F, 1-F) microfacet split with the paired dielectric reflection lobe:
+    // F includes Airy thin-film reflectance when present (untinted by specular_color on transmission).
+    const float3 F = openpbrDielectricThinFilmFresnelRGB(fresnelEta, abs(dot(wo, wm)), tfF82, tfThicknessNm, tfIor, tfWeight);
     const float D = GGX_D(wm, alphaX, alphaY);
     const float G = GGX_G2(wi, wo, alphaX, alphaY);
     float denom = dot(wi, wm) + dot(wo, wm) / etap;
     denom = denom * denom * abs(cosTheta_i) * abs(cosTheta_o);
-    float ft = D * (1.0 - F) * G * abs(dot(wi, wm) * dot(wo, wm)) / max(denom, 1.0e-12);
+    float3 ft = D * (1.0.xxx - F) * G * abs(dot(wi, wm) * dot(wo, wm)) / max(denom, 1.0e-12);
     ft *= transmissionTransportScale(etap, importance);   // Radiance/importance transport selection
 
     // Rough-dielectric MS energy compensation (Turquin/Kulla-Conty 1/Ess boost).
@@ -1348,7 +1391,9 @@ float transmissionPdf(float eta, float alphaX, float alphaY, float3 wo, float3 w
         return 0.0;
     }
 
-    const float pdf_h = GGX_VNDF_PDF(wm, wo, alphaX, alphaY);
+    // Unbounded Heitz VNDF half-vector pdf, paired with sampleGGX_VNDF_Unbounded in sampleBSDF's
+    // solid refraction lobe (bounded VNDF's half-vector cap truncates valid refracted directions).
+    const float pdf_h = ggxVndfPdfUnbounded(wm, wo, alphaX, alphaY);
     const float denom = dot(wi, wm) + dot(wo, wm) / etap;
     const float dwm_dwi = abs(dot(wi, wm)) / max(denom * denom, 1.0e-12);
     return pdf_h * dwm_dwi;
@@ -1425,47 +1470,177 @@ void computeLobeWeights(
     }
 }
 
+/// Effective microfacet BTDF lobe weight at a surface hit. On solid exit (`exiting` non-thin-walled)
+/// of a bulk-SSS material, non-walk rays inside the object (entered through the translucent lobe with
+/// transmission_depth == 0) meet a dielectric boundary: their refraction out is owned by the
+/// microfacet BTDF weighted by the translucent plus interior (bulk SSS) share, never by an unpaired
+/// SSS-exit delta ray absent from evalBSDF/pdfBSDF. Entering hits and thin walls are unchanged.
+float openpbrSurfaceTransmissionWeight(GpuMaterial mat, float transmissionWeight, float subsurfaceWeight, bool exiting)
+{
+    const bool bulkSss = mat.opacityFlagsPad.w <= 0.5 && mat.subsurfaceRadiusScale.w > 0.0;
+    return (exiting && bulkSss) ? (transmissionWeight + subsurfaceWeight) : transmissionWeight;
+}
+
+/// OpenPBR interior volume ownership on entry refraction (reference openpbr_bsdf.h:46-49:
+/// prepared.volume "applies to ray segments traveling inside the object after a transmission event").
+/// When a solid has a bulk subsurface medium and no separate transmission_depth interior volume,
+/// EVERY ray refracting into its interior enters that medium — never a clear straight-through
+/// bypass that leaks unattenuated light through subsurface_color. Materials with t = 0 never select
+/// the transmission lobe, so pure SSS entry is unchanged; thin walls have no interior medium.
+bool openpbrBulkSssEntryMedium(GpuMaterial mat, bool exiting, out float3 sigmaT, out float3 albedo, out float g)
+{
+    sigmaT = 0.0.xxx;
+    albedo = 0.0.xxx;
+    g = 0.0;
+    const bool bulkSss = mat.opacityFlagsPad.w <= 0.5 && mat.subsurfaceRadiusScale.w > 0.0;
+    const float sssParam = saturate(mat.subsurfaceColorWeight.w);
+    if (exiting || !bulkSss || sssParam <= 0.0 || mat.transmissionParams.x > 1.0e-4) {
+        return false;
+    }
+    const float radius = max(mat.subsurfaceRadiusScale.w, 1.0e-4);
+    const float gss = clamp(mat.opacityFlagsPad.z, -0.95, 0.95);
+    sigmaT = sssExtinction(radius, saturate3(mat.subsurfaceRadiusScale.xyz));
+    albedo = sssSingleScatterAlbedo(mat.subsurfaceColorWeight.xyz, gss);
+    g = gss;
+    return true;
+}
+
 // -----------------------------------------------------------------------------
-// Shadow-terminator handling - integration-level helper, NOT part of the
-// OpenPBR BSDF (OpenPBR 1.1.2 specifies the material model only; terminator
-// handling is renderer integration).
+// Bump/normal-map & smooth-normal shadow-terminator handling — Cycles fd544 per-closure model
+// (Blender 5.4 fd544825489a):
+//   - kernel/closure/bsdf_util.h:327-414: ensure_valid_specular_reflection /
+//     maybe_ensure_valid_specular_reflection (microfacet closure normal valid_reflection_N).
+//   - kernel/closure/bsdf.h:94-156: bump_shadowing_term (relative to the unperturbed smooth mesh
+//     normal sd->N, with Ng used by maybe_ensure and the `<0` wedge gate), driven by Blender's
+//     material `use_bump_map_correction` (default True, properties.py:1229).
 //
-// shadowTerminatorFactor - Chiang, Li & Burley, "Taming the Shadow Terminator",
-// SIGGRAPH 2019 Talks (Disney Hyperion's production solution). Models the
-// deviation between the shading normal Ns and the geometric normal Ng as a
-// hidden microstructure and returns the fraction of light incident from wi
-// that is not self-shadowed by it:
-//     g = cos(Ng,wi) / (cos(Ns,wi) * cos(Ng,Ns))
-//     f = 1                  for g >= 1
-//     f = -g^3 + g^2 + g     for 0 < g < 1   (C1 roll-off, f(1)=1, f'(1)=0)
-//     f = 0                  for g <= 0      (at/below the geometric horizon)
-// Properties: strict no-op when Ns == Ng (flat shading => g == 1); zero at the
-// geometric horizon - an opaque facet receives nothing from behind itself, so
-// energy is only ever removed, never invented. For transmission
-// (cos(Ns,wi) < 0) Ng flips so the same formula shadows the underside.
-// Matches Blender Cycles' bump_shadowing_term. Applied by the shared estimator
-// at every NEE site AND on the BSDF-continuation throughput, so all MIS
-// techniques integrate the same shadowed function.
+// Estimator construction (provably unbiased, MIS-balanced):
+// Cycles applies bump_shadowing per closure inside bsdf_eval and inside bsdf_sample's non-transmit
+// branch with an unchanged lobe pdf, using a hybrid per-closure mix for continuation. Harmonia uses
+// ONE symmetric effective BSDF f_eff = sum_c M_c(wi) f_c(wo, wi) shared identically by evalBSDF and
+// sampleBSDF's continuous weight f_eff * |cos| / pdf_proposal, where M_c is Cycles' `bump_shadowing`
+// with the is_eval=true `<0` wedge rule on all closures plus the GGX G softening on diffuse-class
+// closures (CLOSURE_IS_BSDF_DIFFUSE, which includes sheen/fuzz and rough translucent). Because M_c
+// multiplies eval identically for NEE and for BSDF-sampled continuations while pdfBSDF remains the
+// exact continuous sampler proposal density, standard importance-sampling and balance-heuristic
+// identities hold exactly: E[sample.weight] = integral f_eff*|cos| dOmega and NEE/continuation MIS
+// weights pair the same integrand f_eff. No scalar terminator factor multiplies throughput after
+// MIS, so transmitted continuations receive no extra post-MIS attenuation.
 //
-// The Hanika smooth-surface origin lift (Ray Tracing Gems II ch. 4) was
-// evaluated and intentionally NOT adopted: the lift magnitude scales with the
-// distance to the vertex tangent planes - i.e. with triangle size - which
-// explodes on large low-poly faces (e.g. room-scale quads with authored smooth
-// normals), moving shadow origins by whole scene units. The factor alone
-// already attenuates the false self-intersection zone to f << 1, which is
-// Disney's shipped configuration.
+// M_c is a multiplier in [0, 1] and microfacet normals are rotated only toward Ng, so bump handling
+// attenuates/shifts microstructure without manufacturing white-furnace energy. When callers omit
+// meshNormal (zero vector), every M_c is exact 1.0 and microfacet frames stay on Ns, making all BSDF
+// entry points bit-identical to the unperturbed legacy BSDF.
 // -----------------------------------------------------------------------------
 
-/// Chiang 2019 shadow-terminator factor. `g` is also returned for callers that
-/// want the raw ratio (diagnostics).
-float shadowTerminatorFactor(float3 Ns, float3 Ng, float3 wi, out float g)
+/// Cycles ensure_valid_specular_reflection (bsdf_util.h:327-398): rotates N toward Ng just enough
+/// that mirror reflection of `wo` (direction toward viewer) has dot(Ng, R) >= min(0.9*dot(wo,Ng), 0.01).
+float3 ensureValidSpecularReflection(float3 Ng, float3 wo, float3 N)
 {
-    float cosNsI = dot(Ns, wi);
-    float3 NgS   = (cosNsI < 0.0) ? -Ng : Ng;    // transmission: shadow the underside
-    float denom  = cosNsI * dot(NgS, Ns);
-    // Degenerate frames (wi perp Ns, or Ns perp Ng) take the fully-shadowed g->0 limit.
-    g = (abs(denom) > 1.0e-12) ? (dot(NgS, wi) / denom) : 0.0;
-    if (g >= 1.0) { g = 1.0; return 1.0; }
-    if (g <= 0.0) { g = 0.0; return 0.0; }
-    return ((-g + 1.0) * g + 1.0) * g;           // -g^3 + g^2 + g (Horner form)
+    const float3 R = 2.0 * dot(N, wo) * N - wo;
+    const float Iz = dot(wo, Ng);
+    const float threshold = min(0.9 * Iz, 0.01);
+    if (dot(Ng, R) >= threshold) {
+        return N;
+    }
+    const float3 Xraw = N - dot(N, Ng) * Ng;
+    const float xlen = length(Xraw);
+    const float3 X = xlen != 0.0 ? Xraw * (1.0 / xlen) : N; // safe_normalize_fallback
+    const float Ix = dot(wo, X);
+    const float a = Ix * Ix + Iz * Iz;
+    const float b = 2.0 * (a + Iz * threshold);
+    const float c = (threshold + Iz) * (threshold + Iz);
+    const float disc = max(b * b - 4.0 * a * c, 0.0);
+    const float safeA = max(a, 1.0e-20);
+    const float Nz2 = (Ix < 0.0) ? (0.25 * (b + sqrt(disc)) / safeA)
+                                 : (0.25 * (b - sqrt(disc)) / safeA);
+    return sqrt(max(1.0 - Nz2, 0.0)) * X + sqrt(max(Nz2, 0.0)) * Ng;
+}
+
+/// Cycles maybe_ensure_valid_specular_reflection (bsdf_util.h:404-414, non-curve geometry).
+float3 maybeEnsureValidSpecularReflection(float3 Ng, float3 wo, float3 N)
+{
+    if (all(Ng == N)) {
+        return N;
+    }
+    return ensureValidSpecularReflection(Ng, wo, N);
+}
+
+/// Symmetric effective-BSDF multiplier M_c from Cycles bump_shadowing_term (bsdf.h:94-156).
+/// Nm = unperturbed smooth mesh normal (sd->N, facing wo); scN = closure normal (Nb/cNb or Ns,
+/// facing wo for diffuse); wi = direction toward light / sampled direction (away from surface).
+float bumpShadowTerm(float3 Nm, float3 scN, float3 wi, bool isDiff)
+{
+    if (all(scN == Nm)) {
+        return 1.0;
+    }
+    const float cosNsI = dot(Nm, wi);
+    const float cosNsN = dot(Nm, scN);
+    const float cosNI = dot(scN, wi);
+    if (cosNsI * cosNsN * cosNI < 0.0) {
+        return 0.0;
+    }
+    if (!isDiff) {
+        return 1.0;
+    }
+    const float cos_i = abs(cosNsI);
+    const float cos_d = abs(cosNsN);
+    if (cos_d >= 1.0 || cos_i >= 1.0) {
+        return 1.0;
+    }
+    if (cos_i < 1.0e-6) {
+        return 0.0;
+    }
+    const float tan2_d = 1.0 / (cos_d * cos_d) - 1.0;
+    const float bumpAlpha2 = saturate(0.125 * tan2_d);
+    // bsdf_G<MicrofacetType::GGX>(bump_alpha2, cos_i): bsdf_lambda multiplies alpha2*tan^2 once.
+    const float lam = 0.5 * (sqrt(1.0 + bumpAlpha2 * max(1.0 / (cos_i * cos_i) - 1.0, 0.0)) - 1.0);
+    return 1.0 / (1.0 + lam);
+}
+
+/// Tangent frame around a (possibly rotated) microfacet normal following Cycles
+/// make_orthonormals_tangent (sample/mapping.h:46-53: Y = normalize(cross(N,T)), X = cross(Y,N)),
+/// with a safe fallback when T is parallel to N. Shared by eval/pdf/sample so proposal and pdf match.
+void bumpValidMicroFrame(float3 wo, float3 Nb, float3 T, out float3 NsV, out float3 TsV, out float3 BsV)
+{
+    NsV = Nb;
+    if (dot(NsV, wo) < 0.0) NsV = -NsV;
+    float3 b = cross(NsV, T);
+    if (dot(b, b) < 1.0e-20) {
+        b = cross(NsV, abs(NsV.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0));
+    }
+    BsV = normalize(b);
+    TsV = cross(BsV, NsV);
+}
+
+/// Resolved microfacet frames and reference normal for bump/terminator handling at one vertex.
+struct OpenpbrBumpFrames {
+    bool active;
+    float3 Nm;             ///< sd->N: unperturbed smooth normal facing wo (== Ns when inactive)
+    float3 nNb, tNb, bNb;  ///< base microfacet valid normal frame (== Ns,Ts,Bs when inactive)
+    float3 nCb, tCb, bCb;  ///< coat microfacet valid normal frame (== cNs,cTs,cBs when inactive)
+};
+
+OpenpbrBumpFrames makeOpenpbrBumpFrames(float3 wo, float3 Ns, float3 Ts, float3 Bs,
+                                       float3 cNs, float3 cTs, float3 cBs,
+                                       float3 meshNormal, float3 geoNormal)
+{
+    OpenpbrBumpFrames bf;
+    bf.active = (dot(meshNormal, meshNormal) > 0.25);
+    bf.Nm = Ns;
+    bf.nNb = Ns; bf.tNb = Ts; bf.bNb = Bs;
+    bf.nCb = cNs; bf.tCb = cTs; bf.bCb = cBs;
+    if (!bf.active) {
+        return bf;
+    }
+    bf.Nm = normalize(meshNormal);
+    if (dot(bf.Nm, wo) < 0.0) bf.Nm = -bf.Nm;
+    float3 NgO = (dot(geoNormal, geoNormal) > 0.25) ? normalize(geoNormal) : bf.Nm;
+    if (dot(NgO, wo) < 0.0) NgO = -NgO;
+
+    const float3 Nb = maybeEnsureValidSpecularReflection(NgO, wo, Ns);
+    bumpValidMicroFrame(wo, Nb, Ts, bf.nNb, bf.tNb, bf.bNb);
+    const float3 cNb = maybeEnsureValidSpecularReflection(NgO, wo, cNs);
+    bumpValidMicroFrame(wo, cNb, cTs, bf.nCb, bf.tCb, bf.bCb);
+    return bf;
 }

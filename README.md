@@ -640,8 +640,12 @@ front-interface reflection. Fractional sheets carry `T` directly and use `R` onl
 translucent reflection allocation. Full smooth glass selects reflection with probability
 `luminance(R)` and carries `R` / `pR` or `T` / `(1-pR)`, so colored absorption does not assume
 `R+T=1`. Clear sheets reduce to the complementary `Rwindow` / `Twindow` ownership.
-Smooth sheets keep undeflected delta transmission; rough sheets use a flipped GGX transmission lobe with matching
-evaluation/PDF, so ordinary transmitted NEE/MIS remains available. `transmission_color` is the
+Smooth sheets keep undeflected delta transmission and, when the raw sheet alpha is almost specular
+(`alphaIsAlmostSpecular`, Cycles `alpha_is_almost_specular`), singular mirror reflection about the sheet normal
+(`isDeltaDielectricReflection`: zero continuous reflection eval/pdf and a discrete mirror sample with the smooth
+ladder weight — Cycles `bsdf_thin_glass_reflection_setup` / `m_singular`); rough sheets use a flipped GGX transmission
+lobe and VNDF reflection lobe with matching evaluation/PDF, so ordinary transmitted NEE/MIS remains available.
+`transmission_color` is the
 normal-incidence absorption and is raised to the angle-dependent internal path length;
 `transmission_depth` is ignored. Coated sheets use the same coat-relative reflection eta
 for `F` in both the reflection and transmission ladders; clear and roughened clear-sheet
@@ -759,8 +763,14 @@ the surface transmission is tinted by `transmission_color` at `transmission_dept
 is white for a deeper medium, where the walk realizes the color over the distance
 traveled (extinction = −ln(color) / depth).
 
-**Diffuse** is the Fujii model; the specular lobes are sampled with bounded VNDF
-sampling (Eto and Tokuyoshi 2023).
+**Diffuse** is the Fujii model. Specular and coat reflection lobes are sampled with bounded VNDF
+sampling (Eto and Tokuyoshi 2023), with `GGX_VNDF_PDF` restricted to the exact bounded cap
+support. Solid rough refraction is sampled with standard unbounded VNDF (Heitz 2018,
+`sampleGGX_VNDF_Unbounded`, matching Cycles `microfacet_ggx_sample_vndf`) paired with
+`transmissionPdf`: the bounded half-vector cap excludes microfacet normals that refract into
+valid transmitted directions (0.1–3% of BTDF energy), whereas outside-cap reflected energy is
+identically zero. Thin-film dielectric interfaces pair the same Airy reflectance `F` on
+reflection with `1 − F` on transmission (`openpbrDielectricThinFilmFresnelRGB`).
 
 `specular_weight` scales the dielectric reflectance. For the dielectric base it moves
 the index of refraction toward 1 (`openpbrModulatedEta`, which applies the spec's limit
@@ -779,7 +789,7 @@ works on a local copy turned toward the viewer, and the side test
 `dot(view, geometric normal) < 0` selects the exiting branch of the BSDF: the relative
 index of refraction is inverted, so Fresnel, Snell refraction and total internal
 reflection are correct for a ray leaving the medium. `geometry_thin_walled` is exempt: a
-thin film has no interior, so its crossings do not depend on the side and never undergo
+thin-walled sheet has no interior, so its crossings do not depend on the side and never undergo
 total internal reflection.
 
 **Pure absorbers.** A medium whose single-scatter albedo is 0 (for example OpenPBR
@@ -1413,8 +1423,8 @@ color management, and tonemapping stages are based on:
 |----------|-----------|
 | [Walter, Marschner, Li & Torrance — "Microfacet Models for Refraction through Rough Surfaces" (EGSR 2007)](https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.pdf) | GGX (Trowbridge-Reitz) NDF and Smith G; foundation of the specular/coat/transmission microfacet lobes |
 | [Heitz — "Understanding the Masking-Shadowing Function in Microfacet-Based BRDFs" (JCGT 2014)](https://jcgt.org/published/0003/02/03/) | Height-correlated Smith G2 masking-shadowing used in the GGX lobes |
-| [Heitz — "Sampling the GGX Distribution of Visible Normals" (JCGT 2018)](https://jcgt.org/published/0007/04/01/) | VNDF importance sampling for specular/coat microfacets |
-| [Eto & Tokuyoshi — "Bounded VNDF Sampling for Smith–GGX Reflections" (SIGGRAPH Asia 2023)](https://doi.org/10.1145/3610543.3626163) | Bounded visible-normal sampling used for the GGX lobes; the same expected value as unbounded sampling with a normalized density |
+| [Heitz — "Sampling the GGX Distribution of Visible Normals" (JCGT 2018)](https://jcgt.org/published/0007/04/01/) | Unbounded VNDF importance sampling for solid rough refraction (`sampleGGX_VNDF_Unbounded` / `ggxVndfPdfUnbounded`, matching Cycles) |
+| [Eto & Tokuyoshi — "Bounded VNDF Sampling for Smith–GGX Reflections" (SIGGRAPH Asia 2023)](https://doi.org/10.1145/3610543.3626163) | Bounded visible-normal sampling used for the GGX reflection lobes (specular/coat); `GGX_VNDF_PDF` gates the exact bounded cap support; not used for solid refraction |
 | [Kulla & Conty — "Revisiting Physically Based Shading at Imageworks" (SIGGRAPH 2017)](https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_slides.pdf) | Multiple-scattering energy compensation and directional-albedo layering |
 | [Turquin — "Practical Multiple Scattering Compensation for Microfacet Models" (2019)](https://blog.selfshadow.com/publications/turquin/ms_comp_final.pdf) | GGX multiple-scattering (Turquin/Kulla-Conty) compensation term |
 | [Lucas, Ribardière, Pacanowski — "A Reflectance Model for Anisotropic Micrograin BSDF" (SIGGRAPH Asia 2024)](https://doi.org/10.1145/3658224) | Anisotropic micrograin normal distribution used by the OpenPBR flake lobe |
@@ -1437,8 +1447,8 @@ color management, and tonemapping stages are based on:
 |----------|-----------|
 | [Physically Based Rendering: From Theory To Implementation, 4th ed.](https://www.pbrt.org/) (Pharr, Jakob, Humphreys) | Path-integrator estimator, BSDF sampling, MIS, area-light NEE, environment importance sampling |
 | [Veach — "Robust Monte Carlo Methods for Light Transport Simulation" (1997)](http://graphics.stanford.edu/papers/veach_thesis/) | Multiple Importance Sampling (balance heuristic) used in `path_integrator.slang` |
-| [Hanika — "Hacking the Shadow Terminator" (Ray Tracing Gems II, Ch. 4, 2021)](https://jo.dreggn.org/2021_terminator.pdf) | Position-lift terminator fix — evaluated; superseded here by the parameter-free Chiang factor (a lift needs a per-object offset to avoid over-lifting flat surfaces) |
-| [Chiang, Li & Burley — "Taming the Shadow Terminator" (SIGGRAPH 2019 Talks)](https://disneyanimation.com/publications/taming-the-shadow-terminator/) | Smooth geometric-horizon shadowing factor `smoothstep(-sinγ, 0, cosNgL)` used in `path_integrator.slang` NEE — parameter-free, a no-op on flat surfaces, eliminates the dark band on smooth-shaded meshes |
+| [Hanika — "Hacking the Shadow Terminator" (Ray Tracing Gems II, Ch. 4, 2021)](https://jo.dreggn.org/2021_terminator.pdf) | Position-lift terminator fix — evaluated; not adopted (a lift needs a per-object offset to avoid over-lifting flat surfaces); per-lobe bump/terminator handling runs inside shared `bsdf.slang` |
+| Conty Estevez, Lecocq & Stein — "A Microfacet-Based Shadowing Function to Solve the Bump Terminator Problem" + Blender Cycles fd544 kernel/closure/bsdf.h (`bump_shadowing_term`), kernel/closure/bsdf_util.h (`ensure_valid_specular_reflection`) | Per-closure `M_c` (GGX `G` softening + `<0` wedge for diffuse class; `<0` wedge for microfacet) and microfacet normal lift toward `Ng`, applied symmetrically inside `evalBSDF`/`sampleBSDF` (unbiased effective BSDF, MIS-consistent, parameterized by unperturbed `meshNormal` and `geoNormal`); ported in `shaders/bsdf_shared.slang`, supersedes the former outer Chiang 2019 scalar |
 
 ### Sampling
 

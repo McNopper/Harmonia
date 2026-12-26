@@ -492,22 +492,37 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_FractionalSmoothTirRejectsTransmission
     EXPECT_EQ(values[104].y, 256.0F) << "full-glass Fresnel-split TIR reflection changed";
     EXPECT_NEAR(values[104].z, 1.0F, 1.0e-6F);
     EXPECT_EQ(values[104].w, 0.0F);
+    // Solid-exit reflection follows the OpenPBR reference two-Fresnel law
+    // (openpbr_reflection_transmission_coefficient.h:79-86):
+    //   R = (trans + sss) * R_diel(eta_trans) + opaque_dielectric * specular_color * R_diel(eta_opaque)
+    // with eta_trans TIR-capable on exit and eta_opaque non-inverted. Therefore:
+    //  - the untinted translucent term survives specular_color = 0 (V(0) > 0, and on a TIR
+    //    microfacet direction where F(eta_trans) != F(eta_opaque) it is NOT a constant fraction
+    //    of V(1));
+    //  - evalBSDF is exactly affine in specColor: V(tint)_c == V(0)_c + tint_c * (V(1)_c - V(0)_c),
+    //    including with a physical thin film active (specColor scales the opaque term outside
+    //    the lobe, so specColor=0 leaves no separate Airy film).
+    // Linearity tolerance: 1e-5 relative to V(1) — exact float algebra up to ~30 float32 roundings
+    // plus cross-call-site Slang FMA contraction (~1.4e-6 relative measured between inlined evalBSDF
+    // call sites; total derived bound ~5.5e-6, using 1e-5 budget).
+    // Mode 106/107/108 rows are float4(V(specColor).rgb, pdf) for specColor = 0, tint, 1 (all with film).
+    ASSERT_GT(values[105].x, 0.0F) << "the untinted translucent fraction must survive specular_color=0";
     ASSERT_GT(values[105].y, 0.0F) << "white TIR reference was not evaluated";
-    EXPECT_NEAR(values[105].x, 0.75F * values[105].y, std::abs(values[105].y) * 1.0e-6F)
-        << "the untinted translucent fraction must survive specular_color=0";
+    EXPECT_GT(std::abs(values[105].x - 0.75F * values[105].y), 0.01F * values[105].y)
+        << "internal TIR direction must distinguish eta_trans (TIR) from eta_opaque (non-TIR) Fresnels";
     EXPECT_GT(values[105].z, 0.0F) << "nonwhite continuous reflection lost its TIR density";
     EXPECT_GT(values[105].w, 0.0F) << "continuous nonwhite TIR sampling produced no positive-energy result";
-    ASSERT_GT(values[106].y, 0.0F) << "thin-film white TIR reference was not evaluated";
-    EXPECT_NEAR(values[106].x, 0.75F * values[106].y, std::abs(values[106].y) * 1.0e-6F)
-        << "zero opaque tint must not evaluate a second physical Airy film";
-    EXPECT_GT(values[106].z, 0.0F);
+    EXPECT_GT(values[106].w, 0.0F);
     const std::array<float, 3> tint{0.2F, 0.4F, 0.6F};
     for (std::size_t channel = 0; channel < 3; ++channel) {
-        const float white = values[108][static_cast<int>(channel)];
-        ASSERT_GT(white, 0.0F);
+        const float black0 = values[106][static_cast<int>(channel)];
+        const float white1 = values[108][static_cast<int>(channel)];
+        ASSERT_GT(black0, 0.0F) << "black opaque tint keeps the untinted translucent term, channel " << channel;
+        ASSERT_GT(white1, 0.0F) << "thin-film white TIR reference was not evaluated, channel " << channel;
+        const float predicted = black0 + tint[channel] * (white1 - black0);
         const float actual = values[107][static_cast<int>(channel)];
-        EXPECT_NEAR(actual, (0.75F + 0.25F * tint[channel]) * white, std::abs(white) * 1.0e-6F)
-            << "partial tint with thin film, channel " << channel;
+        EXPECT_NEAR(actual, predicted, std::abs(white1) * 1.0e-5F)
+            << "specColor affine linearity of translucent + opaque reflection with thin film, channel " << channel;
     }
     EXPECT_GT(values[107].w, 0.0F);
     EXPECT_GT(values[108].w, 0.0F);
@@ -744,7 +759,7 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_SampledLobeTypeMatchesSampledBranch) {
     const auto values = runShaderParts(kBsdfMeasureParts, 170U);
     ASSERT_EQ(values.size(), 170U);
     // Exact lobe-identity tagging on positive-weight samples (zero-weight candidates
-    // terminate in the integrator and never propagate aovComponent): tag equals the lobe
+    // terminate in the integrator and never propagate a continuation): tag equals the lobe
     // kind sampled - diffuse 0, glossy reflection 1 (metal and dielectric reflection),
     // transmission refraction 2.
     EXPECT_EQ(values[169].x, 0.0F) << "diffuse/reflection lobeType mismatches (or poor coverage)";
@@ -1172,15 +1187,13 @@ TEST_F(ShaderDispatchFixture, BsdfMeasure_AnisotropyStretchesTheHighlightAlongTh
 
 TEST_F(ShaderDispatchFixture, BsdfMeasure_AovConservationAndRouting) {
     // The light-path AOV is a pure parallel decomposition: sum of all buckets equals the
-    // tagged contributions (conservation) and each contribution lands in exactly one bucket.
-    // Routing covers NEE (direct at the camera-visible surface only), light-source hits reached
-    // by a continuation ray (Cycles' rule: direct while no surface lies between the
-    // camera-visible surface and the light) and the camera-visible emitter (`emit`).
-    // See Harmonia/LIGHT_PATH_AOV_DESIGN.md.
+    // contributions and every bucket matches its exact weight-vector sum (Cycles per-channel
+    // pass_diffuse_weight / pass_glossy_weight ratios; wT = 1 - wD - wG). 1e-5 float32 summation
+    // bound on values O(100) (~10 rounded sums -> ~1e-5 absolute).
     const auto values = runShaderParts(kBsdfMeasureParts, 168U);
     const auto& v = values[167];
-    EXPECT_FLOAT_EQ(v.x, 0.0F) << "AOV buckets must sum to the tagged contributions (conservation)";
-    EXPECT_FLOAT_EQ(v.y, 0.0F) << "each contribution must land in exactly one bucket (routing)";
+    EXPECT_NEAR(v.x, 0.0F, 1.0e-5F) << "AOV buckets must sum to the tagged contributions (conservation)";
+    EXPECT_NEAR(v.y, 0.0F, 1.0e-5F) << "each bucket must equal its exact weighted sum (routing)";
     EXPECT_GT(v.z, 0.0F) << "sanity: the tagged contributions are non-zero";
 }
 

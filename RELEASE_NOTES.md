@@ -3,13 +3,101 @@
 Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. The complete list of releases is in
 [PLAN.md](PLAN.md), section 9.
 
+## Harmonia Unreleased integration candidate (2026-12-26) - local, untagged, not pushed
+
+Integration candidate on top of v1.2.2-pre-alpha (`575475e`) and the session's OpenPBR 1.1.2
+alignment work. Project version and `FetchContent` pins are deliberately unchanged: pins move
+only in a coordinated release commit after upstream tags exist on their remotes. Local builds
+used `FETCHCONTENT_SOURCE_DIR_*` overrides to the local sibling checkouts.
+
+### Changes
+- Light-pass AOV partition aligned to Cycles pass weights: per-channel `float3` diffuse and
+  glossy pass ratios carried from depth 0 (`evalBSDFPassWeights` over masked `evalBSDF` with
+  `passComponentMask`); the eight `AovBuckets` (`shaders/aov_types.slang`) partition
+  `Combined` with transmission share `wT = 1 - wD - wG`.
+- OpenPBR interior dielectric two-Fresnel solid-exit split, interior volume ownership
+  routing (`openpbrSurfaceTransmissionWeight`, bulk-SSS exit transmission routing), and
+  thin-film R/T complementarity (`F` and `1-F` from one Fresnel factor in eval and sample,
+  paired glass-mode delta split).
+- VNDF domains separated by physics: bounded Eto & Tokuyoshi 2023 VNDF for reflection with
+  `GGX_VNDF_PDF` gated to exact stretched-cap support `o_z > -b`; unbounded Heitz 2018 VNDF
+  (`sampleGGX_VNDF_Unbounded`, `ggxVndfPdfUnbounded` in `shaders/math.slang`) for solid rough
+  refraction (bounded cap truncated valid refracted energy).
+- Analytic rect-light MIS fix (`shaders/path_integrator.slang`): BSDF-side hit radiance is
+  constant Lambertian `Li = light.color * light.intensity * misW`; `cosL` belongs only in the
+  area-to-solid-angle `lightPdf` Jacobian.
+- Smooth thin-walled (`rough = 0`) dielectric reflection is singular mirror delta:
+  `isDeltaDielectricReflection` covers thin almost-specular reflection with exact mirror
+  direction and smooth window-ladder coefficient (`shaders/bsdf.slang`). This removed the
+  continuous-VNDF `~4e5` throughput spikes (`title` seed B max luma `84,056` in hyp2 to
+  `3,628` in hyp3).
+- Bump / shadow-terminator handling replaced by Cycles fd544's per-closure model inside the
+  shared BSDF (`shaders/bsdf_shared.slang`, `shaders/bsdf.slang`): symmetric per-lobe
+  multiplier `M_c` (`bumpShadowTerm` from `bump_shadowing_term` with the is_eval wedge rule and
+  diffuse-class GGX G softening) plus `maybeEnsureValidSpecularReflection` valid microfacet
+  normals (`Nb` and coat `cNb`) in `evalBSDF`/`sampleBSDF`, with `pdfBSDF` kept as the exact
+  continuous sampler proposal density in matching frames. Because `M_c` multiplies `eval`
+  identically for NEE and BSDF-sampled continuations and no scalar multiplies throughput after
+  MIS, the estimator is unbiased for `integral f_eff * cos dOmega` and balance-heuristic MIS
+  pairs the same `f_eff` on both techniques. Optional trailing `meshNormal` (`sd->N`) and
+  `geoNormal` (`sd->Ng`) arguments on `evalBSDF`, `pdfBSDF`, `sampleBSDF`, `evalBSDFPassWeights`;
+  zero `meshNormal` is bit-identical to the legacy BSDF (verified). `SurfaceHit.meshNormal` and
+  `SurfaceFrame.meshNormal` added; `shadowTerminatorFactor` removed. `shaders/sms_compute.slang`
+  and photon continuation share the same BSDF entry points (no outer Chiang scalar).
+- `src/harmonia/core/PipelineBinaryCache.cpp`: `BoundedCreate::debugName` default member
+  initializer `= nullptr` (clears local cppcheck `uninitMemberVarNoCtor` finding; zero behavior
+  change).
+- Six new real-shader GPU test suites (18 tests in `harmonia_component_tests`) execute shipped
+  Slang on GPU (GoogleTest suites/prefixes `OpenPbrConf` with 9 tests, `BsdfSamplerConsistency`
+  1, `AovLightPass` 2, `RectLightMisFixture` 1, `ThinSmoothSampleFixture` 1, and
+  `BumpTerminatorFixture` 4), plus fixes to superseded test expectations
+  that encoded old singular or outer-Chiang formulas. Hyperion's stale C++ BSDF mirror test
+  file (formerly tests/unit/test_bsdf.cpp) is retired.
+
+### Verification (local Windows, Vulkan validation layers on unless stated)
+- Full `ctest -j 1`: **471 executed tests passed, 0 failed, 1 conditional skip** (#229
+  `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` skipped 0.31 s; CTest prints
+  `100% tests passed out of 472`, exit 0, 648.1 s; `test_tidy` and `test_arch` green).
+  `BumpTerminator` GPU tests pass: pointwise `evalBSDF` matches Cycles reference to 0-1.1e-7
+  across 20 groups (cross-checked against Python float64), MC `sampleBSDF` means match
+  independent quadrature at z = 0.07-0.36 (vs 5 SE), `pdfBSDF` proposal mass matches sampler
+  `pdf > 0` probability, negative controls reject legacy BSDF decisively, default/zero
+  `meshNormal` bit-identity exact, white-furnace bound holds.
+- 15-scene manifest parity (`tools/render_and_validate.py`, unchanged limits 120 / 250 / 0.6 /
+  0.8 at 320x240, Hyperion 256 spp, Theia 256 frames): **15/15 pass** (max mean_diff 71.671,
+  max Rel-MSE 34.6357, min SSIM 0.6987, min histogram 0.9407).
+- `tools/check_vulkan_validation.py` default gate: **60/60 runs clean** (`Zero Vulkan
+  validation warnings/errors.`).
+- Static/lint all exit 0: warning-free build, `format-check` (clang-format 22.1.3), `cppcheck`
+  CMake default target, `ruff`, `bandit`, `actionlint`, `yamllint -d relaxed` (exit 0; relaxed
+  line-length warnings expected), `docs-refs --strict` (0 findings, 0 warnings), `check_dead.py`,
+  `check_vk_extensions.py`, OSV advisories (control probe OK).
+- Linux CI cross-check in WSL2 Ubuntu (g++ 15.2.0, exact CI Configure (Linux) flags, `-Wall
+  -Wextra -Werror` from `cmake/Platform.cmake`): **Harmonia Linux build PASS** (401/401 Ninja
+  steps; zero first-party compiler or Slang warnings, only vcpkg's `libminizip-ng` static
+  archive `ld.bfd` `mktemp` note); Linux `cppcheck` CI leg (`--enable=warning,portability` on
+  `src include`) **PASS** on all three repos (100% done, 0 error-severity and 0
+  warning/portability findings); Linux `ruff` CI leg **PASS** on all three repos. WSL
+  deviation: user-owned vcpkg runtime copy of root-owned `/opt/vcpkg` (same vcpkg binary
+  2026-09-26). Not completed on Linux due to a host WSL service fault: Hyperion and Theia
+  full Linux builds (Hyperion reached 254/295 compile/link steps cleanly, then the host WSL
+  service dropped sessions and began returning Wsl/Service/E_UNEXPECTED on all session
+  creation; WSL not force-restarted to avoid killing containers running inside it). Linux
+  build completion for Hyperion and Theia is left to hosted CI (`ubuntu-26.04`) or a user-run
+  local WSL retry and is **not claimed green here**.
+
+- Open boundary (not claimed closed): Hyperion-vs-Cycles OpenPBR official-scene acceptance is
+  unchanged as a separate gate. Cycles scene parity numbers cited from hyp3 predate the
+  bump/terminator fix; a full post-fix Cycles re-sweep (`hyp4`) was not part of this release
+  stabilization pass.
+
 ## Harmonia v1.2.2-pre-alpha (2026-12-20): prerelease
 
 Patch release (fixes only). The light-path AOV follows Cycles' light-pass rule for
 light-source hits: a continuation ray reaching a light is `direct` while no surface lies
 between the camera-visible surface and the light (`bounce == 1` at the light hit selects
-`*_direct` in the reference, `kernel/film/light_passes.h`; transparent bounces do not
-increment the counter, `path_state.h`). MIS splits one integral between NEE and BSDF
+`*_direct` in the reference, Cycles kernel/film/light_passes.h; transparent bounces do not
+increment the counter, Cycles path_state.h). MIS splits one integral between NEE and BSDF
 sampling, so both halves must land in the same bucket or a bucket ratio between two
 renderers measures their MIS balance instead of their transport. The shared
 `aovAccumLightHit`/`aovAccumEmissionHit` classify by the path's surface count at the hit;
@@ -25,8 +113,8 @@ The dielectric transmission lobe's singularity now follows the reference's own c
 base alpha; solid — `alpha_x·alpha_y ≤ 2e-10` or index-matched `|eta−1| < 1e-4`; dispersive
 solids unchanged), one rule shared by eval/pdf/sample and the full-glass Fresnel split —
 previously a private 0.05 roughness threshold stood in for it. Reference constants and
-branches verified line by line against the pinned f93 kernel (`bsdf_microfacet.h`,
-`svm/closure.h`). A unit probe (`test_thin_wall_probe`) proves the continuous narrow-α
+branches verified line by line against the pinned f93 kernel (bsdf_microfacet.h,
+svm/closure.h). A unit probe (`test_thin_wall_probe`) proves the continuous narrow-α
 transmission lobe carries unit energy exactly (E[w|transmitted]/2T = 1.00000, s.e. ≤ 3e-10) —
 the thin-wall jar deficit is not in the lobe; its carrier remains localized and recorded.
 The production SPIR-V is bit-identical (131/131) through the change; the affected test

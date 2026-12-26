@@ -108,9 +108,9 @@ bool contribution(SmsWorkRecord work, SmsManifoldVertex root[2], uint count, out
         asfloat(work.words[2].xyz), asfloat(work.words[3].xyz),
         float2(asfloat(work.words[2].w), asfloat(work.words[3].w)));
     float3 wi = normalize(root[0].position - receiver);
-    float ignored;
-    float3 base = evalBSDF(receiverMat, wo, wi, f.normal, f.T, f.B, f.coatN, f.coatT, f.coatB, f.backface) *
-        abs(dot(f.normal, wi)) * shadowTerminatorFactor(f.normal, f.geoNormal, wi, ignored);
+    // Receiver NEE uses the same per-lobe effective BSDF as path tracing (no outer Chiang factor).
+    float3 base = evalBSDF(receiverMat, wo, wi, f.normal, f.T, f.B, f.coatN, f.coatT, f.coatB, f.backface,
+        false, -1, f.meshNormal, f.geoNormal) * abs(dot(f.normal, wi));
     if (all(base == 0.0.xxx)) { SMS_ZERO_BASE(base); return true; }
     float3 response = 1.0.xxx;
     for (uint i = 0u; i < count; ++i) {
@@ -121,8 +121,9 @@ bool contribution(SmsWorkRecord work, SmsManifoldVertex root[2], uint count, out
         if (dot(n, woS) < 0.0) n = -n;
         if (dot(ng, woS) < 0.0) ng = -ng;
         GpuMaterial mat = SMS_MATERIALS[root[i].objectKey.y];
+        // Interior SMS chain vertices are singular specular/refraction events; Cycles bsdf_sample's
+        // non-diffuse/LABEL_TRANSMIT branch applies no bump_shadowing multiplier on those samples.
         response *= smsDeltaResponse(mat, woS, n, root[i].event, root[i].etaTOverI);
-        response *= shadowTerminatorFactor(n, ng, wiS, ignored);
     }
     if (count == 2u) {
         GpuMaterial mat = SMS_MATERIALS[root[0].objectKey.y];

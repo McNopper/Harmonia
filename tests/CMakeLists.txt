@@ -64,6 +64,12 @@ add_executable(harmonia_component_tests
     component/test_frame_completion.cpp
     component/test_bsdf_measure.cpp
     component/test_thin_wall_probe.cpp
+    component/test_bsdf_sampler_consistency.cpp
+    component/test_aov_light_pass.cpp
+    component/test_openpbr_conformance.cpp
+    component/test_rect_light_mis.cpp
+    component/test_thin_smooth_sample.cpp
+    component/test_bump_terminator.cpp
     component/test_parity_batch1.cpp
     component/test_photon_map.cpp
     component/test_aces_gpu.cpp
@@ -140,7 +146,8 @@ set(COMPILE_SLANG_EXTRA_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/shaders")
 # The measure test imports the shipped BSDF: a change to one of these modules recompiles the
 # test, so it never measures stale SPIR-V.
 set(COMPILE_SLANG_EXTRA_DEPENDS "${PROJECT_SOURCE_DIR}/shaders/bsdf.slang"
-    "${PROJECT_SOURCE_DIR}/shaders/path_integrator.slang" "${PROJECT_SOURCE_DIR}/shaders/env_sample.slang"
+    "${PROJECT_SOURCE_DIR}/shaders/path_integrator.slang" "${PROJECT_SOURCE_DIR}/shaders/surface.slang"
+    "${PROJECT_SOURCE_DIR}/shaders/env_sample.slang"
     "${PROJECT_SOURCE_DIR}/shaders/bsdf_shared.slang" "${PROJECT_SOURCE_DIR}/shaders/math.slang"
     "${PROJECT_SOURCE_DIR}/shaders/common.slang" "${PROJECT_SOURCE_DIR}/shaders/gpu_types.slang"
     "${PROJECT_SOURCE_DIR}/shaders/rng.slang" "${PROJECT_SOURCE_DIR}/shaders/aces.slang")
@@ -164,6 +171,12 @@ compile_slang_shaders(harmonia_bsdf_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/sh
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_cycles_probe.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/medium_state_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/thin_wall_probe_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bsdf_sampler_consistency_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/aov_light_pass_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/openpbr_conformance_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/rect_light_mis_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/thin_smooth_sample_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bump_terminator_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/aces_test.slang")
 unset(COMPILE_SLANG_EXTRA_DEPENDS)
 unset(COMPILE_SLANG_EXTRA_INCLUDE_DIRS)

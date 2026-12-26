@@ -248,7 +248,7 @@ class CreationWorker {
 template <typename CreateInfo, typename CreateFn> struct BoundedCreate {
     VkDevice device;
     CreateInfo info;
-    const char* debugName;
+    const char* debugName = nullptr;
     CreateFn create;
     VkPipeline result = VK_NULL_HANDLE;
 

@@ -55,11 +55,13 @@ interface ITracer {
 struct SurfaceHit {
     float3   position;
     float3   shadowPos; ///< shadow/NEE ray origin hook (== position; kept for renderer-specific
-                        ///< origin schemes — note a smooth-surface origin lift was evaluated and
-                        ///< rejected: its magnitude scales with triangle size, which explodes on
-                        ///< large low-poly faces. Terminator handling is the Chiang factor only.)
+                        ///< origin schemes — a smooth-surface origin lift that scales with triangle
+                        ///< size was evaluated and rejected; terminator/bump handling is per lobe
+                        ///< inside shared bsdf.slang, not a post-MIS scalar here.)
     float3   normal;    ///< shading normal flipped to face wo
-    float3   geoNormal; ///< geometric normal flipped to face wo
+    float3   meshNormal; ///< unperturbed smooth mesh normal (pre normal/bump map) facing wo (Cycles sd->N);
+                         ///< zero falls back to `normal` (no bump correction) inside bsdf.slang.
+    float3   geoNormal; ///< geometric normal flipped to face wo (Cycles sd->Ng; passed to BSDF when meshNormal nonzero)
     bool     backface;  ///< C7: ray struck the geometric BACK side (it is inside the
                         ///< dielectric) — the BSDF inverts its relative IOR so Fresnel/
                         ///< Snell/TIR take the exit branch. Populated from the RAW
@@ -177,7 +179,8 @@ struct PathState {
     ReconnectionCapture rec;
     // ── Light-path AOV (debug/validation only; see LIGHT_PATH_AOV_DESIGN.md). ──
     AovBuckets aov;            ///< parallel decomposition; sum == radiance (conservation)
-    uint    aovComponent;      ///< 0=diffuse, 1=glossy, 2=transmission; set at the camera hit
+    float3  aovPassDiffuse;    ///< Cycles path `pass_diffuse_weight` carried from depth-0 BSDF sample
+    float3  aovPassGlossy;     ///< Cycles path `pass_glossy_weight` carried from depth-0 BSDF sample
     uint    aovEnabled;        ///< 1 = accumulate aov (instrumentation; zero effect on radiance)
 };
 
@@ -437,21 +440,20 @@ float3 evalEmissiveSphereNEE<T : ITracer>(
     float conePdf  = 1.0 / (2.0 * kPi * oneMinusCosMax);
     float solidPdf = triPdf * conePdf;
 
-    // Shadow-terminator handling — same Chiang 2019 factor as the triangle NEE branch.
-    float g;
-    float fTerm = shadowTerminatorFactor(surf.normal, surf.geoNormal, wi, g);
-    if (fTerm > 0.0) {
+    // Per-lobe Cycles bump/terminator M_c is inside evalBSDF (same effective f as BSDF continuation).
+    {
         float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
         float  shadowTMax   = surfaceShadowTMax(surf, wi, t);
         float visibility = tracer.traceTransmittance(shadowOrigin, wi, shadowTMax);
         if (visibility > 0.0) {
             float3 bsdfVal = evalBSDF(surf.mat, surf.wo, wi,
-                surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface);
+                surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface, false, -1,
+                surf.meshNormal, surf.geoNormal);
             cap.wi = wi;
-            cap.raw = Le * cosI * fTerm * visibility / solidPdf;
+            cap.raw = Le * cosI * visibility / solidPdf;
             cap.srcPdf = solidPdf;
             cap.valid = 1u;
-            return bsdfVal * Le * cosI * fTerm * visibility / solidPdf;
+            return bsdfVal * Le * cosI * visibility / solidPdf;
         }
     }
     return 0.0.xxx;
@@ -542,26 +544,21 @@ float3 evalEmissiveTriangleNEE<T : ITracer>(
         float areaPdf  = triPdf / area;
         float solidPdf = areaPdf * dist * dist / cosLight;
 
-        // Shadow-terminator handling (see bsdf_shared.slang header for the full
-        // rationale + references): the Chiang 2019 factor f attenuates the
-        // contribution — 0 at/below the geometric horizon (no ray needed there,
-        // an opaque facet receives nothing from behind itself), C1 roll-off
-        // above it, exactly 1 on flat shading (Ns == Ng). The visibility ray is
-        // always traced when f > 0, so no light leaks through real occluders.
-        float g;
-        float fTerm = shadowTerminatorFactor(surf.normal, surf.geoNormal, wi, g);
-        if (fTerm > 0.0) {
+        // Per-lobe Cycles bump/terminator M_c lives inside evalBSDF and is shared verbatim with
+        // the BSDF-sampling continuation (no outer Chiang scalar). Shadow origin and tMax unchanged.
+        {
             float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
             float  shadowTMax   = surfaceShadowTMax(surf, wi, dist);
             float visibility = tracer.traceTransmittance(shadowOrigin, wi, shadowTMax);
             if (visibility > 0.0) {
                 float3 bsdfVal = evalBSDF(surf.mat, surf.wo, wi,
-                    surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface);
+                    surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface, false, -1,
+                    surf.meshNormal, surf.geoNormal);
                 cap.wi = wi;
-                cap.raw = Le * cosI * fTerm * visibility / solidPdf;
+                cap.raw = Le * cosI * visibility / solidPdf;
                 cap.srcPdf = solidPdf;
                 cap.valid = 1u;
-                return bsdfVal * Le * cosI * fTerm * visibility / solidPdf;
+                return bsdfVal * Le * cosI * visibility / solidPdf;
             }
         }
     }
@@ -591,6 +588,50 @@ void rectLightFrame(GpuLight light, out float3 Ln, out float3 Lt, out float3 Lb)
 /// samples (the firefly source). `bsdfPdf` is the previous vertex's sampled-direction pdf
 /// (payload.lastBsdfPdf); delta chains keep full weight. `hitDistance` is the nearest hit for medium
 /// transmittance. Returns the MIS-weighted emitted radiance (no throughput).
+/// Single-rect-light body shared by `evalAnalyticRectLightHits` and real-shader MIS tests.
+/// Exact loop-body semantics of `evalAnalyticRectLightHits` (hitDistance min-update before quad bounds test).
+float3 evalAnalyticRectLightHitOne(GpuLight light, float3 rayOrigin, float3 rayDir, float bsdfPdf, bool deltaChain,
+                                   float tMax, inout float hitDistance, out bool hitLightOne)
+{
+    hitLightOne = false;
+    float3 Ln, Lt, Lb;
+    rectLightFrame(light, Ln, Lt, Lb);
+    const float cosL = dot(-rayDir, Ln); // emitter-side cosine toward the ray
+    if (cosL <= 0.0) {
+        return 0.0.xxx;
+    }
+    const float denom = dot(rayDir, Ln);
+    if (abs(denom) < 1.0e-8) {
+        return 0.0.xxx;
+    }
+    const float t = dot(light.position - rayOrigin, Ln) / denom;
+    if (t <= 0.0 || t >= tMax) {
+        return 0.0.xxx;
+    }
+    hitDistance = min(hitDistance, t);
+    const float3 P = rayOrigin + rayDir * t;
+    const float3 d = P - light.position;
+    const float u = dot(d, Lt);
+    const float v = dot(d, Lb);
+    if (abs(u) > light.halfWidth || abs(v) > light.halfHeight) {
+        return 0.0.xxx;
+    }
+    hitLightOne = true;
+    const float distSq = t * t;
+    const float area = 4.0 * light.halfWidth * light.halfHeight;
+    const float lightPdf = distSq / max(cosL * area, 1.0e-9);
+    float misW = 1.0;
+    if (!deltaChain && bsdfPdf > 0.0) {
+        misW = bsdfPdf / (bsdfPdf + lightPdf);
+    }
+    // Emitted radiance Li = light.color*light.intensity is constant over the Lambertian panel.
+    // The emitter-side cosine belongs ONLY in lightPdf's area-to-solid-angle Jacobian above: NEE uses
+    // the same Li with 1/lightPdf = cosL*area/distSq. Multiplying Li by cosL again here weighted BSDF-side
+    // hits by cosL inside MIS (sum expectation w_nee + cosL*w_bsdf != 1 at oblique angles), dropping 6-11%
+    // of rect-light direct energy and dimming glossy reflections of studio panels.
+    return light.color * light.intensity * misW;
+}
+
 float3 evalAnalyticRectLightHits(float3 rayOrigin, float3 rayDir, float bsdfPdf, bool deltaChain,
                                  float tMax, StructuredBuffer<GpuLight> lights, uint lightCount,
                                  out bool hitLight, out float hitDistance)
@@ -603,37 +644,11 @@ float3 evalAnalyticRectLightHits(float3 rayOrigin, float3 rayDir, float bsdfPdf,
         if (asuint(light.typeF) != kLightRect) {
             continue;
         }
-        float3 Ln, Lt, Lb;
-        rectLightFrame(light, Ln, Lt, Lb);
-        const float cosL = dot(-rayDir, Ln); // emitter-side cosine toward the ray
-        if (cosL <= 0.0) {
-            continue;
-        }
-        const float denom = dot(rayDir, Ln);
-        if (abs(denom) < 1.0e-8) {
-            continue;
-        }
-        const float t = dot(light.position - rayOrigin, Ln) / denom;
-        if (t <= 0.0 || t >= tMax) {
-            continue;
-        }
-        hitDistance = min(hitDistance, t);
-        const float3 P = rayOrigin + rayDir * t;
-        const float3 d = P - light.position;
-        const float u = dot(d, Lt);
-        const float v = dot(d, Lb);
-        if (abs(u) > light.halfWidth || abs(v) > light.halfHeight) {
-            continue;
-        }
-        hitLight = true;
-        const float distSq = t * t;
-        const float area = 4.0 * light.halfWidth * light.halfHeight;
-        const float lightPdf = distSq / max(cosL * area, 1.0e-9);
-        float misW = 1.0;
-        if (!deltaChain && bsdfPdf > 0.0) {
-            misW = bsdfPdf / (bsdfPdf + lightPdf);
-        }
-        result += light.color * (light.intensity * cosL) * misW;
+        bool hitOne = false;
+        const float3 valueOne = evalAnalyticRectLightHitOne(
+            light, rayOrigin, rayDir, bsdfPdf, deltaChain, tMax, hitDistance, hitOne);
+        hitLight = hitLight || hitOne;
+        result += valueOne;
     }
     return result;
 }
@@ -643,102 +658,144 @@ float3 evalAnalyticRectLightHits(float3 rayOrigin, float3 rayDir, float bsdfPdf,
 /// uniformly over its area. The response is always the BSDF of `surf`; a bulk-subsurface walk
 /// reaches these lights through its white-diffuse exit vertex, whose material is a unit
 /// Lambertian (whiteDiffuseExitMaterial) - there is no local subsurface term at the entry.
+/// Shared NEE AOV attribution for one NEE light sample's contribution (`contrib`, already scaled
+/// by path throughput and MIS weight): Cycles `shade_surface.h:462-479` + `light_passes.h` NEE rule.
+/// At `depth == 0` (camera-visible surface) weights come from that direction's `evalBSDFPassWeights`
+/// into `direct`; at `depth >= 1` weights are the path's carried depth-0 BSDF pass weights into
+/// `indirect`. Pure parallel accumulation: never touches estimator state or RNG.
+void aovAccumNeeContribution(GpuMaterial mat, float3 wo, float3 wi, float3 N, float3 T, float3 B,
+                             float3 cN, float3 cT, float3 cB, bool exiting,
+                             uint depth, float3 carriedD, float3 carriedG,
+                             inout AovBuckets aovOut, float3 contrib,
+                             float3 meshNormal = 0.0.xxx, float3 geoNormal = 0.0.xxx)
+{
+    float3 wd = carriedD;
+    float3 wg = carriedG;
+    if (depth == 0u) {
+        evalBSDFPassWeights(mat, wo, wi, N, T, B, cN, cT, cB, exiting, wd, wg, meshNormal, geoNormal);
+    }
+    aovAccumSurfaceNEEW(aovOut, wd, wg, depth, contrib);
+}
+
+/// Single analytic light NEE body shared by `evalAnalyticLightNEE` and real-shader MIS tests.
+/// Consumes the exact RNG draws in the original order; `validSample` is false on every skip path.
+float3 evalAnalyticLightNEEOne<T : ITracer>(
+    T tracer, SurfaceHit surf, GpuLight light, inout RngState seed,
+    out float3 wiOut, out bool validSample)
+{
+    wiOut = 0.0.xxx;
+    validSample = false;
+    const uint lt = asuint(light.typeF);
+    float3 wi = 0.0.xxx;
+    float3 Li = 0.0.xxx;
+    float tMax = 1.0e16;
+    float NdotL = 0.0;
+    float cosL = 1.0;
+    float areaWeight = 1.0;
+    float misWeight = 1.0;
+    if (lt == kLightRect) {
+        const float3 Ln = normalize(light.direction);
+        const float3 up = abs(Ln.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        const float3 Lt0 = normalize(cross(up, Ln));
+        const float3 Lb0 = cross(Ln, Lt0);
+        const float roll = light.cosInner;
+        const float3 Lt = cos(roll) * Lt0 + sin(roll) * Lb0;
+        const float3 Lb = cross(Ln, Lt);
+        const float2 xi = randFloat2(seed) * 2.0 - 1.0;
+        const float3 sp = light.position + Lt * (xi.x * light.halfWidth) + Lb * (xi.y * light.halfHeight);
+        const float3 toLight = sp - surf.position;
+        const float distSq = max(dot(toLight, toLight), 1.0e-12);
+        const float dist = sqrt(distSq);
+        wi = toLight / dist;
+        NdotL = dot(surf.normal, wi);
+        cosL = max(dot(-wi, Ln), 0.0);
+        if (NdotL == 0.0 || cosL <= 0.0) {
+            return 0.0.xxx;
+        }
+        Li = light.color * light.intensity;
+        areaWeight = 4.0 * light.halfWidth * light.halfHeight / distSq;
+        tMax = dist;
+        // MIS against the BSDF-side rect hit (miss shader's evalAnalyticRectLightHits):
+        // balance heuristic with the area-sample solid-angle pdf vs this vertex's BSDF pdf.
+        // Sharp lobes thus cede the highlight to the BSDF side instead of spiking per NEE
+        // sample. Delta-surface pdfs are 0 -> NEE keeps full weight (no BSDF-side pairing).
+        const float lightPdf = distSq / max(cosL * (4.0 * light.halfWidth * light.halfHeight), 1.0e-9);
+        const float bsdfPdf = pdfBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
+                                      surf.coatN, surf.coatT, surf.coatB, surf.backface, surf.meshNormal, surf.geoNormal);
+        if (bsdfPdf > 0.0) {
+            misWeight = lightPdf / (lightPdf + bsdfPdf);
+        }
+    } else if (lt == kLightPoint || lt == kLightSpot) {
+        const float3 toLight = light.position - surf.position;
+        const float distSq = max(dot(toLight, toLight), 1.0e-12);
+        const float dist = sqrt(distSq);
+        if (light.range > 0.0 && dist > light.range) {
+            return 0.0.xxx;
+        }
+        wi = toLight / dist;
+        float attenuation = 1.0;
+        if (lt == kLightSpot) {
+            const float cosA = dot(-wi, normalize(light.direction));
+            const float spot = saturate((cosA - light.cosOuter) / max(light.cosInner - light.cosOuter, 1.0e-4));
+            if (spot <= 0.0) {
+                return 0.0.xxx;
+            }
+            attenuation = spot;
+        }
+        NdotL = dot(surf.normal, wi);
+        if (NdotL == 0.0) {
+            return 0.0.xxx;
+        }
+        Li = light.color * (light.intensity * attenuation / distSq);
+        tMax = dist;
+    } else if (lt == kLightDirectional) {
+        wi = -normalize(light.direction);
+        NdotL = dot(surf.normal, wi);
+        if (NdotL == 0.0) {
+            return 0.0.xxx;
+        }
+        Li = light.color * light.intensity;
+    } else {
+        return 0.0.xxx;
+    }
+    const float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
+    const float shadowTMax = surfaceShadowTMax(surf, wi, tMax);
+    const float visibility = tracer.traceTransmittance(shadowOrigin, wi, shadowTMax);
+    if (visibility <= 0.0) {
+        return 0.0.xxx;
+    }
+    // The medium walk never samples analytic lights: a bulk-subsurface medium collects
+    // them at its white-diffuse exit vertex, whose unit Lambertian is evaluated here like
+    // any other surface (Cycles' subsurface_shader_data_setup), never at the entry vertex.
+    // Terminator/bump M_c is per lobe inside evalBSDF (shared with BSDF continuation).
+    const float3 bsdfValue = evalBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
+                                      surf.coatN, surf.coatT, surf.coatB, surf.backface, false, -1,
+                                      surf.meshNormal, surf.geoNormal);
+    const float3 lightContrib = bsdfValue * Li * abs(NdotL) * cosL * areaWeight * misWeight * visibility;
+    wiOut = wi;
+    validSample = true;
+    return lightContrib;
+}
+
 float3 evalAnalyticLightNEE<T : ITracer>(
-    T tracer, SurfaceHit surf, StructuredBuffer<GpuLight> lights, uint lightCount, inout RngState seed)
+    T tracer, SurfaceHit surf, StructuredBuffer<GpuLight> lights, uint lightCount, inout RngState seed,
+    inout AovBuckets aovOut, uint aovOn, uint aovDepth, float3 aovCarriedD, float3 aovCarriedG, float3 aovScale)
 {
     float3 result = 0.0.xxx;
     for (uint i = 0u; i < lightCount; ++i) {
-        GpuLight light = lights[i];
-        const uint lt = asuint(light.typeF);
-        float3 wi = 0.0.xxx;
-        float3 Li = 0.0.xxx;
-        float tMax = 1.0e16;
-        float NdotL = 0.0;
-        float cosL = 1.0;
-        float areaWeight = 1.0;
-        float misWeight = 1.0;
-        if (lt == kLightRect) {
-            const float3 Ln = normalize(light.direction);
-            const float3 up = abs(Ln.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-            const float3 Lt0 = normalize(cross(up, Ln));
-            const float3 Lb0 = cross(Ln, Lt0);
-            const float roll = light.cosInner;
-            const float3 Lt = cos(roll) * Lt0 + sin(roll) * Lb0;
-            const float3 Lb = cross(Ln, Lt);
-            const float2 xi = randFloat2(seed) * 2.0 - 1.0;
-            const float3 sp = light.position + Lt * (xi.x * light.halfWidth) + Lb * (xi.y * light.halfHeight);
-            const float3 toLight = sp - surf.position;
-            const float distSq = max(dot(toLight, toLight), 1.0e-12);
-            const float dist = sqrt(distSq);
-            wi = toLight / dist;
-            NdotL = dot(surf.normal, wi);
-            cosL = max(dot(-wi, Ln), 0.0);
-            if (NdotL == 0.0 || cosL <= 0.0) {
-                continue;
-            }
-            Li = light.color * light.intensity;
-            areaWeight = 4.0 * light.halfWidth * light.halfHeight / distSq;
-            tMax = dist;
-            // MIS against the BSDF-side rect hit (miss shader's evalAnalyticRectLightHits):
-            // balance heuristic with the area-sample solid-angle pdf vs this vertex's BSDF pdf.
-            // Sharp lobes thus cede the highlight to the BSDF side instead of spiking per NEE
-            // sample. Delta-surface pdfs are 0 -> NEE keeps full weight (no BSDF-side pairing).
-            const float lightPdf = distSq / max(cosL * (4.0 * light.halfWidth * light.halfHeight), 1.0e-9);
-            const float bsdfPdf = pdfBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
-                                          surf.coatN, surf.coatT, surf.coatB, surf.backface);
-            if (bsdfPdf > 0.0) {
-                misWeight = lightPdf / (lightPdf + bsdfPdf);
-            }
-        } else if (lt == kLightPoint || lt == kLightSpot) {
-            const float3 toLight = light.position - surf.position;
-            const float distSq = max(dot(toLight, toLight), 1.0e-12);
-            const float dist = sqrt(distSq);
-            if (light.range > 0.0 && dist > light.range) {
-                continue;
-            }
-            wi = toLight / dist;
-            float attenuation = 1.0;
-            if (lt == kLightSpot) {
-                const float cosA = dot(-wi, normalize(light.direction));
-                const float spot = saturate((cosA - light.cosOuter) / max(light.cosInner - light.cosOuter, 1.0e-4));
-                if (spot <= 0.0) {
-                    continue;
-                }
-                attenuation = spot;
-            }
-            NdotL = dot(surf.normal, wi);
-            if (NdotL == 0.0) {
-                continue;
-            }
-            Li = light.color * (light.intensity * attenuation / distSq);
-            tMax = dist;
-        } else if (lt == kLightDirectional) {
-            wi = -normalize(light.direction);
-            NdotL = dot(surf.normal, wi);
-            if (NdotL == 0.0) {
-                continue;
-            }
-            Li = light.color * light.intensity;
-        } else {
+        float3 wiNee = 0.0.xxx;
+        bool validNee = false;
+        const float3 lightContrib = evalAnalyticLightNEEOne(tracer, surf, lights[i], seed, wiNee, validNee);
+        if (!validNee) {
             continue;
         }
-        float g;
-        const float fTerm = shadowTerminatorFactor(surf.normal, surf.geoNormal, wi, g);
-        if (fTerm <= 0.0) {
-            continue;
+        result += lightContrib;
+        if (aovOn != 0u) {
+            aovAccumNeeContribution(surf.mat, surf.wo, wiNee, surf.normal, surf.T, surf.B,
+                                    surf.coatN, surf.coatT, surf.coatB, surf.backface,
+                                    aovDepth, aovCarriedD, aovCarriedG, aovOut, aovScale * lightContrib,
+                                    surf.meshNormal, surf.geoNormal);
         }
-        const float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
-        const float shadowTMax = surfaceShadowTMax(surf, wi, tMax);
-        const float visibility = tracer.traceTransmittance(shadowOrigin, wi, shadowTMax);
-        if (visibility <= 0.0) {
-            continue;
-        }
-        // The medium walk never samples analytic lights: a bulk-subsurface medium collects
-        // them at its white-diffuse exit vertex, whose unit Lambertian is evaluated here like
-        // any other surface (Cycles' subsurface_shader_data_setup), never at the entry vertex.
-        const float3 bsdfValue = evalBSDF(surf.mat, surf.wo, wi, surf.normal, surf.T, surf.B,
-                                          surf.coatN, surf.coatT, surf.coatB, surf.backface);
-        result += bsdfValue * Li * abs(NdotL) * cosL * areaWeight * misWeight * visibility * fTerm;
     }
     return result;
 }
@@ -774,28 +831,27 @@ EnvNeeSample evalEnvNEESample<T : ITracer>(
     sample.wi = wi;
     sample.envPdf = envPdf;
     if (cosI > 0.0 && envPdf > 0.0) {
-        // Shadow-terminator handling — same scheme as emissive NEE (Chiang 2019
-        // factor; rationale + references in bsdf_shared.slang).
-        float g;
-        float fTerm = shadowTerminatorFactor(surf.normal, surf.geoNormal, wi, g);
-        if (fTerm > 0.0) {
+        // Per-lobe Cycles bump/terminator M_c inside evalBSDF (no outer Chiang multiplier).
+        {
             float3 shadowOrigin = surfaceShadowOrigin(surf, wi);
             float visibility = tracer.traceTransmittance(shadowOrigin, wi, kInf);
             if (visibility > 0.0) {
                 float3 Le      = sampleEnvMapLatLong(envMap, envSampler, wi, environmentRotation) * envLuminanceScale;
                 float  bsdfPdf = pdfBSDF(surf.mat, surf.wo, wi,
-                    surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface);
+                    surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface,
+                    surf.meshNormal, surf.geoNormal);
                 float  misW    = envPdf / (envPdf + bsdfPdf); // balance heuristic
                 float3 bsdfVal = evalBSDF(surf.mat, surf.wo, wi,
-                    surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface);
+                    surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface, false, -1,
+                    surf.meshNormal, surf.geoNormal);
                 sample.bsdfPdf = bsdfPdf;
                 sample.misWeight = misW;
-                sample.contribution = bsdfVal * Le * cosI * fTerm * misW * visibility / envPdf;
+                sample.contribution = bsdfVal * Le * cosI * misW * visibility / envPdf;
                 sample.valid = true;
                 // GI-ENH (a) capture: MIS-free raw form (the shift recomputes misW under the
                 // new incoming direction).
                 cap.wi = wi;
-                cap.raw = Le * cosI * fTerm * visibility / envPdf;
+                cap.raw = Le * cosI * visibility / envPdf;
                 cap.srcPdf = envPdf;
                 cap.valid = 1u;
             }
@@ -871,18 +927,12 @@ void integrateSurface<T : ITracer>(
         return;
     }
 
-    // AOV lobe identity: classify the camera-hit surface's dominant component once (depth 0).
-    // 0 = diffuse(+sss), 1 = glossy(metal+coat+fuzz), 2 = transmission(+diffuseTrans). This is
-    // the same diffuse/glossy split NRD's ReLAX needs. Gated; no effect when the AOV is off.
+    // AOV pass weights for the camera-visible surface are initialized before emission/NEE so
+    // every accumulation has finite weights; they are replaced by the depth-0 BSDF sample's
+    // pass_diffuse_weight / pass_glossy_weight below (never influence radiance or sampling).
     if (state.aovEnabled != 0u && state.depth == 0u) {
-        float dW, ssW, spW, mW, tW, cW, fzW, dtW;
-        bool mm, gm;
-        computeLobeWeights(surf.mat, dW, ssW, spW, mW, tW, cW, fzW, dtW, mm, gm);
-        float diffuse = dW + ssW;
-        float glossy = spW + mW + cW + fzW;
-        float transmission = tW + dtW;
-        state.aovComponent = (transmission >= diffuse && transmission >= glossy) ? 2u
-                            : (glossy >= diffuse ? 1u : 0u);
+        state.aovPassDiffuse = float3(1.0, 0.0, 0.0);
+        state.aovPassGlossy = 0.0.xxx;
     }
     // 2) Emission. OpenPBR's surface constructor carries BOTH fuzz_layer (BSDF) and
     //    emission_edf (EDF): emission adds to the surface response; it never replaces the
@@ -908,10 +958,11 @@ void integrateSurface<T : ITracer>(
             surf.mat.baseMetalnessDiffRough.z > 0.5);
         state.radiance += contrib;
         if (state.aovEnabled != 0u) {
-            // A camera ray reaching an emitter directly is `emit`. A continuation ray reaching
-            // an emitter is a light-source hit and follows Cycles' rule (aovAccumLightHit):
-            // direct while no surface lies between the camera-visible surface and the emitter.
-            aovAccumEmissionHit(state.aov, state.aovComponent, state.depth, contrib);
+            // A camera ray reaching an emitter directly is `emit` (Cycles Emission pass). A
+            // continuation ray reaching an emitter is a light-source hit (aovAccumEmissionW):
+            // direct while no surface lies between the camera-visible surface and the emitter,
+            // split per channel by carried pass weights.
+            aovAccumEmissionW(state.aov, state.aovPassDiffuse, state.aovPassGlossy, state.depth, contrib);
         }
     }
 
@@ -926,17 +977,22 @@ void integrateSurface<T : ITracer>(
     float3 contribTri = state.throughput * evalEmissiveTriangleNEE(
         tracer, surf, emissiveTriangles, emissiveTriangleCount, emissiveCdf, state.seed, capTri);
     state.radiance += contribTri;
-    if (state.aovEnabled != 0u) {
-        aovAccumSurface(state.aov, state.aovComponent, state.depth, false, contribTri);
+    if (state.aovEnabled != 0u && capTri.valid != 0u) {
+        aovAccumNeeContribution(surf.mat, surf.wo, capTri.wi, surf.normal, surf.T, surf.B,
+                                surf.coatN, surf.coatT, surf.coatB, surf.backface,
+                                state.depth, state.aovPassDiffuse, state.aovPassGlossy, state.aov, contribTri,
+                                surf.meshNormal, surf.geoNormal);
     }
 
     // 3b) NEE: analytic point, spot, directional and rectangular lights.
     if (analyticLightNee) {
+        AovBuckets localAov = aovEmpty();
         float3 contribAnalytic = state.throughput * evalAnalyticLightNEE(
-            tracer, surf, lights, lightCount, state.seed);
+            tracer, surf, lights, lightCount, state.seed,
+            localAov, state.aovEnabled, state.depth, state.aovPassDiffuse, state.aovPassGlossy, state.throughput);
         state.radiance += contribAnalytic;
         if (state.aovEnabled != 0u) {
-            aovAccumSurface(state.aov, state.aovComponent, state.depth, false, contribAnalytic);
+            aovAddScaled(state.aov, localAov, 1.0);
         }
     }
 
@@ -946,13 +1002,17 @@ void integrateSurface<T : ITracer>(
         tracer, surf, marginalCdf, conditionalCdf, envW, envH, hasEnvMap, envLuminanceScale,
         environmentRotation, envMap, envSampler, state.seed, capEnv);
     state.radiance += contribEnv;
-    if (state.aovEnabled != 0u) {
-        aovAccumSurface(state.aov, state.aovComponent, state.depth, false, contribEnv);
+    if (state.aovEnabled != 0u && capEnv.valid != 0u) {
+        aovAccumNeeContribution(surf.mat, surf.wo, capEnv.wi, surf.normal, surf.T, surf.B,
+                                surf.coatN, surf.coatT, surf.coatB, surf.backface,
+                                state.depth, state.aovPassDiffuse, state.aovPassGlossy, state.aov, contribEnv,
+                                surf.meshNormal, surf.geoNormal);
     }
 
     // 5) BSDF continuation sample.
     BSDFSample bsdfSample = sampleBSDF(surf.mat, surf.wo,
-        surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface, state.seed);
+        surf.normal, surf.T, surf.B, surf.coatN, surf.coatT, surf.coatB, surf.backface, state.seed,
+        false, surf.meshNormal, surf.geoNormal);
     if (bsdfSample.pdf <= 0.0 ||
         max(bsdfSample.weight.x, max(bsdfSample.weight.y, bsdfSample.weight.z)) <= 0.0 ||
         !all(isfinite(bsdfSample.weight))) {
@@ -960,12 +1020,30 @@ void integrateSurface<T : ITracer>(
         return;
     }
 
-    // Per-lobe indirect attribution (LIGHT_PATH_AOV_DESIGN.md): attribute the continuation to the
-    // lobe actually SAMPLED here via its explicit `lobeType` tag (0 diffuse/subsurface, 1 glossy
-    // reflection, 2 transmission) - NOT `lobeAlpha` (the ReSTIR hybrid roughness proxy), which
-    // lumped every non-diffuse continuation into Glossy* and left Trans* structurally zero.
+    // Carried pass_diffuse_weight / pass_glossy_weight for light hits along this continuation
+    // (Cycles shade_surface.h:599-605 stores them at bounce == 0 and never overwrites them):
+    // continuous lobes use masked evalBSDF eval ratios at the sampled direction (f*|cos| common
+    // factor cancels in the ratio, matching Cycles bsdf_eval sums); discrete/delta lobes use their
+    // closure class (glossy reflection -> (0,1), transmission -> (0,0) i.e. wT=1), with bulk SSS
+    // walk entry carrying Cycles' BSSRDF pass weights (1,0) (`subsurface.h:135`).
     if (state.aovEnabled != 0u && state.depth == 0u) {
-        state.aovComponent = bsdfSample.lobeType;
+        float3 wd = 1.0.xxx;
+        float3 wg = 0.0.xxx;
+        if (bsdfSample.isDelta) {
+            if (bsdfSample.entersMedium) {
+                wd = 1.0.xxx; wg = 0.0.xxx;
+            } else if (bsdfSample.lobeType == 1u) {
+                wd = 0.0.xxx; wg = 1.0.xxx;
+            } else if (bsdfSample.lobeType == 2u) {
+                wd = 0.0.xxx; wg = 0.0.xxx;
+            }
+        } else {
+            evalBSDFPassWeights(surf.mat, surf.wo, bsdfSample.direction, surf.normal, surf.T, surf.B,
+                                surf.coatN, surf.coatT, surf.coatB, surf.backface, wd, wg,
+                                surf.meshNormal, surf.geoNormal);
+        }
+        state.aovPassDiffuse = wd;
+        state.aovPassGlossy = wg;
     }
 
     // Gap B: the HYBRID pair decision is made HERE, immediately after this vertex's
@@ -1007,26 +1085,12 @@ void integrateSurface<T : ITracer>(
     state.lastLobeType = bsdfSample.lobeType;
 
     // 6) Advance throughput and spawn the continuation ray, offset along the geometric
-    //    normal toward the side the new ray travels.
-    //    Shadow-terminator consistency on NON-TRANSMIT continuations only: the reference
-    //    applies its shadow terminator offset and bump shadowing term in the non-transmit
-    //    branch (`if (label & LABEL_TRANSMIT) {} else if (label != LABEL_NONE) { ... }`,
-    //    fd544 kernel/closure/bsdf.h:305-323). Applying it to transmitted continuations
-    //    attenuates transmission where the reference does not. `lobeType == 2` marks every
-    //    transmission lobe sample (refraction and diffuse transmission). Non-transmit
-    //    throughput multiplication is unchanged bit-for-bit.
-    if (bsdfSample.lobeType != 2u) {
-        float gCont;
-        const float fCont = shadowTerminatorFactor(surf.normal, surf.geoNormal,
-                                                   normalize(bsdfSample.direction), gCont);
-        if (fCont <= 0.0) {
-            state.terminated = true; // sampled direction is self-shadowed by the microstructure
-            return;
-        }
-        state.throughput *= bsdfSample.weight * fCont;
-    } else {
-        state.throughput *= bsdfSample.weight;
-    }
+    //    normal toward the side the new ray travels. Per-lobe Cycles bump/terminator M_c is
+    //    already inside bsdfSample.weight (f_eff*cos/pdf via evalBSDF) with unchanged proposal
+    //    pdf, so no outer Chiang scalar multiplies throughput after MIS. Because f_eff and
+    //    pdf_proposal match every NEE site's evalBSDF/pdfBSDF, balance-heuristic MIS pairs the
+    //    identical integrand on both techniques (NEE sites never add an outer terminator factor).
+    state.throughput *= bsdfSample.weight;
     state.specularBounce = bsdfSample.isDelta;
     state.lastBsdfPdf    = bsdfSample.isDelta ? 1.0e30 : bsdfSample.pdf;
     if (captureHere) {

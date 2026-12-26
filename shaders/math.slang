@@ -305,6 +305,17 @@ float GGX_VNDF_PDF(float3 h, float3 v, float alphaX, float alphaY)
         float a2 = a * a;
         float s2 = sLen * sLen;
         float k = (1.0 - a2) * s2 / (s2 + a2 * v.z * v.z);        // Eq. 5
+        // Bounded-cap SUPPORT (Eto & Tokuyoshi 2023 Eq. 8 domain): the sampler draws o_z in
+        // (-b, 1] only. Half-vectors outside that cap have zero sampling density; without this
+        // check pdf_h integrates to 1.008-1.05 instead of 1.0 and assigns positive density to
+        // half-vector bins with zero sample draws (chi-square > 10^4 measured at alpha >= 0.12).
+        // Inside the cap the density expression is unchanged bit-for-bit, so every sampled
+        // reflection weight is unchanged.
+        const float3 Vh = normalize(float3(alphaX * v.x, alphaY * v.y, v.z));
+        const float b = k * Vh.z;
+        const float3 nS = normalize(float3(h.x / alphaX, h.y / alphaY, h.z));
+        const float oZ = (2.0 * dot(Vh, nS) * nS - Vh).z; // stretched reflection direction o = 2(v.h)n - v
+        if (oZ <= -b) return 0.0;
         return 2.0 * D * dotVH / max(k * v.z + t, 1.0e-20);
     }
     // Eq. 7 for a backfacing shading normal, in Listing 2's numerically stable form:
@@ -312,6 +323,41 @@ float GGX_VNDF_PDF(float3 h, float3 v, float alphaX, float alphaY)
     // (i_z + t is a near-cancelling difference when i_z < 0; t - i_z is a sum.)
     float len2 = sqr(alphaX * v.x) + sqr(alphaY * v.y);
     return 2.0 * D * dotVH * (t - v.z) / max(len2, 1.0e-20);
+}
+
+/// Standard unbounded Heitz 2018 VNDF sampler (Listing 1, JCGT 2018) — exact algorithmic match
+/// to Cycles `microfacet_ggx_sample_vndf` (`kernel/closure/bsdf_microfacet.h:317-348`, concentric
+/// `sampleDisk` matching Cycles `sample_uniform_disk`). Required for refraction: bounded VNDF's
+/// half-vector cap excludes microfacet normals that refract into valid transmitted directions
+/// (outside-cap BTDF energy measured ~0.1% at rough 0.2, ~1% at rough 0.35, ~3% at rough 0.5).
+float3 sampleGGX_VNDF_Unbounded(float3 Ve, float alphaX, float alphaY, float2 xi)
+{
+    const float3 Vh = normalize(float3(alphaX * Ve.x, alphaY * Ve.y, Ve.z));
+    const float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+    float3 T1, T2;
+    if (lensq > 1.0e-7) {
+        T1 = float3(-Vh.y, Vh.x, 0.0) * rsqrt(lensq);
+        T2 = cross(Vh, T1);
+    } else {
+        T1 = float3(1.0, 0.0, 0.0);
+        T2 = float3(0.0, 1.0, 0.0);
+    }
+    float2 tDisk = sampleDisk(xi);
+    const float s = 0.5 * (1.0 + Vh.z);
+    tDisk.y = lerp(sqrt(max(0.0, 1.0 - tDisk.x * tDisk.x)), tDisk.y, s);
+    const float zH = safeSqrt(max(0.0, 1.0 - dot(tDisk, tDisk)));
+    const float3 nH = T1 * tDisk.x + T2 * tDisk.y + Vh * zH;
+    return normalize(float3(alphaX * nH.x, alphaY * nH.y, max(0.0, nH.z)));
+}
+
+/// Half-vector solid-angle PDF of standard unbounded Heitz VNDF (`sampleGGX_VNDF_Unbounded`):
+/// p_i(m) = D(m) G1(v) max(0, v·m) / v_z (Heitz 2018 Eq. 7; v_z > 0 on the oriented shading frame).
+float ggxVndfPdfUnbounded(float3 h, float3 v, float alphaX, float alphaY)
+{
+    if (v.z <= 0.0 || h.z < 0.0) return 0.0;
+    const float dotVH = max(0.0, dot(v, h));
+    if (dotVH <= 0.0) return 0.0;
+    return GGX_D(h, alphaX, alphaY) * GGX_G1(v, alphaX, alphaY) * dotVH / max(v.z, 1.0e-20);
 }
 
 float3 fresnelSchlick(float3 F0, float cosTheta)

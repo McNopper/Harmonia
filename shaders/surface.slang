@@ -73,6 +73,7 @@ TriangleGeometry reconstructTriangleGeometry(float3 p0, float3 p1, float3 p2,
 /// Resolved OpenPBR shading frame after the texture maps are applied.
 struct SurfaceFrame {
     float3 normal;     ///< shading normal flipped to face wo (+ normal-mapped)
+    float3 meshNormal; ///< unperturbed smooth mesh shading normal (pre normal/bump map) flipped to face wo (Cycles sd->N)
     float3 geoNormal;  ///< geometric normal flipped to face wo
     float3 T, B;       ///< anisotropy frame: the texture tangent in the plane of the normal, turned by [5] when bound
     float3 coatN;
@@ -285,7 +286,10 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
     }
 
     SurfaceFrame f;
+    float3 meshN = normalize(rawShadingNormal);
+    if (dot(wo, meshN) < 0.0) meshN = -meshN;
     f.normal    = N;
+    f.meshNormal = meshN;
     f.geoNormal = geoN;
     f.T = T; f.B = B;
     f.coatN = coatN; f.coatT = coatT; f.coatB = coatB;

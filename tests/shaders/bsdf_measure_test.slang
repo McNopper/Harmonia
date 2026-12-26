@@ -318,33 +318,48 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint mode=id.x;
     if (!ownsMode(mode,0u,11u) && !ownsMode(mode,151u,167u)) return;
     if(mode==167u) {
-        // AOV conservation + routing: each contribution lands in exactly ONE bucket and
-        // sum(buckets) == sum(contributions). See Harmonia/LIGHT_PATH_AOV_DESIGN.md.
-        AovBuckets a;
-        a.diffuseDirect = 0.0.xxx;      a.diffuseIndirect = 0.0.xxx;
-        a.glossyDirect = 0.0.xxx;       a.glossyIndirect = 0.0.xxx;
-        a.transmissionDirect = 0.0.xxx; a.transmissionIndirect = 0.0.xxx;
-        a.environment = 0.0.xxx;        a.emit = 0.0.xxx;
+        // Weight-vector AOV conservation + exact per-bucket routing (Cycles pass_diffuse_weight /
+        // pass_glossy_weight ratios; transmission weight = 1 - wD - wG). Each bucket is checked
+        // against its explicitly assembled expected sum, and the bucket total must equal the
+        // total input contribution.
+        AovBuckets a = aovEmpty();
+        const float3 wMix = float3(0.25, 0.5, 0.75), gMix = float3(0.5, 0.25, 0.0);
+        const float3 one = 1.0.xxx, zero = 0.0.xxx;
         const float3 c0 = float3(1, 2, 3), c1 = float3(4, 5, 6), c2 = float3(7, 8, 9), c3 = float3(10, 11, 12);
-        aovAccumSurface(a, 0u, 0u, false, c0); // diffuse DIRECT   (NEE at the camera-visible surface)
-        aovAccumSurface(a, 1u, 2u, false, c1); // glossy   INDIRECT (NEE at depth>=1)
-        aovAccumSurface(a, 2u, 0u, false, c2); // transmission DIRECT
-        aovAccumSurface(a, 0u, 3u, true,  c3); // camera-ray EMIT
-        // Light-SOURCE hits reached by a continuation ray follow Cycles' rule: direct while no
-        // surface lies between the camera-visible surface and the light (payload depth 1).
+        aovAccumSurfaceNEEW(a, one, zero, 0u, c0);        // 100% diffuse DIRECT
+        aovAccumSurfaceNEEW(a, wMix, gMix, 2u, c1);      // mixed split INDIRECT (depth 2)
+        aovAccumSurfaceNEEW(a, zero, zero, 0u, c2);      // 100% transmission DIRECT (wT = 1)
+        aovAccumEmissionW(a, one, zero, 0u, c3);         // camera-ray EMIT
         const float3 c4 = float3(13, 14, 15), c5 = float3(16, 17, 18), c6 = float3(19, 20, 21), c7 = float3(22, 23, 24);
-        aovAccumLightHit(a, 0u, 1u, c4);    // first surface's continuation hits the light: diffuse DIRECT
-        aovAccumLightHit(a, 2u, 3u, c5);    // two intermediate surfaces: transmission INDIRECT
-        aovAccumEmissionHit(a, 1u, 1u, c6); // first surface's continuation hits an emitter: glossy DIRECT
-        aovAccumEmissionHit(a, 1u, 0u, c7); // the camera sees the emitter: EMIT
-        const float3 totalIn = c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7;
+        aovAccumLightHitW(a, wMix, gMix, 1u, c4);        // light hit at surface count 1: mixed DIRECT
+        aovAccumLightHitW(a, zero, zero, 3u, c5);        // light hit at surface count 3: transmission INDIRECT
+        aovAccumEmissionW(a, zero, one, 1u, c6);         // emitter hit at surface count 1: glossy DIRECT
+        aovAccumEmissionW(a, one, zero, 0u, c7);         // camera sees emitter: EMIT
+        a.environment += float3(2, 1, 0);                // camera-ray environment bucket
+
+        const float3 eDiffDir = c0 + wMix * c4;
+        const float3 eDiffInd = wMix * c1;
+        const float3 eGlossDir = gMix * c4 + c6;
+        const float3 eGlossInd = gMix * c1;
+        const float3 eTransDir = (1.0.xxx - zero - zero) * c2 + (1.0.xxx - wMix - gMix) * c4;
+        const float3 eTransInd = (1.0.xxx - wMix - gMix) * c1 + c5;
+        const float3 eEnv = float3(2, 1, 0);
+        const float3 eEmit = c3 + c7;
+
+        float routingError = 0.0;
+        routingError += maxComp(abs(a.diffuseDirect - eDiffDir));
+        routingError += maxComp(abs(a.diffuseIndirect - eDiffInd));
+        routingError += maxComp(abs(a.glossyDirect - eGlossDir));
+        routingError += maxComp(abs(a.glossyIndirect - eGlossInd));
+        routingError += maxComp(abs(a.transmissionDirect - eTransDir));
+        routingError += maxComp(abs(a.transmissionIndirect - eTransInd));
+        routingError += maxComp(abs(a.environment - eEnv));
+        routingError += maxComp(abs(a.emit - eEmit));
+
+        const float3 totalIn = c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + eEnv;
         const float3 totalOut = a.diffuseDirect + a.diffuseIndirect + a.glossyDirect + a.glossyIndirect
                               + a.transmissionDirect + a.transmissionIndirect + a.environment + a.emit;
         const float conservationError = maxComp(abs(totalIn - totalOut));
-        const float routingError = maxComp(abs(a.diffuseDirect - (c0 + c4))) + maxComp(abs(a.glossyIndirect - c1))
-                                 + maxComp(abs(a.transmissionDirect - c2)) + maxComp(abs(a.transmissionIndirect - c5))
-                                 + maxComp(abs(a.glossyDirect - c6)) + maxComp(abs(a.emit - (c3 + c7)))
-                                 + maxComp(abs(a.diffuseIndirect)) + maxComp(abs(a.environment));
         pc.outputs[mode] = float4(conservationError, routingError, maxComp(abs(totalIn)), 1.0);
         return;
     }
@@ -463,7 +478,10 @@ void main(uint3 id : SV_DispatchThreadID) {
                 all(isfinite(sampled.direction)) && all(isfinite(sampled.mediumSigmaT)) &&
                 all(isfinite(sampled.mediumAlbedo)) && isfinite(sampled.mediumG) && isfinite(sampled.mediumEta);
             if(!finite) ++invalidCount;
-            if(sampled.entersMedium) {
+            // Measure lobe-1 SSS medium entry (lobeType 0) separately from transmission-lobe
+            // entry (lobeType 2): both refract into the shared interior medium on entry, but
+            // only lobe 1 carries the authored (1-T)S allocation tested here.
+            if(sampled.entersMedium && sampled.lobeType==0u) {
                 entrySum+=sampled.weight.y;
                 ++entryCount;
                 if(entryCount==1u) firstEntryWeight=sampled.weight.y;
@@ -721,9 +739,31 @@ void part02(uint3 id : SV_DispatchThreadID) {
         const float transmission=.5;
         GpuMaterial black=makeThinProbe(0,transmission,1,0.0.xxx);
         GpuMaterial white=makeThinProbe(0,transmission,1,1.0.xxx);
-        const float blackValue=evalBSDF(black,n,n,n,t,b,n,t,b,false).x;
-        const float whiteValue=evalBSDF(white,n,n,n,t,b,n,t,b,false).x;
-        pc.outputs[mode]=float4(blackValue/whiteValue,blackValue,whiteValue,0);
+        // rough=0 thin-walled reflection is singular (Cycles bsdf_microfacet_eval_flag clears
+        // SR_BSDF_HAS_EVAL and sample uses H=N delta mirror), so continuous evalBSDF is 0 and
+        // reflection lives on the delta sampler lobe-2 branch (isDelta && lobeType==1). Its conditional
+        // weight is deterministic per fixed wo: total*reflCoeff with reflCoeff = F for black (c=0)
+        // and lerp(F, clearR, t) for white — the exact ladder expectations checked in C++.
+        float meanB=0.0,meanW=0.0;
+        uint cntB=0u,cntW=0u;
+        const uint sampleCount=65536u;
+        for(uint attempt=0u;attempt<sampleCount;++attempt) {
+            RngState rngB=makeRngState(321u,attempt);
+            RngState rngW=makeRngState(654u,attempt);
+            const BSDFSample sb=sampleBSDF(black,n,n,t,b,n,t,b,false,rngB);
+            const BSDFSample sw=sampleBSDF(white,n,n,t,b,n,t,b,false,rngW);
+            if(sb.isDelta && sb.lobeType==1u) {
+                ++cntB;
+                meanB+=(sb.weight.x-meanB)/float(cntB);
+            }
+            if(sw.isDelta && sw.lobeType==1u) {
+                ++cntW;
+                meanW+=(sw.weight.x-meanW)/float(cntW);
+            }
+        }
+        const float blackValue=cntB>0u?meanB:0.0;
+        const float whiteValue=cntW>0u?meanW:0.0;
+        pc.outputs[mode]=float4(whiteValue>0.0?blackValue/whiteValue:0.0,blackValue,whiteValue,0);
         return;
     }
     if (mode==136u) {
@@ -848,15 +888,12 @@ void part03(uint3 id : SV_DispatchThreadID) {
         GpuMaterial probe=makeSmoothTirProbe(.75);
         probe.specularColorWeight.xyz=0.0.xxx;
         probe.thinFilmParams=float4(500,1.5,1,0);
-        GpuMaterial white=makeSmoothTirProbe(.75);
-        white.thinFilmParams=probe.thinFilmParams;
         float3 n=float3(0,0,1),t=float3(1,0,0),b=float3(0,1,0);
         float3 wo=float3(sqrt(.75),0,.5);
         float3 wi=reflect(-wo,n);
-        float actual=evalBSDF(probe,wo,wi,n,t,b,n,t,b,true).x;
-        float expectedWhite=evalBSDF(white,wo,wi,n,t,b,n,t,b,true).x;
+        float3 actual=evalBSDF(probe,wo,wi,n,t,b,n,t,b,true);
         float pdf=pdfBSDF(probe,wo,wi,n,t,b,n,t,b,true);
-        pc.outputs[mode]=float4(actual,expectedWhite,pdf,1);
+        pc.outputs[mode]=float4(actual,pdf);
         return;
     }
     if (mode==107u || mode==108u) {
@@ -1988,7 +2025,7 @@ void part169(uint3 id : SV_DispatchThreadID) {
     const uint mode=id.x;
     if (mode!=169u) return;
     // Exact lobe-identity tagging (BSDFSample.lobeType) on samples that carry radiance
-    // (weight > 0 - the only ones that continue a path and propagate aovComponent):
+    // (weight > 0 - the only ones that continue a path and carry pass weights downstream):
     // - metal probe (only the metal reflection lobe): every tagged 1;
     // - glass probe (the dielectric lobe): tag 2 on refraction (z < 0), tag 1 on its
     //   Fresnel-split reflection (z > 0);
