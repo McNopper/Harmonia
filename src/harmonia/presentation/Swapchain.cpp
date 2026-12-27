@@ -1,7 +1,7 @@
 #include "harmonia/presentation/Swapchain.hpp"
 
 #include <algorithm>
-#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -456,13 +456,14 @@ std::vector<Swapchain::PresentTimingSample> Swapchain::pollPresentTiming() const
         return samples;
     }
     // Stage arrays: the records carry per-record counts known only after this call,
-    // so scratch a bounded buffer per record (the stage enum has 4 bits total).
+    // so scratch a flat bounded buffer (kMaxStages entries per record; the stage
+    // enum has 4 bits total).
     constexpr std::uint32_t kMaxStages = 4U;
     std::vector<VkPastPresentationTimingEXT> records(props.presentationTimingCount);
-    std::vector<std::array<VkPresentStageTimeEXT, kMaxStages>> stages(props.presentationTimingCount);
+    std::vector<VkPresentStageTimeEXT> stages(static_cast<std::size_t>(props.presentationTimingCount) * kMaxStages);
     props.pPresentationTimings = records.data();
     for (std::uint32_t i = 0; i < props.presentationTimingCount; ++i) {
-        records[i].pPresentStages = stages[i].data();
+        records[i].pPresentStages = stages.data() + (static_cast<std::size_t>(i) * kMaxStages);
     }
     if (vkGetPastPresentationTimingEXT(m_ctx->device, &info, &props) != VK_SUCCESS) {
         return samples;

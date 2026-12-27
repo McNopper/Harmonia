@@ -3,6 +3,39 @@
 Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. The complete list of releases is in
 [PLAN.md](PLAN.md), section 9.
 
+## Unreleased (post-v1.2.3-pre-alpha, local on main after tag v1.2.3-pre-alpha)
+
+Committed locally after the v1.2.3-pre-alpha tag; not part of that tag.
+
+### Changes
+- `src/harmonia/presentation/Swapchain.cpp`: present-timing stage scratch storage is now a
+  flat `std::vector<VkPresentStageTimeEXT>` (`presentationTimingCount * kMaxStages` entries,
+  per-record slice `stages.data() + i * kMaxStages`) instead of
+  `std::vector<std::array<VkPresentStageTimeEXT, kMaxStages>>` indexed via `stages[i].data()`.
+  Identical memory layout and lifetime, no behavior change, and removes Cppcheck 2.23.0's
+  `objectIndex` false positive at source with **no new suppressions or flag changes**.
+  Unused `<array>` include replaced by `<cstddef>`.
+- `PLAN.md` roadmap integration: records the open post-v1.2.3 verification items without
+  turning owner-policy on-demand tests into release gates — the post-bump Cycles OpenPBR
+  `hyp4` re-sweep on Blender 5.4-alpha (with an explicit note that pre-v1.2.3 Cycles numbers
+  are historical only), the opt-in DN3-M4 ladder receipt (`#229`) and its real-guide
+  follow-up in section 5.2, and the on-demand-only pointer to consumer SMS/photon classes.
+
+### Verification (2026-12-27, validation layers on)
+- Cppcheck 2.23.0 with CI flags (`--enable=warning,portability --inline-suppr` on `src` and
+  `include`, **without** `cppcheck.supp`): **0 error, 0 warning, 0 portability** findings
+  across 135 files (was 1 `objectIndex` warning before this fix). CMake `cppcheck` default
+  target: **exit 0**.
+- Warning-free Windows build (`clang-cl`): Harmonia full build **exit 0, 0 warning lines**;
+  Hyperion `hyperion` target relink against the fresh library **exit 0, 0 warning lines**.
+- Full Harmonia `ctest --test-dir build --output-on-failure -j 1`: **exit 0, 100% tests
+  passed out of 472** (`471` executed passed, `0` failed, `1` intentional opt-in skip #229
+  `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` without `HARMONIA_DN3M4_DIR`,
+  `212.75 s`; `test_tidy` 33.70 s and `test_arch` 0.15 s passed).
+- Representative headless render with validation layers on (Hyperion linked against this
+  fresh Harmonia): `cornell_classic` at 320x240, 16 spp, `--output` EXR (662,585 bytes,
+  exit 0, 1.99 s): **0 Vulkan validation lines, 0 app error lines, 0 app warning lines**.
+
 ## Harmonia v1.2.3-pre-alpha (2026-12-26): prerelease
 
 Prerelease on top of v1.2.2-pre-alpha (code and test changes in commit `476a789`), released

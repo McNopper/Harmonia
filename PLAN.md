@@ -116,6 +116,14 @@ comes from three directions.
 3. **A technique from the research tracks** (sections 5.5 and 5.6). It is adopted only
    when it meets the adoption criterion and improves a measured value.
 
+**Open verification follow-ups after v1.2.3-pre-alpha (2026-12-27):**
+
+| Item | Trigger / policy | Action and acceptance |
+|------|------------------|-----------------------|
+| Cycles OpenPBR post-bump re-sweep (`hyp4`) | Open — not yet run after the v1.2.3 transport changes | Render Hyperion against **Blender 5.4-alpha** (hard requirement, never 5.3 or earlier) on the four OpenPBR Shader Playground views and official OpenPBR scenes into scene-referred EXRs after v1.2.3's per-closure bump/terminator `M_c` and per-channel AOV changes. Pre-v1.2.3 Cycles comparison numbers predate this change and must not be cited as current parity. Acceptance: recorded per-scene and per-AOV metrics, any remaining bias recorded under rule 1 above as a named defect, and the SSIM noise-floor calibration measured separately (never lower thresholds by eye). Cross-referenced from section 4 and Hyperion `PLAN.md` |
+| DN3-M4 ladder receipt (test #229 opt-in skip) | Opt-in receipt inputs required; intentional `GTEST_SKIP` in default `ctest` (contract in section 5.2) | Generate or supply a fresh `HARMONIA_DN3M4_DIR` ladder directory, run `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` with `HARMONIA_DN3M4_DIR` set and then `tools/dn3m4_receipt.py --dir <dir>`; record the numeric receipt result. Also close the recorded real-guide follow-up in section 5.2 |
+| Heavy consumer SMS/photon classes | On demand only (owner policy 2026-12-19) — never a release gate | Hyperion's slow `Sms`/`Photon` families and Theia's 15 `FrameFixture` tests stay excluded from release and default verification; tracked in Hyperion and Theia `PLAN.md` roadmaps and run only on bug investigation or explicit owner request |
+
 Dependency vulnerability scanning of the vcpkg manifests is wired into every lint job
 (2026-12-17): `tools/check_vcpkg_advisories.py` resolves the pinned dependency closure at the
 manifest's `builtin-baseline` (500 ports for the openimageio closure) and queries the OSV
@@ -349,6 +357,14 @@ A parity failure with a localized but not-yet-fixed cause, recorded here per §3
   same hard-material gaps (4/15 manifest pass; SSIM 0.84–0.95; `hist`/`relmse` fail on metals /
   transmission / dielectrics / subsurface / emission).
 
+**Post-v1.2.3 status note (2026-12-27):** the shared light-path AOV is built in both renderers,
+and v1.2.3-pre-alpha shipped per-channel pass weights plus Cycles per-closure bump/terminator
+`M_c` inside shared `evalBSDF`/`sampleBSDF`. The Cycles comparison numbers recorded earlier in
+this section and in `hyp3` predate that transport change and are historical only — they must
+not be quoted as current Cycles parity. The open re-measurement is the `hyp4` re-sweep in
+section 3's post-v1.2.3 verification table (Blender 5.4-alpha, scene-referred EXRs, unchanged
+manifest limits and noise-floor calibration).
+
 ### OpenPBR 1.2 switch-over
 
 The 1.2 specification is not released yet. The delta was read against the ASWF
@@ -512,6 +528,18 @@ At 16 samples the converging blend equals raw because there is no previous sampl
 to estimate a variance from. The remaining error of the constant-weight blend is a
 low-frequency history bias, not a loss of detail: its gradient energy at 4096 samples is
 0.998 and 1.0005 times that of the reference.
+
+**DN3-M4 production-scene ladder receipt (opt-in):** the component test
+`SceneOutputCopyPass_DN3M4ProductionSceneConvergence` consumes Theia raw `dragon_teapot`
+and `cornell_classic` accumulation EXRs at 16/64/256/1024/4096 samples from
+`HARMONIA_DN3M4_DIR/<scene>_raw_<spp>.exr`, writes the `raw`, `cw` (shipped constant-W) and
+`cv` (converging blend) arms under `out/`, and skips by design unless `HARMONIA_DN3M4_DIR`
+is set (default `ctest` must stay green without receipt inputs — this is why test #229 skips).
+Numeric curve acceptance lives in `tools/dn3m4_receipt.py --dir <dir>`. Open follow-ups:
+(1) run the receipt on a fresh post-v1.2.3 ladder directory once prepared and record its
+pass/fail result here; (2) replace the test's current flat `gNormal`/`gDepth` guide stand-in
+with a real-guide dump (recorded follow-up in the test header) so the convergence claim also
+holds under scene guides.
 
 ### 5.3 Interactivity track
 
