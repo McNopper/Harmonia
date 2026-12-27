@@ -15,10 +15,11 @@ Theia (real-time output). Conventions live in each repo's `AGENTS.md`.
 
 ## Why
 
-Today the only way to attribute rendered energy to a light path is **ON/OFF differencing** —
-re-render the scene with a source disabled and subtract. That is noisy (the difference of two
-Monte-Carlo renders), slow (a render per source per depth), and can only answer one question
-per run. This session needed ~20 such renders to localize one defect.
+Before this AOV, attributing rendered energy to a light path meant **ON/OFF differencing** —
+re-rendering the scene with a source disabled and subtracting. That is noisy (the difference
+of two Monte-Carlo renders), slow (a render per source per depth), and answers only one
+question per run (the original nook investigation needed ~20 such renders). With the AOV
+implemented below, the split comes from one render.
 
 A light-path AOV is **deterministic**: one render tags every contribution by its path component
 and writes it to separate channels. No differencing, no noise amplification, one readout that
@@ -36,13 +37,14 @@ answers *which lobe × direct/indirect* carries any pixel's energy. It is the ri
 
 ## The decomposition (Cycles-compatible)
 
-Eight buckets + two camera-ray buckets, matching Cycles' standard light passes so the split is
-directly comparable to a Cycles reference:
+**Eight buckets in all** — six surface light-pass buckets plus the two camera-ray buckets
+`environment` and `emit` — matching Cycles' standard light passes so the split is directly
+comparable to a Cycles reference:
 
 | bucket | meaning |
 |---|---|
-| `diffuse_direct` / `diffuse_indirect` | light landing on a diffuse first-surface, from a source directly / via ≥1 bounce |
-| `glossy_direct` / `glossy_indirect` | same for the glossy (metal + coat + fuzz specular) component |
+| `diffuse_direct` / `diffuse_indirect` | diffuse-class component (diffuse, diffuse transmission, fuzz/sheen) from a source directly / via ≥1 bounce |
+| `glossy_direct` / `glossy_indirect` | glossy-reflection component (dielectric specular reflection, metal, coat reflection) from a source directly / via ≥1 bounce |
 | `transmission_direct` / `transmission_indirect` | same for the dielectric transmission component |
 | `environment` | the camera ray reached the HDRI background |
 | `emit` | the camera ray reached an emissive surface directly |
@@ -55,15 +57,13 @@ the first surface's own BSDF continuation hitting the light. This is Cycles' rul
 (Cycles kernel/film/light_passes.h: `film_write_direct_light` selects `*_direct` while the path's
 bounce counter is 0 at the shaded vertex, `film_write_emission_or_background_pass` while it is 1
 at the light hit). MIS splits one integral between NEE and BSDF sampling, so both shares must
-land in the same bucket: the v1 rule routed the whole BSDF continuation to `indirect`, and the
-direct/indirect bucket ratios between the renderers then measured their MIS balance instead of
-their transport (meetmat nook against a content-matched Cycles, 2026-12-20: direct aggregate
-0.41x and indirect 1.97x while Combined read 0.957x). A camera ray that misses to the HDRI is
-`environment`; one that hits an emitter is `emit`. For a first surface carrying several
-closures (e.g. diffuse + coat), split `direct` by each lobe's fraction of `evalBSDF` (exact
-Cycles match). **Updated 2026-12-25:** both `direct` and `indirect` are now split per channel by
-Cycles' `pass_diffuse_weight` / `pass_glossy_weight` ratios (and `1 - wD - wG` for transmission),
-not a dominant-lobe tag. Hyperion's `<stem>_aov.exr` buckets are albedo-inclusive radiance (they
+land in the same bucket: routing a BSDF continuation wholesale to `indirect` makes bucket
+ratios measure MIS balance rather than transport (the pre-fix meetmat nook on 2026-12-20 read
+direct 0.41x and indirect 1.97x while Combined read 0.957x). A camera ray that misses to the HDRI is
+`environment`; one that hits an emitter or analytic panel directly is `emit`. Both `direct` and
+`indirect` are split per channel by Cycles' `pass_diffuse_weight` / `pass_glossy_weight` ratios
+(`wD`, `wG` from `evalBSDFPassWeights`, `wT = 1 - wD - wG` for transmission), never by a
+dominant-lobe tag. Hyperion's `<stem>_aov.exr` buckets are albedo-inclusive radiance (they
 sum to `Combined`), so against a Cycles multilayer EXR each bucket corresponds to Cycles
 `(Pass) × (Pass Color)` (and `Environment` / `Emission` directly), which reconstructs `Combined`
 per pixel to ~1.3e-5 median relative error.
@@ -105,10 +105,12 @@ external program record AOV_NOOK_LOCALIZATION_20261218.md, 2026-12-20).
     on solid exit includes the interior share routed through the BTDF). Glass reflection on a
     reflected direction is in the glossy lobe and glass refraction in transmission, matching
     Cycles' `CLOSURE_IS_GLASS` rule (`dot(sc->N, wo) > 0` → glossy).
-  - `evalBSDF` takes an optional trailing `int passComponentMask = -1`; default `-1` sets every
-    mask bit and evaluates every term in original order (bit-identical `f`). `evalBSDFPassWeights`
-    evaluates `fD`, `fG`, `fT` through the three masks and returns `wD = safe_divide(fD, fD+fG+fT)`,
-    `wG = safe_divide(fG, fD+fG+fT)` per channel — pure function, zero RNG, no lobe mirror.
+  - `evalBSDF` takes an optional trailing `int passComponentMask = -1` (after optional `meshNormal`
+    and `geoNormal`, both default 0); default `-1` sets every mask bit and evaluates every term in
+    original order (bit-identical `f`). `evalBSDFPassWeights` evaluates `fD`, `fG`, `fT` through the
+    three masks **passing the same `meshNormal` and `geoNormal` through** and computes per channel
+    `wD = fD / (fD+fG+fT)` and `wG = fG / (fD+fG+fT)` when `fD+fG+fT > 0`, else 0 for both (so `wT`
+    is then 1) — pure function in `shaders/bsdf.slang`, zero RNG, no lobe mirror.
 - Tagging points:
   - NEE (tri/sphere, analytic per light inside `evalAnalyticLightNEE`, env) uses shared
     `aovAccumNeeContribution`: at `depth == 0` weights come from `evalBSDFPassWeights` at that
@@ -130,67 +132,89 @@ external program record AOV_NOOK_LOCALIZATION_20261218.md, 2026-12-20).
 
 ### Hyperion — offline output
 
-- Write the eight buckets as extra layers in the output EXR (OpenImageIO is already linked; a
-  multilayer EXR carries them alongside beauty). CLI: `--aov` (default off).
-- **Validation:** `sum(buckets) == beauty` per pixel (AOV conservation) — a `BsdfMeasure_*` unit
-  test. This is the invariant that proves the split loses/duplicates nothing.
+- `--aov` (default off, parsed by Harmonia `CliParser`) with an OpenEXR `--output` path `<stem>.exr`
+  leaves `<stem>.exr` as the raw beauty and writes a separate **`<stem>_aov.exr`** via
+  `harmonia::presentation::ImageCapture::saveExrAov`: one OpenEXR with 27 float channels —
+  `Combined` (beauty) plus the eight buckets (`DiffDir`, `DiffInd`, `GlossDir`, `GlossInd`,
+  `TransDir`, `TransInd`, `Env`, `Emit`), RGB each, exposure-folded and divided by the capture
+  frame count so they average to `Combined`. A non-EXR output path fails
+  `sceneExrContainerViolation` instead of silently dropping channels.
+- **Validation:** `sum(buckets) == Combined` per pixel up to float rounding (conservation) and
+  bit-identical beauty with AOV on/off, gated by the real-shader GPU tests `BsdfMeasure_*` and
+  `AovLightPass_*` in `harmonia_component_tests` (not CPU-only unit tests).
 
 ### Theia — real-time output
 
-**Landed 2026-12-18 via the second-dispatch design.** The production megakernel's compile
-inputs are untouched (`Theia/shaders/gi.comp.slang` in Theia - the codegen
-cliff of `Theia/PLAN.md` known limitation 9 rejects any perturbation of that kernel); the
-AOV walk lives in `Theia/shaders/gi_aov.comp.slang`, compiled TOGETHER WITH `Theia/shaders/gi.comp.slang` as one
-module into its own `gi.comp.aovMain.spv` (a Theia-local custom command) and dispatched
-once per frame only when `--aov` / `GiPass::Config::aov` is set. The buckets live on their
-OWN descriptor set (`[[vk::binding(0, 1)]]`) in the host-readable layout Hyperion uses
-(8 × float4 per pixel, GPU_TO_CPU) - the production set-0 layout stays at its proven 36
-bindings because growing it flips the driver's pipeline JIT into a pathological regime
-(PLAN limitation 9) - and the shared capture (`AppOffscreen`) writes the identical
-`<stem>_aov.exr` through the identical `saveExrAov`. **Gated**: `SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy` runs 8
-frames and asserts every pixel's conservation flag is zero (the eight buckets sum to the
-walk's radiance on every frame) and the buckets are populated. The diagnostic kernel's
-first pipeline JIT is in the driver's slow class (~300 s measured; the cliff's true nature
-is quasi-unbounded JIT time, not a deadlock); the production kernel's JIT stays fast.
+**Landed via the second-dispatch design.** The production megakernel's compile
+inputs are untouched (`Theia/shaders/gi.comp.slang` — its sensitivity to codegen- and
+descriptor-layout-perturbation in NVIDIA's pipeline JIT is documented in Theia's `PLAN.md`);
+the AOV walk lives in `Theia/shaders/gi_aov.comp.slang`, compiled TOGETHER WITH
+`Theia/shaders/gi.comp.slang` as one module into `gi.comp.aovMain.spv` (Theia-local custom
+command) and dispatched once per frame only when `--aov` / `GiPass::Config::aov` is set.
+The buckets live on their OWN descriptor set (`[[vk::binding(0, 1)]]`) in the layout
+Hyperion uses (8 × float4 per pixel, GPU_TO_CPU) — the production set-0 layout stays at 36
+bindings — and the shared capture (`AppOffscreen`) writes the identical `<stem>_aov.exr`
+through `saveExrAov`. **Gated:** `Theia/tests/module/test_light_path_aov.cpp` checks the source
+contracts in every non-long run (section Tests below); GPU conservation is gated by
+`SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy` (part of Theia's 15 long
+`FrameFixture` tests — **on demand only per owner policy 2026-12-19, never a release gate**).
+The AOV kernel's first pipeline JIT can take minutes on this driver; the production kernel's
+JIT stays fast.
 
-**v1 scope (Theia): the buckets decompose the shared walk** — every contribution the
-shared `integrateSurface` makes inside `estimateGiSample` (emission, the three NEE sites,
-and the indirect continuations), folded per sample with the same weights as the radiance.
-The walk's environment miss is the light-source hit of the surface that spawned the ray, so
-the loop's surface counter selects `environment` (the camera ray itself), direct (the
-camera-visible surface's continuation) or indirect — not `state.depth`, which still holds
-the spawning vertex's index and labelled the first surface's direct sky light `environment`
-until 2026-12-20.
-Σ buckets == the GI term `main` adds (`(sumIndirect + sumEnvNee) / samples`) exactly in
-estimator-pure capture (the presentation firefly clamp is off there). Outside the v1
-decomposition, recorded for v2: the forward raster base (primary emission + raster
-direct), the ReSTIR DI/PT reservoir direct term, the path-reservoir/replay candidates
-(their compact records would have to carry buckets), and the primary env NEE that
-`estimateGiSample` computes outside `integrateSurface`. The default ReSTIR-PT
-configuration therefore shows walk-free buckets; the alignment readout runs the classic
-shared-estimator configuration (`--no-restir-pt --no-restir-pt-path`).
+**v1 scope (Theia): the buckets decompose the AOV walk's own shared-estimator path trace.**
+`aovMain` (`Theia/shaders/gi_aov.comp.slang`) rebuilds the primary surface (skipping background
+and matte pixels) and runs its own deterministic per-vertex loop (RNG stream `0xA0`) calling
+`integrateSurface` at each surface vertex with `state.aovEnabled = 1` and analytic-light NEE
+enabled for `depth != 0` (primary analytic direct light belongs to the raster forward pass).
+Continuation misses follow Hyperion's miss rule using the loop's local `depth` counter
+(number of surfaces spawned through, pass-throughs excluded): `depth == 0` (the camera ray
+itself, after opacity pass-throughs) goes to `environment`, otherwise the hit is a
+light-source hit routed through `aovAccumLightHitW` (`depth <= 1` → direct else indirect).
+The eight buckets decompose **`aovMain`'s `state.radiance`** — not `main`'s
+`(sumIndirect + sumEnvNee)` and not the production ReSTIR-PT estimate. Conservation is checked
+per pixel per frame as `|sum(buckets) - state.radiance| <= 1e-3 * max(|state.radiance|, 1)` per
+channel, with a flag (`0` ok, `1` violated) accumulated into bucket 0's spare `.w` across
+frames. Because `aovMain` runs this walk itself, its buckets do **not** depend on ReSTIR mode
+flags (`--no-restir-pt` is not needed to populate them). Outside the v1 decomposition, for v2:
+the forward raster base (primary emission + raster direct), the ReSTIR DI/PT reservoir terms,
+buckets on reservoir/replay candidates, and any primary terms outside `integrateSurface`.
 
 ## Tests
 
-- **Unit** (`BsdfMeasure_*`, `AovLightPass_*`, `BsdfSamplerConsistency_*` real-shader GPU tests):
-  AOV conservation (`Σ buckets == beauty`); exact per-bucket weighted routing with RGB weights
+- **Harmonia real-shader GPU tests** (in `harmonia_component_tests`, not CPU unit tests;
+  `tests/component/test_bsdf_measure.cpp`, `tests/component/test_aov_light_pass.cpp`,
+  `tests/component/test_bsdf_sampler_consistency.cpp`): AOV conservation (`Σ buckets == beauty`
+  within rounding); exact per-bucket weighted routing with RGB weights
   (`BsdfMeasure_AovConservationAndRouting`); AOV on/off bit-identity of radiance/throughput/RNG and
   depth-0 pass-weight invariance past depth 0 (`AovLightPass_IntegrateSurfaceIsBitIdenticalAndConserving`);
   masked `evalBSDF` partition completeness and Cycles lobe classes including diffuseTrans and
   transmission-only directions (`AovLightPass_EvalWeightsAndNeeRoutingMatchCyclesClasses`).
-- **Host contracts (Theia, `Theia/tests/module/test_light_path_aov.cpp`)**: the `aovEnabled` word keeps the
-  dead `restirPtEnabled` slot (offset 216, block 256 bytes); the shader gates its writes on
-  exactly that word and writes all eight buckets.
-- **GPU**: Theia AOV == Hyperion AOV for the same scene/seed (shared estimator → by construction;
-  assert it to catch renderer-integration drift). The v1 comparison runs the classic
-  shared-estimator configuration (§Theia).
-- **Parity**: Hyperion AOV == Cycles AOV for the Blender 5.4 (`fd544825489a`) reference built from
-  the Aether OpenPBR TOML (`cycles_fd544_aligned_20261225`, v3 builder with documented W1–W4
-  Cycles-side workarounds; never the pinned 2026-12-03 f93 export). Precondition: the Cycles
-  export must render the same object set as the Hyperion scene (non-hidden USD prims; author-hidden
-  `primvars:arnold:visibility = 0` objects excluded in both). Compare albedo-inclusive buckets
-  against Cycles `pass × Color` (and `Environment`/`Emission`) per component AND the direct/indirect
-  aggregates, with Cycles two-seed ratios reported alongside as the variance floor. Note the
+- **Theia source-contract tests** (`Theia/tests/module/test_light_path_aov.cpp`, 5 tests in
+  the non-long module selection `TheiaAovBucketContract` ×3 and `TheiaAovModuleContract` ×2):
+  `AovBuckets` has the eight `float3` fields in the documented order;
+  `Theia/shaders/gi_aov.comp.slang` writes all eight into `t_aovBuckets[aovBase + 0u..7u]` with
+  no ninth write; bucket 0's `.w` carries the conservation flag against `state.radiance` while
+  buckets 1–7 write `.w = 0.0`; `Theia/shaders/gi_aov.comp.slang` declares **no**
+  `[[vk::push_constant]]` of its own (it shares `Theia/shaders/gi.comp.slang`'s block); and its walk
+  sets `state.aovEnabled`, initializes
+  `state.aov = aovEmpty()` and `state.radiance = 0.0` and never assigns `state.radiance` after
+  initialization. The earlier offset-216 push-word description was stale and is removed.
+- **GPU frame conservation (on demand)**: Theia's
+  `SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy` (in the long `FrameFixture`
+  class — on demand only per owner policy 2026-12-19, never a release gate) runs frames and
+  asserts the conservation flag is zero on every pixel and buckets are populated. Theia AOV ==
+  Hyperion AOV for the same scene/seed on a matching object set is a cross-renderer check for
+  integration drift; `aovMain` already walks the classic per-vertex shared estimator.
+- **Parity against Cycles (open post-v1.2.3 — do not claim green)**: pre-v1.2.3 AOV comparisons
+  were measured (the nook ratio above), but they predate v1.2.3's per-closure bump/terminator and
+  per-channel AOV changes. The open post-bump Cycles re-sweep (`hyp4` in `PLAN.md`, section 3) has
+  **not** been run after v1.2.3. Reference: Blender 5.4 Alpha or newer (target reference build
+  `fd544825489a`, from `cycles_fd544_aligned_20261225` v3 builder with documented W1–W4 Cycles-side
+  workarounds — never Blender 5.3, and never the pinned 2026-12-03 f93 export as current parity).
+  Precondition: Cycles renders the same object set as Hyperion (author-hidden
+  `primvars:arnold:visibility = 0` objects excluded in both, matching UDIM tiles). Compare
+  albedo-inclusive buckets against Cycles `pass × Color` (and `Environment`/`Emission`) per
+  component AND direct/indirect aggregates, with Cycles two-seed ratios as variance floor. The
   medium-walk depth boundary above still applies to camera-visible SSS-walk exits.
 
 ## Scope / order
@@ -200,14 +224,17 @@ shared-estimator configuration (`--no-restir-pt --no-restir-pt-path`).
 2. Hyperion: multilayer-EXR writer + `--aov`. — done
 3. Theia: bucket output + `aovEnabled` (buffer + shared EXR writer; §Theia for the v1 scope).
    Landed 2026-12-18 as the `aovMain` second dispatch - the production kernel untouched.
-4. Compare against a Cycles AOV export (the original option-1 ask) to close the loop.
+4. Compare against a Cycles AOV export (the original option-1 ask) to close the loop — **open
+   for post-v1.2.3 transport (`hyp4`, Blender 5.4 Alpha or newer, scene-referred EXRs)**; pre-v1.2.3
+   AOV comparisons are historical only.
 5. v2: carry buckets through the reservoir/replay records and tag the raster base and the
    out-of-band primary terms (§Theia).
 
 ## Note on Cycles AOVs (the comparison side)
 
-To validate the split against ground truth, Cycles can emit the same passes from the meetmat
+To validate the split against ground truth, Cycles emits the light passes from the meetmat
 reference: **View Layer Properties → Passes → Light** (Diffuse/Glossy/Transmission Direct+Indirect,
 Environment, Emit) → **Output → Multilayer EXR** at the identical camera / 320×180 / 256spp / seed.
-That export is the reference the parity comparison targets, and is independent of building this
-feature — it can be produced as soon as Blender is at hand.
+Always use **Blender 5.4 Alpha or newer** (never 5.3 or earlier). The reference export named above
+(`cycles_fd544_aligned_20261225`) already exists for pre-v1.2.3 comparisons; post-v1.2.3 Cycles AOV
+re-rendering is part of the open `hyp4` sweep.

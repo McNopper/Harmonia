@@ -1,6 +1,7 @@
 # Release notes
 
-Notes exist for v1.1.0-pre-alpha, v1.0.0-pre-alpha, v1.0.0, v0.12.0 and v0.9.0. The complete list of releases is in
+Notes of recent releases, newest first (local post-tag commits, when present, are recorded
+separately under Unreleased below). Older notes and the complete list of releases are in
 [PLAN.md](PLAN.md), section 9.
 
 ## Unreleased (post-v1.2.3-pre-alpha, local on main after tag v1.2.3-pre-alpha)
@@ -20,6 +21,13 @@ Committed locally after the v1.2.3-pre-alpha tag; not part of that tag.
   `hyp4` re-sweep on Blender 5.4-alpha (with an explicit note that pre-v1.2.3 Cycles numbers
   are historical only), the opt-in DN3-M4 ladder receipt (`#229`) and its real-guide
   follow-up in section 5.2, and the on-demand-only pointer to consumer SMS/photon classes.
+- Documentation consolidation across current sections of `README.md`, `AGENTS.md`,
+  `LIGHT_PATH_AOV_DESIGN.md` and `PLAN.md` (with `Hyperion`, `Theia` and `Aether` docs): removes
+  duplicate blocks and corrects outdated or contradictory statements (stale BSDF/Chiang
+  descriptions, superseded AOV push-word/scope claims, `472 = 471 + 1` #229 skip accounting,
+  `--indirect-ambient` shader-unused status, effective 1024x768 renderer defaults, release/tag
+  and hosted-CI prerelease rules). Published release-note sections and section 9 release
+  history are untouched.
 
 ### Verification (2026-12-27, validation layers on)
 - Cppcheck 2.23.0 with CI flags (`--enable=warning,portability --inline-suppr` on `src` and

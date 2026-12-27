@@ -142,8 +142,9 @@ renderer switches (for example `--sms-mode`, `--no-restir-pt`, `--no-taa`). An
 argument that does not start with a dash also names the scene. A flag that neither
 Harmonia nor the renderer knows stops the program with an error (exit code 2).
 
-The defaults are the values of `AppConfig` in `src/harmonia/app/AppConfig.hpp`. The two
-renderer applications set the window to 1024 by 768 pixels.
+The defaults below are the effective defaults of both renderer applications: `AppConfig` in
+`src/harmonia/app/AppConfig.hpp` defaults to 1920×1080, which both renderer `main` functions
+override to `kDemoWidth` × `kDemoHeight` (1024×768) before `CliParser` runs.
 
 ### Scene, output and resolution
 
@@ -152,8 +153,8 @@ renderer applications set the window to 1024 by 768 pixels.
 | `--scene <path>`, `-s <path>` | `cornell_classic` | The scene to load. The path is resolved as described under [Scene loading](#scene-loading) |
 | `<path>` (argument without a flag) | | Also names the scene; the last one given wins |
 | `--output <file>`, `-o <file>` | none | Headless capture: no window is shown, the image is rendered, written to the file and the program exits. See [Offscreen capture](#offscreen-capture). There is no `--offscreen` flag |
-| `--width <n>` | 1920 | Width of the window and of the rendered image, in pixels. A value below 1, or one that does not parse, becomes 1 |
-| `--height <n>` | 1080 | Height, handled like the width |
+| `--width <n>` | 1024 | Width of the window and of the rendered image, in pixels. A value below 1, or one that does not parse, becomes 1 |
+| `--height <n>` | 768 | Height, handled like the width |
 | `--validation` | on | Enable the Vulkan validation layers (the default). Context creation fails when `VK_LAYER_KHRONOS_validation` is not installed |
 | `--no-validation` | | Disable the validation layers. The validation layers stay on for every test, tool and parity run; this flag exists for interactive use on a machine without the layer |
 
@@ -170,6 +171,7 @@ These flags take effect together with `--output`.
 | `--start-seconds <s>` | derived | First captured time, in seconds (0 or greater). When not given, the time is N divided by the animation frame rate, where N is `--frame` |
 | `--shutter <f>` | 0 | Motion blur for a sequence: the fraction of one frame interval during which the shutter is open (0.5 is a 180 degree shutter). Each accumulated frame of an output frame then renders at its own time inside the exposure. Requires `--sequence-frames`, `--time-samples` of at least 2, and at least as many `--offscreen-frames` as `--time-samples`. Values outside 0 to 1 are rejected |
 | `--time-samples <n>` | 1 | Number of times per output frame at which the accumulation frames are spread over the open shutter. Each needs one accumulation frame. Values above 1 require `--shutter` greater than 0 |
+| `--aov` | off | Also write `<stem>_aov.exr` for an OpenEXR `--output` path: a 27-channel EXR with `Combined` (raw beauty) and the eight light-path buckets. See the capture rules below and [LIGHT_PATH_AOV_DESIGN.md](LIGHT_PATH_AOV_DESIGN.md) |
 
 For `--offscreen-frames`, `--sequence-frames`, `--frame`, `--frames-per-flip`,
 `--time-samples`, `--rng-seed`, `--denoiser-iterations`, `--capture-every-ms`,
@@ -191,6 +193,20 @@ frames into the HDR image and saves it:
   image. `--no-postfx` overrides the opt-in and forces the raw path.
 - The lens glare is in the PNG of a capture that asks for it with `--glare`, and in
   no EXR: the glare is computed after the EXR was written.
+- With `--aov` and an OpenEXR `--output` path `<stem>.exr`, the primary `<stem>.exr` is written
+  unchanged and a second multilayer file `<stem>_aov.exr` is saved through
+  `ImageCapture::saveExrAov`: 27 float RGB channels — `Combined` (the raw beauty) plus eight
+  albedo-inclusive buckets (`DiffDir`, `DiffInd`, `GlossDir`, `GlossInd`, `TransDir`,
+  `TransInd`, `Env`, `Emit`), averaged over the capture's accumulation frames so they sum to
+  `Combined`. The buckets use per-channel `float3` pass weights `wD` and `wG` from
+  `evalBSDFPassWeights` (`wT = 1 - wD - wG`, `shaders/aov_types.slang`) and Cycles' light-pass
+  rule on light-source hits (`aovAccumLightHitW` / `aovAccumEmissionW`): `direct` when no
+  surface intervenes between the camera-visible surface and the light, `indirect` otherwise.
+  A camera-ray miss to sky goes to `environment` and a camera-ray emitter/panel hit to `emit`.
+  The estimator is bit-identical with AOV on or off. A non-EXR output extension is refused
+  because `saveExrAov` writes an OpenEXR container. In Theia the buckets decompose the `aovMain`
+  second dispatch's own shared-estimator walk (not the raster base or ReSTIR reservoir terms).
+  Design and scope: [LIGHT_PATH_AOV_DESIGN.md](LIGHT_PATH_AOV_DESIGN.md).
 - The capture runs at below-normal CPU priority so the desktop stays usable. A warning
   is logged when a device-local memory heap is above 90 percent of its budget.
 - If a frame fails, the capture stops with exit code 1; frames of a sequence that were
@@ -198,9 +214,10 @@ frames into the HDR image and saves it:
 
 ### Animation capture
 
-An animated scene needs `--sequence-frames` with `--output`. Hyperion warns when an
-animated scene is captured without it, because the accumulation restarts at every frame
-and the result is a single-sample image of the last animation frame.
+An animated scene needs `--sequence-frames` with `--output`. Both renderers warn when an
+animated scene is captured with `--output` without it (`Hyperion/src/demo/Application.cpp` and
+`Theia/src/demo/Application.cpp`), because the accumulation restarts at every tick and the result
+is a single-sample image of the last animation frame.
 
 For output frame k, all accumulation frames render the same animation state:
 
@@ -242,7 +259,7 @@ on, with a four-digit frame index.
 | `--frames-per-flip <n>` | 1 | Accumulation frames rendered per swapchain flip. With 1 every rendered frame is presented. A higher value lets the displayed image converge faster on a still camera, at the cost of flip rate and input latency. Values below 1 become 1. Every 300 rendered frames a `pacing:` log line reports rendered frames and flips |
 | `--no-postfx` | off | Turn off every post-processing stage: the shared denoiser and the lens glare here and TAA in Theia. The window then shows the raw estimator result, the same image a capture produces |
 | `--display-overlay` | off | Draw the post-tone-mapping display renderer into the window after the tone-mapped image. The only one provided clears the window to flat green, so the flag tests the presentation path without a renderer. A scene can request it with `post_tonemap.renderer = "green_screen"` |
-| `--indirect-ambient <f>` | 0.0 | Strength of an indirect ambient term that Theia adds to the displayed image (scene-referred linear units). It changes the image, so it stays at 0 for parity captures. Hyperion does not read it |
+| `--indirect-ambient <f>` | 0.0 | Accepted by the shared parser and stored in Theia's `ForwardRenderer` (clamped to 0 or more) into push-constant `presentationParams.x`, which no Theia shader reads; it does not change the image. Hyperion ignores it |
 | `--ibl-diffuse-resolution <n>` | 256 | Stored in the configuration; no code reads it, the flag has no effect |
 
 ### Denoiser
@@ -563,6 +580,7 @@ parameters, so both renderers derive the same values:
 | Up | The up direction of the rotation, else (0, 1, 0) |
 | Vertical field of view | `vertical_field_of_view`, else 39.1 degrees |
 | Exposure | `ev100` when the scene gives it, else the default physical camera (f/8, 1/100 s, ISO 100). Every sample's radiance is multiplied by the photographic calibration `1 / (1.2 × 2^EV100)`, evaluated once in `utils::ColorSpace::ev100ToExposure`: a luminance of 1.2 nits is the scene-referred value 1.0 at EV100 = 0. This is the conversion the OpenPBR Surface specification refers to (Lagarde 2014) and the family's single exposure convention; a tool that reproduces a render elsewhere applies the same factor instead of the renderer changing its constant |
+| Thin lens | `lens_radius` and `focus_distance` in the `[camera]` table or a camera preset: `lens_radius` in metres (default 0 = pinhole camera); `focus_distance` in metres (default camera-to-target distance). `SceneLoader` stores `cameraLensRadius`/`cameraFocusDistance` and `CameraAssembly` passes them into `Camera::Params` (`src/harmonia/renderer/CameraAssembly.cpp`); Aether validates `lens_radius >= 0` and `focus_distance > 0` |
 | Near and far plane | Derived from the distance between camera and target |
 
 A camera bound to a node (`[camera] node = "<id>"`) is placed from that node's evaluated
@@ -570,9 +588,13 @@ transform at every animation tick.
 
 ## Material model — OpenPBR Surface v1.1.2
 
-The shared `shaders/bsdf_shared.slang` implements the full OpenPBR 1.1.2 layer stack,
-used by both renderers. This section describes the implementation; the renderer READMEs
-link here.
+The shared OpenPBR 1.1.2 BSDF (`evalBSDF`, `pdfBSDF`, `sampleBSDF`, `evalBSDFPassWeights` in
+`shaders/bsdf.slang`, built on `shaders/bsdf_shared.slang` layer primitives, which `bsdf.slang`
+re-exports) is used identically by both renderers. This section describes the implementation;
+the renderer READMEs link here. Conformance is tested by executing these shipped Slang shaders
+on GPU in Harmonia's `harmonia_component_tests` (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`,
+`AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture`;
+see [Testing](#testing)).
 
 Conductor reflectance uses the OpenPBR generalized-Schlick **F82-tint** model
 (`base_color` = F0, `specular_color` = the 82° tint); specular/coat microfacets use GGX
@@ -617,9 +639,11 @@ is the first row of an image file and nothing flips the image; the bitangent of 
 frame is N × T, so the +Y of a normal map points toward the last row of the file. A vertex
 without texture coordinates samples at (0, 0).
 
-One rule of the shared material code is not that of OpenPBR and stands with its measured
-state among the known limitations of `PLAN.md`: an emitter that is not a light source is seen by
-camera rays and after a perfect mirror bounce only.
+Textured emissive materials are the one special case of light sampling: no constant radiance
+stands for a texture, so they are excluded from constant-radiance NEE and their textured
+emission is carried by BSDF hits at every depth (unbiased, usually noisier; see [Analytic
+lights](#analytic-lights) and the known limitations in `PLAN.md`). Every emitter is still a
+light source; the pre-1.1.0 `emission_as_light_source` switch is gone.
 
 `transmission_weight` mixes the opaque and translucent dielectric substrates at every value in
 `[0,1]`; the primary dielectric reflection sits above their mixture. Only full transmission on an
@@ -710,8 +734,12 @@ through `evalBSDF`.
 
 For a **solid exiting** hit (spec lines 1421–1433), only dielectric transmission is dimmed and
 roughened by coat/fuzz. Base reflection uses raw base roughness and the uncoated internal Fresnel
-ratio; it receives no coat darkening, directional attenuation, or fuzz attenuation. The exterior
-coat contributes no eval/PDF/selection event. Interior transmission receives one absorption
+ratio; it receives no coat darkening, directional attenuation, or fuzz attenuation. Dielectric
+reflection uses the two-Fresnel solid-exit split: the `transmission_weight + subsurface_weight`
+share reflects with untinted internal `F(eta_trans)` (TIR-capable) and the remaining
+`specularWeight − (transmission_weight + subsurface_weight)` share with `specular_color · F(eta_opaque)`
+at the non-inverted exterior IOR ratio, so the two shares sum to `specularWeight` and stay bounded
+under TIR (`shaders/bsdf.slang`). The exterior coat contributes no eval/PDF/selection event. Interior transmission receives one absorption
 passage at `-dot(transmitted_direction, coat_normal)`, matching Adobe's inside-branch oracle,
 never an exterior incoming passage. The inside fuzz reflection receives one coat-absorption
 passage, following the spec's tint statement. Thin-walled materials stay on their existing path.
@@ -764,9 +792,10 @@ is white for a deeper medium, where the walk realizes the color over the distanc
 traveled (extinction = −ln(color) / depth).
 
 **Diffuse** is the Fujii model. Specular and coat reflection lobes are sampled with bounded VNDF
-sampling (Eto and Tokuyoshi 2023), with `GGX_VNDF_PDF` restricted to the exact bounded cap
-support. Solid rough refraction is sampled with standard unbounded VNDF (Heitz 2018,
-`sampleGGX_VNDF_Unbounded`, matching Cycles `microfacet_ggx_sample_vndf`) paired with
+sampling (Eto and Tokuyoshi 2023), with `GGX_VNDF_PDF` gated to exact stretched-cap support
+`o_z > -b`. Solid rough refraction is sampled with standard unbounded VNDF (Heitz 2018,
+`sampleGGX_VNDF_Unbounded` with matching `ggxVndfPdfUnbounded` via `transmissionPdf`,
+matching Cycles `microfacet_ggx_sample_vndf`) paired with
 `transmissionPdf`: the bounded half-vector cap excludes microfacet normals that refract into
 valid transmitted directions (0.1–3% of BTDF energy), whereas outside-cap reflected energy is
 identically zero. Thin-film dielectric interfaces pair the same Airy reflectance `F` on
@@ -782,6 +811,20 @@ integrator, a ray passes through the surface with probability 1 − opacity and 
 without an interaction that counts as a bounce. Shadow rays return the product of
 (1 − opacity) over all crossings, so a partially transparent surface casts a lighter
 shadow.
+
+**Bump and shadow terminator (Cycles fd544).** Bump/normal-map and smooth-normal shadow
+terminator handling follows Cycles fd544's per-closure model inside `evalBSDF` and `sampleBSDF`:
+`bumpShadowTerm` (Cycles `bump_shadowing_term`) gives the per-lobe multiplier `M_c` and
+`maybeEnsureValidSpecularReflection` rotates specular microfacet normals `Nb` (and coat `cNb`)
+toward the geometric normal `Ng` when needed (helpers in `shaders/bsdf_shared.slang`). Harmonia
+forms one symmetric effective BSDF `f_eff` shared identically by evaluation (`evalBSDF`, used at
+every NEE site too) and by continuation weights (`sampleBSDF` weight `f_eff·cos / pdf`), while
+`pdfBSDF` stays the exact continuous proposal density in the matching valid microfacet frames.
+So balance-heuristic MIS pairs the same integrand on both techniques, and no outer scalar factor
+(the former Chiang 2019 `shadowTerminatorFactor`) multiplies throughput after MIS. Callers pass
+the unperturbed smooth mesh normal `meshNormal` (`sd->N`) and raw outward `geoNormal` (`sd->Ng`)
+to `evalBSDF`/`pdfBSDF`/`sampleBSDF`/`evalBSDFPassWeights`; both optional trailing arguments
+default to 0, which makes every `M_c` exact 1 and is bit-identical to the legacy BSDF.
 
 **Dielectric sidedness.** A hit carries the geometric normal as it comes from the
 winding of the triangle, pointing outward. It is never turned to face the ray. Shading
@@ -815,11 +858,11 @@ comparisons and explicitly named differential diagnostics. Parameter names follo
 | `common.slang` | Re-exports the GPU types. Each renderer shadows it with its own copy that adds renderer bindings |
 | `math.slang` | Sampling, GGX and micrograin helpers, tangent frames, VNDF sampling |
 | `rng.slang` | Owen-scrambled Sobol' sampler |
-| `bsdf_shared.slang` | OpenPBR layer primitives: lobe weights, Fresnel, thin film, sheen, microfacet energy compensation |
+| `bsdf_shared.slang` | OpenPBR layer primitives: lobe weights, Fresnel, thin film, sheen, microfacet energy compensation, unbounded Heitz VNDF pdf helper, and Cycles fd544 bump/terminator helpers (`bumpShadowTerm`, `maybeEnsureValidSpecularReflection`) |
 | `bsdf.slang` | Layer assembly: `evalBSDF`, `pdfBSDF`, `sampleBSDF` |
 | `surface.slang` | Builds the OpenPBR surface frame at a hit (texture maps, tangent frame, back-face logic) |
 | `medium_walk.slang` | Per-event math of the volumetric random walk; each renderer drives its own walk loop |
-| `path_integrator.slang` | The shared surface estimator: emission guard, next-event estimation for emissive triangles and the environment, MIS, BSDF continuation, Russian roulette. The guard adds the emission of a hit emitter unless next-event estimation covers it: on a camera ray, after a perfect mirror bounce and in a scene without sampled emitters it is always added; a textured emitter, which no constant radiance can stand for and which is therefore outside the emissive list, is carried by those paths alone |
+| `path_integrator.slang` | The shared surface estimator: stochastic opacity gate (one `presenceRoll` per point and sample; pass-through consumes no bounce and evaluates nothing else), matte-holdout check, guarded emission, next-event estimation for emissive triangles/spheres, analytic point/spot/directional/rect lights (`evalAnalyticLightNEE`) and environment, MIS, BSDF continuation with per-lobe `M_c`, and Russian roulette from `kRRMinDepth` (3). Emission never terminates the path: `evalEmissionGuarded` adds it on camera rays (`depth == 0`), after delta/specular bounces, when no emissive triangles are sampled, or for textured emitters at every depth; untextured NEE-sampled emitters leave other direct hits to NEE. Parallel light-path AOV tagging runs behind `aovEnabled` without touching radiance, throughput, seed or sampling |
 | `env_sample.slang`, `env.slang` | Environment-map lookup and importance sampling through a separable CDF |
 | `accumulation.slang` | Running average of the HDR image |
 | `denoiser.slang` | The A-SVGF denoiser |
@@ -1034,6 +1077,13 @@ where the row says so, the feature bit is supported. The flag is a member of
 | `VK_KHR_shader_quad_control` | `shaderQuadControlSupported` | Quad operations in compute and ray-tracing shader stages |
 | `VK_KHR_pipeline_binary` | `pipelineBinarySupported` | The pipeline binary cache below |
 
+Of the four subgroup/quad extensions at the end of the table above
+(`VK_KHR_shader_subgroup_rotate`, `VK_KHR_shader_maximal_reconvergence`,
+`VK_KHR_shader_subgroup_uniform_control_flow`, `VK_KHR_shader_quad_control`), none is used by
+renderer shaders today (`subgroup_bench_scan` uses core `WavePrefixSum`, not these extensions);
+they are enabled only when advertised. The current shader toolchain is Slang 2026.23.1
+(Vulkan SDK 1.4.370.0), not the older 2026.17 build.
+
 The NRD configuration additionally has one proven core requirement, not a vendor extension:
 `shaderStorageImageWriteWithoutFormat` is probed and enabled when advertised, with
 `DeviceContext::shaderStorageImageWriteWithoutFormatSupported` recording the result. The isolated
@@ -1042,9 +1092,6 @@ and internal-pool format, including `VK_FORMAT_A2B10G10R10_UNORM_PACK32`, the Vu
 NRD's R10 normal/roughness guide, and RGBA16 2.5D screen motion. Its native pipeline/dispatch
 tests and the separate `NrdGuidePipeline` packing/composition tests do not make either facility
 a production rendering backend.
-
-No shader in Harmonia uses these four capabilities. Slang 2026.17 exposes no intrinsic
-for the rotate operation.
 
 The memory allocator (VMA) is created with
 `VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT` and
@@ -1151,7 +1198,7 @@ keeps the luminance is not detected.
 | Compare directories of renders that already exist | `tools/validate_renders.py` |
 | Compare two images | `tools/compare_renders.py` |
 | Compare two animated sequences | `tools/compare_sequences.py` |
-| Check that runs produce no validation message and no application error | `tools/check_vulkan_validation.py` |
+| Check that runs produce no validation message and no app warning/error (default gate: 60 runs = 15 manifest scenes × 2 renderers × plain and `--glare`, validation on; 60/60 clean on v1.2.3-pre-alpha) | `tools/check_vulkan_validation.py` |
 | Check that a capture never contains denoised pixels | `tools/test_denoiser_contract.py` |
 
 The scene set and the limits are in `tools/validation_manifest.toml`.
@@ -1166,14 +1213,23 @@ ctest --test-dir build -LE analysis            # without the analysis tests
 | Suite | Executable | Content |
 |-------|------------|---------|
 | Unit | `harmonia_unit_tests` | CPU only, no Vulkan: color spaces, tone mapping, command-line parsing, camera assembly, math, RNG, geometry, device-fault file names |
-| Component | `harmonia_component_tests` | Vulkan objects and passes on one shared device context: buffers, images, command pools, accumulation, denoiser, SMS kernels and queue, deformation, pipeline binary cache, TLAS refit |
+| Component | `harmonia_component_tests` | Vulkan objects, shaders and passes on one shared device context: buffers, images, command pools, accumulation, denoiser, SMS kernels and queue, deformation, pipeline binary cache, TLAS refit, and the real-shader GPU OpenPBR/AOV/bump-terminator conformance suites (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture` in `tests/component/test_openpbr_conformance.cpp`, `tests/component/test_bsdf_sampler_consistency.cpp`, `tests/component/test_aov_light_pass.cpp`, `tests/component/test_bump_terminator.cpp`, `tests/component/test_rect_light_mis.cpp`, `tests/component/test_thin_smooth_sample.cpp`) |
 | Integration | `harmonia_integration_tests` | Full context creation with a window: context, scene loading, IBL encoding, frame completion, capture failures |
 | Analysis (ctest label `analysis`) | scripts | `test_tidy`, `test_arch`, `test_dead`, `test_compare_metrics`, `test_compare_sequences` |
 
 The component and integration suites skip their tests when no Vulkan device is
 available; a skipped test is not a pass. Every test is registered with `RUN_SERIAL`, so
 `ctest -j` does not run tests in parallel. That covers one `ctest` call only: run one
-repository's suite at a time, and never together with a render.
+repository's suite at a time, and never together with a render. Validation layers
+(`VK_LAYER_KHRONOS_validation`) are on by default in context creation and test fixtures.
+
+Current full-suite baseline (v1.2.3-pre-alpha and later local tree): **472 registered tests —
+471 pass and 1 skips intentionally** (CTest prints `100% tests passed out of 472`, exit 0).
+The one skip is #229 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` in
+`tests/component/test_scene_output_copy_pass_dn3m4.cpp`: it calls `GTEST_SKIP` by design unless
+`HARMONIA_DN3M4_DIR` names a prepared ladder directory, so default `ctest` stays green without
+receipt inputs. Numeric ladder acceptance is not in `ctest` alone — it runs through
+`tools/dn3m4_receipt.py --dir <dir>` (see [tools/README.md](tools/README.md)).
 
 **Discipline.**
 
@@ -1447,7 +1503,7 @@ color management, and tonemapping stages are based on:
 |----------|-----------|
 | [Physically Based Rendering: From Theory To Implementation, 4th ed.](https://www.pbrt.org/) (Pharr, Jakob, Humphreys) | Path-integrator estimator, BSDF sampling, MIS, area-light NEE, environment importance sampling |
 | [Veach — "Robust Monte Carlo Methods for Light Transport Simulation" (1997)](http://graphics.stanford.edu/papers/veach_thesis/) | Multiple Importance Sampling (balance heuristic) used in `path_integrator.slang` |
-| [Hanika — "Hacking the Shadow Terminator" (Ray Tracing Gems II, Ch. 4, 2021)](https://jo.dreggn.org/2021_terminator.pdf) | Position-lift terminator fix — evaluated; not adopted (a lift needs a per-object offset to avoid over-lifting flat surfaces); per-lobe bump/terminator handling runs inside shared `bsdf.slang` |
+| [Hanika — "Hacking the Shadow Terminator" (Ray Tracing Gems II, Ch. 4, 2021)](https://jo.dreggn.org/2021_terminator.pdf) | Position-lift terminator fix — evaluated; not adopted (a lift needs a per-object offset to avoid over-lifting flat surfaces); per-lobe bump/terminator handling runs inside shared `shaders/bsdf.slang` (`evalBSDF`/`sampleBSDF`) |
 | Conty Estevez, Lecocq & Stein — "A Microfacet-Based Shadowing Function to Solve the Bump Terminator Problem" + Blender Cycles fd544 kernel/closure/bsdf.h (`bump_shadowing_term`), kernel/closure/bsdf_util.h (`ensure_valid_specular_reflection`) | Per-closure `M_c` (GGX `G` softening + `<0` wedge for diffuse class; `<0` wedge for microfacet) and microfacet normal lift toward `Ng`, applied symmetrically inside `evalBSDF`/`sampleBSDF` (unbiased effective BSDF, MIS-consistent, parameterized by unperturbed `meshNormal` and `geoNormal`); ported in `shaders/bsdf_shared.slang`, supersedes the former outer Chiang 2019 scalar |
 
 ### Sampling

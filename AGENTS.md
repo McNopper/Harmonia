@@ -86,8 +86,9 @@ renderers are described in
 - **Material model.** OpenPBR Surface 1.1.2 is the standard and MaterialX (`mx_*`
   functions) its reference implementation. Parameter names follow OpenPBR; the
   shadow-terminator and bump/normal-map handling follows Cycles fd544's per-closure
-  `bump_shadowing_term` and `maybe_ensure_valid_specular_reflection` (ported in
-  `bsdf_shared.slang`, active when the caller supplies `meshNormal`). It is applied
+  `bump_shadowing_term` and `maybe_ensure_valid_specular_reflection` (helpers in
+  `shaders/bsdf_shared.slang`, active when the caller supplies `meshNormal`; entry points
+  `evalBSDF`/`pdfBSDF`/`sampleBSDF`/`evalBSDFPassWeights` in `shaders/bsdf.slang`). It is applied
   inside `evalBSDF`/`sampleBSDF` as one symmetric effective BSDF `M_c` (never as an outer
   scalar on throughput after MIS), and `pdfBSDF` stays the exact continuous sampler
   proposal density in the matching valid microfacet frames. Every caller that shades a
@@ -97,6 +98,12 @@ renderers are described in
   (`sd->Ng`) to the shared BSDF entry points; keep the sites in sync. A zero `meshNormal`
   is an exact no-op (bit-identical legacy BSDF). Vertices fetched with position fetch are in object
   space and are transformed by the instance matrix.
+- **Light-path AOV is a parallel decomposition.** Per-channel `float3` pass weights `wD`/`wG`
+  from `evalBSDFPassWeights` (`wT = 1 - wD - wG`) partition `Combined` into eight `AovBuckets`
+  (`shaders/aov_types.slang`). Light-source hits follow Cycles' light-pass rule
+  (`aovAccumLightHitW` / `aovAccumEmissionW`): direct when no surface intervenes, indirect
+  otherwise. AOV on/off leaves beauty bit-identical; AOV code never alters `radiance`,
+  `throughput`, `seed` or sampling draws. Design: [LIGHT_PATH_AOV_DESIGN.md](LIGHT_PATH_AOV_DESIGN.md).
 - **Acceleration structures.** Builds run on the device only
   (`vkCmdBuildAccelerationStructuresKHR`); structures are created with
   `vkCreateAccelerationStructure2KHR` from a device address. Neither host-side builds
@@ -149,12 +156,15 @@ defaults is in [README: Command-line flags](README.md#command-line-flags).
   or the bare name of a scene in the assets root. Relative paths inside a scene resolve
   against the scene file's directory first and then against the assets directory.
 - `--sequence-frames`, `--frame`, `--capture-every-ms`, `--start-seconds`, `--shutter`
-  and `--time-samples` control animated captures; the denoiser flags affect the
-  interactive window only; `--glare` and `--glare-threshold` control the lens glare
+  and `--time-samples` control animated captures; the denoiser is off on capture by default
+  (`--denoise-capture` opts only presentation outputs into it, never the primary EXR, and
+  `--no-postfx` turns denoiser and glare off); `--glare` and `--glare-threshold` control the lens glare
   ([README: Lens glare](README.md#lens-glare)), which is in the PNG of a capture and in
   the window, never in the EXR.
+- `--aov` with an OpenEXR `--output` path also writes `<stem>_aov.exr` (`Combined` + 8 buckets);
+  primary EXR and estimator are unchanged ([README: Offscreen capture](README.md#offscreen-capture)).
 - Environment variables: `HARMONIA_PIPELINE_BINARY_CACHE`, `HARMONIA_FRAME_TIMING`,
-  `HARMONIA_PRESENT_TIMING`.
+  `HARMONIA_PRESENT_TIMING` (plus test-only `HARMONIA_DN3M4_DIR`, below).
 
 ## Parity check
 
@@ -169,12 +179,14 @@ over the 15 manifest scenes. Render the Hyperion reference with enough samples
 python tools/render_and_validate.py <hyperion.exe> <theia.exe> <output_root>   # render and compare the manifest
 python tools/compare_renders.py <reference.exr> <candidate.exr>                 # compare two images
 python tools/compare_sequences.py <reference_dir> <candidate_dir>              # compare two sequences
-python tools/check_vulkan_validation.py                                        # no validation message, no application error
+python tools/check_vulkan_validation.py                                        # 60-run default gate: no VUIDs, no ][WARN(ING)/][ERROR tags
 python tools/check_consistency.py <theia.exe> <hyperion.exe> <out_dir> --scene <name>   # noise or bias
 ```
 
 A difference that shrinks with more samples is variance; what remains at convergence
-is bias and is fixed in the code that causes it.
+is bias and is fixed in the code that causes it. This Theia↔Hyperion manifest parity is
+separate from Cycles comparisons: `hyp4` has **not** been run after the v1.2.3 transport
+changes, so pre-v1.2.3 Cycles numbers are historical only ([PLAN.md](PLAN.md), section 3).
 
 ## Device layer
 
@@ -225,24 +237,10 @@ The same through the preset that reads `VCPKG_ROOT`: `cmake --preset win`,
 `cmake --build --preset win`, `ctest --preset win`. `ctest -LE analysis` skips the
 static-analysis tests.
 
-**Linux** (g++ and Ninja; supported and exercised by CI): the LunarG SDK tarball does
-not contain SDL3. Install the distribution's `libsdl3-dev` package and link it into the
-SDK directory (`$VULKAN_SDK` must point at the directory with `include`, `lib` and
-`bin`):
-
-```bash
-sudo apt-get install -y libsdl3-dev
-ln -s /usr/include/SDL3 "$VULKAN_SDK/include/SDL3"
-ln -s /usr/lib/x86_64-linux-gnu/libSDL3.so "$VULKAN_SDK/lib/libSDL3.so"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
-      -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-
-The full recipe is in [README: Building](README.md#building). SDL3, `slangc` and volk
-come from the Vulkan SDK; vcpkg provides tomlplusplus and OpenImageIO.
+**Linux** (g++ and Ninja; supported and exercised by CI on `ubuntu-26.04`): the LunarG SDK
+tarball has no SDL3 — install `libsdl3-dev` and symlink its header and `libSDL3.so` into
+`$VULKAN_SDK`. Full copy-paste recipe: [README: Linux](README.md#linux). SDL3, `slangc` and
+volk come from the Vulkan SDK; vcpkg provides tomlplusplus and OpenImageIO.
 
 **Before pushing.** Run the lint that CI runs: clang-format 22.1.3 in check mode,
 cppcheck over the sources (no `error` severity), ruff and bandit over `tools/`,
@@ -250,25 +248,24 @@ actionlint and yamllint over the workflow. `ruff.toml` is shared by the five
 repositories and its findings stay at zero: fix the code, do not grow the ignore list.
 A local Windows build does not prove a Linux build.
 
-**Checks on the source.**
-
-- `python tools/check_tidy.py`: clang-tidy over the compile database; `clang-diagnostic`,
-  `clang-analyzer` and `bugprone` findings fail, the rest is reported.
-- `python tools/check_arch.py --repo . --doc ARCHITECTURE.md`: the layer contract
-  (ctest `test_arch`). The `arch` block of `ARCHITECTURE.md` holds the rules and is
-  changed deliberately; the diagram block is generated from them (`--diagram`) and is
-  never edited by hand.
-- `python tools/check_dead.py --repo . --family ..`: unused files (ctest `test_dead`).
-  A justified finding goes into `tools/check_dead.exceptions` with its reason.
-- Coverage (Clang only): configure with `-DHARMONIA_COVERAGE=ON` into a separate
-  directory, then `python tools/coverage.py`. Sanitizers (Clang or GCC only):
-  `-DHARMONIA_SANITIZER=address|undefined|thread`.
+**Checks on the source.** ctest label `analysis` runs `test_tidy` (`clang-diagnostic*`,
+`clang-analyzer*`, `bugprone*` fail), `test_arch` and `test_dead` (registered only where the
+per-user check-arch / check-dead skills exist), plus `test_compare_metrics` and
+`test_compare_sequences`. Never hand-edit the `arch` block or generated diagrams of
+`ARCHITECTURE.md` (regenerate diagrams with `--diagram`). Justified dead-code findings go
+in `tools/check_dead.exceptions`. Commands, coverage and sanitizers:
+[README: Static analysis and lint](README.md#static-analysis-and-lint).
 
 **Tests.** Unit tests need no Vulkan device; component and integration tests skip
-without one, and a skipped test is not a pass. The tests and the renderers read the
-Aether assets from the fetched copy of Aether (build/_deps/aether-src/assets/ in the
-build tree), not from a sibling working tree, unless `FETCHCONTENT_SOURCE_DIR_AETHER`
-points at one.
+without one, and a skipped test is not a pass — with **one intentional exception**: on
+v1.2.3-pre-alpha full `ctest` is **472 entries, 471 pass + 1 intentional opt-in skip**
+(#229 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence`, skipped without
+`HARMONIA_DN3M4_DIR`; numeric gate `tools/dn3m4_receipt.py`). OpenPBR BSDF conformance
+runs on GPU here in `harmonia_component_tests` real-shader suites (`OpenPbrConf_*`,
+`BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`). Details:
+[README: Testing](README.md#testing). The tests and the renderers read Aether assets
+from the fetched Aether copy (`build/_deps/aether-src/assets/`), not a sibling working
+tree, unless `FETCHCONTENT_SOURCE_DIR_AETHER` points at one.
 
 > **One GPU job at a time.** Tests are registered with `RUN_SERIAL`, which only prevents
 > parallel tests inside one `ctest` call. Run one repository's suite at a time, and

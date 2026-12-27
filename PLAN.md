@@ -53,41 +53,29 @@ The plans of the sibling repositories are `slang-math/PLAN.md`, `Aether/PLAN.md`
 
 - **Current release:** v1.2.3-pre-alpha (2026-12-26). Aether is pinned to tag
   v1.2.3-pre-alpha and slang-math to tag v1.0.0-pre-alpha.
-- **Post-pre-alpha OpenPBR validation:** target the left-background mason jar, MeetMAT emission,
-  and front Scotch-tape materials; reproduce the specification page's four images (title,
-  MeetMAT, top-down, and scissors/mug) with native Hyperion/Theia comparisons. Continue to use
-  OpenPBR 1.1.2, MaterialX, and Adobe Eclair as references; no per-object appearance workarounds.
-- **Current consolidation checkpoint:** fractional smooth TIR rejects failed transmission while
-  full glass keeps its Fresnel split. Solid-exit reflection evaluates the physical Fresnel/Airy
-  response once with untinted optical parameters, then applies `specular_color` only to the opaque
-  allocation. Exact branch, black/partial-tint and thin-film tests pass; fresh manifest parity is
-  15/15 with unchanged limits. The four native comparisons and both 30-scene galleries are clean.
-  The analytic coat-furnace and Adobe case-13 diagnostics remain explicit, and official-scene
-  alignment is still open rather than claimed complete. The whole-base darkening estimate now
-  includes the specification's opaque glossy-diffuse redistribution, with independent colored-
-  specular/SSS/transmission/metal controls. Case 13 remains red because Adobe's `Ks`, roughness
-  and `Eb` heuristics differ from the specification; the correction is not an Adobe-parity claim.
-- **Uncommitted thin-wall energy candidate:** exact coated rough-sheet directional-albedo tests
-  exposed non-complementary coated window coefficients and energy-inflating transmission
-  compensation. The candidate uses single-scattering constant-coefficient thin transmission and
-  derives `Twindow=1-Rwindow` from the same reflection eta; absolute refraction eta remains in
-  angular tint and solid transport. Smooth colored sheets now include absorption inside the
-  exact RGB inter-reflection ladder, with unbiased full/fractional delta ownership and black,
-  half-tint and clear known answers. Coated transmission delta/glass classification now uses the same
-  effective roughness as eval/PDF, including the solid Snell branch and exiting roughened transmission;
-  raw-smooth coated fixtures no longer take unintended delta paths. Restored-old-branch controls fail, final focused tests pass,
-  and Harmonia has only the two established diagnostics. Hyperion/Theia review, suites, parity and
-  native-view regeneration are still required before retention. Adobe jar-only agreement worsens
-  and is not used to revert the specification-derived correction.
-- **Release blocked / research consolidation:** dense binary64 bounded-VNDF quadrature (990
-  training, 252 off-grid validation points) rejected both direct rational and endpoint-preserving
-  Chebyshev replacement fits. The final SVD degree-10 candidate had held-out MAE .44583 and max
-  error .99652; no inferior fit, LUT or per-hit Monte Carlo was adopted. Residual-only Chebyshev
-  fits also failed off-grid validation, while robust fixed quadrature required impractical 24×24
-  nodes. Fresh manifest parity is 15/15 and the same-input four-view comparison is effectively
-  unchanged (absolute SSIM deltas below .000008 and MAE deltas below .0017/255); the README gallery
-  still predates the glossy-base correction. Local preflight also exposed conversion/static-initialization fixes; release is not
-  approved until the final rendering evidence passes without hiding the two documented diagnostics.
+- **OpenPBR post-v1.2.3 status:** current release is v1.2.3-pre-alpha (per-closure bump/terminator
+  `M_c` inside shared `evalBSDF`/`sampleBSDF` and per-channel light-pass AOV weights shipped in
+  `README.md` Material model). Fresh Theia↔Hyperion manifest parity passes 15/15 with unchanged
+  limits, and all 36 README screenshots per renderer (30 gallery + 4 Playground + 2 Bistro) are
+  regenerated at the release budgets. Official Shader Playground alignment (title, MeetMAT,
+  top-down, scissors/mug; mason jar and Scotch-tape checks) is **still open**, and the post-bump
+  Cycles `hyp4` re-sweep has not been run (table in section 3). Continue with OpenPBR 1.1.2,
+  MaterialX and Adobe Eclair references and no per-object appearance workarounds. Adobe case 13
+  remains a named diagnostic (Adobe's `Ks`, roughness and `Eb` heuristics vs the specification's
+  equations), not an Adobe-parity claim.
+- **Thin-wall energy model (shipped, no longer a candidate).** Constant-coefficient rough thin
+  transmission uses single-scattering GGX with `Twindow = 1 - Rwindow` from the same reflection
+  eta (absolute refraction eta stays in angular tint and solid transport), the exact RGB
+  inter-reflection ladder with coat-relative eta, and coat-roughened effective roughness for
+  eval/PDF/delta classification. Described as shipped behavior in [README: Material
+  model](README.md#material-model--openpbr-surface-v112); earlier 'uncommitted candidate /
+  retention pending' notes are closed.
+- **Bounded-VNDF replacement-fit research (not adopted, closed).** Dense binary64 quadrature
+  fits (direct rational, endpoint-preserving Chebyshev, residual-only Chebyshev) failed held-out
+  or off-grid error limits (best SVD degree-10 held-out MAE .44583, max .99652), and robust fixed
+  quadrature needed impractical 24×24 nodes. Bounded Eto & Tokuyoshi VNDF sampling is retained;
+  no fit, LUT or per-hit Monte Carlo was adopted. This is a closed research finding, **not** a
+  release blocker or gallery-pending state.
 - **OpenPBR 1.2 cross-check:** official `main` and the latest release remain 1.1.2 (`51b14a8`);
   `dev_1.2` (`b4023c4`) is explicitly unreleased. Its draft `#253` absorption-darkening change does
   not alter case 13's green channel (`coat_color.green=1`), and case 13's unit coat weight and zero
@@ -309,9 +297,18 @@ visibility defect is demonstrated by these residuals, and no tolerance is loosen
    gallery contract. Keep scene-specific assembly outside the repositories and commit reusable
    tools/tests with the corresponding general implementation.
 
-### Cycles OpenPBR raw parity (meetmat) — recorded defect, active
+### Cycles OpenPBR raw parity (meetmat) — pre-v1.2.3 investigation log (`hyp4` open)
 
-A parity failure with a localized but not-yet-fixed cause, recorded here per §3 rule 1.
+**Status framing:** the dated bullets below are a **historical chronological log** (December
+2026), kept verbatim as a record. Their dated 'Next action' and 'not fixed yet / readout does
+not exist yet' lines describe their date, not the current tree: the light-path AOV is built in
+both renderers (`LIGHT_PATH_AOV_DESIGN.md`), the 2026-12-20 nook offset was traced to reference
+content plus AOV routing, and v1.2.3 changed bump/terminator and AOV transport. Current parity
+truth: Theia↔Hyperion manifest parity passes 15/15 at unchanged limits; Cycles parity is **not**
+re-verified after v1.2.3 and awaits `hyp4` on **Blender 5.4 Alpha or newer** (section 3 table and
+the post-v1.2.3 status note at the end of this subsection).
+
+Original December 2026 opening entry (historical):
 
 - **Defect.** Against the Blender 5.4 f93 OpenPBR reference (meetmat, 320×180 / 256spp / seed
   305419896 / depth 12, raw EXR), SSIM is 0.496163 vs the 0.6 gate. `mean_diff`, `rel_mse` and
@@ -359,9 +356,10 @@ A parity failure with a localized but not-yet-fixed cause, recorded here per §3
 
 **Post-v1.2.3 status note (2026-12-27):** the shared light-path AOV is built in both renderers,
 and v1.2.3-pre-alpha shipped per-channel pass weights plus Cycles per-closure bump/terminator
-`M_c` inside shared `evalBSDF`/`sampleBSDF`. The Cycles comparison numbers recorded earlier in
-this section and in `hyp3` predate that transport change and are historical only — they must
-not be quoted as current Cycles parity. The open re-measurement is the `hyp4` re-sweep in
+`M_c` inside shared `evalBSDF`/`sampleBSDF`. The Cycles and Theia↔Hyperion manifest parity numbers recorded earlier in
+this section (including the 2026-12-05 4/15 manifest note) and in `hyp3` predate that transport
+change and are historical only — they must not be quoted as current Cycles or manifest parity
+(current manifest parity is 15/15). The open re-measurement is the `hyp4` re-sweep in
 section 3's post-v1.2.3 verification table (Blender 5.4-alpha, scene-referred EXRs, unchanged
 manifest limits and noise-floor calibration).
 
@@ -447,22 +445,24 @@ animated scene; the local pier scene is a consumer test, never an input to the r
 
 ### Confirmed stress-test audit gaps (2026-11-27)
 
-These are recorded work items, not completed fixes. Renderer-specific rows live in
-`Theia/PLAN.md`; shared items are collected here so no finding is lost between sessions.
+This table records the 2026-11-27 stress-test audit items and their closing state (several
+rows below are completed fixes, with remaining pending verification noted per row).
+Renderer-specific rows live in [Theia PLAN.md](../Theia/PLAN.md); shared items are collected
+here so no finding is lost between sessions.
 
 | Item | State | Evidence and next action |
 |------|-------|--------------------------|
-| Shutter weighting when frames do not divide by time samples | Fixed in working tree, verification pending | Grouping gives the first `count % timeSamples` strata one extra frame. Stratum widths are now proportional to frame counts; the 250/8 CPU regression test passes and exact divisions such as 256/8 remain unchanged. Full gate and shuttered Theia/Hyperion comparison are pending |
-| Thin-lens depth of field | Implemented, GPU verification pending | Hyperion's existing sampler is retained. SceneLoader now accepts lens radius/focus distance, and Theia's raster visibility and GI reconstruction use the same per-pixel lens origin/direction through a shared lens buffer. Pinhole output is unchanged by construction; the `dof` scene is ready for cross-renderer comparison |
+| Shutter weighting when frames do not divide by time samples | Shipped | Grouping gives the first `count % timeSamples` strata one extra frame and stratum widths proportional to frame counts; documented as current behavior in [README: Animation capture](README.md#animation-capture), with the 250/8 CPU regression test and unchanged 256/8 exact divisions |
+| Thin-lens depth of field | Complete | `lens_radius` and `focus_distance` are parsed and validated by Aether, carried by SceneLoader and forwarded by `src/harmonia/renderer/CameraAssembly.cpp` into camera params; Hyperion samples the lens disk and Theia raster/GI share per-pixel lens origin/direction. Dedicated 256-sample DOF comparison passes (SSIM 0.827895, Rel-MSE 0.005727, histogram correlation 0.999931 — Theia `PLAN.md` roadmap) |
 | DDS block-compressed textures | Implemented and verified | DDS/DX10 BC parsing and direct per-mip hostImageCopy upload are complete, including BC7 sRGB and every mip. The final serial suite passes 306/306; the full-resolution OpenPBR title package uses the smaller PNG path by owner choice, without changing the DDS feature |
 | Declared material/texture failures still published a scene | Fixed and verified | Missing libraries/textures now abort instead of publishing defaults. The final v8 package resolves all 155 references and 148 unique textures; strict library and scene validation pass |
 | Tone-map push-constant ABI omitted analytic light count | Fixed and verified | The display ABI is aligned; full-resolution v8 AgX PNGs independently match their EXRs within one 8-bit level, and the final Harmonia suite passes 306/306 |
 | Coat/fuzz substrate attenuation omitted transmission | Fixed and verified | Continuous/delta transmission and bulk-subsurface entry are attenuated. Full family gates pass; the final 1920×1080 OpenPBR v8 Theia/Hyperion comparison has SSIM 0.826779, Rel-MSE 0.080253 and zero diagnostics |
 | Textured HDR emission and stale shader dependencies | Fixed and verified | Mapped emission luminance preserves OpenPBR's [0,∞) range as texture × authored scale. Textured emitters use unbiased BSDF-hit ownership instead of constant-radiance NEE. All Slang source roots are build dependencies, so shared module edits rebuild importing entry shaders |
 | High-precision PNG/TIFF sources | Implemented in Harmonia, focused GPU verification complete | Unconverted 16-bit sources upload as RGBA16_UNORM; half/float and converted 16-bit sources upload as RGBA16_SFLOAT. Exact adjacent-code-value readback, half sRGB and unchanged RGBA8 tests pass. MaterialX scalar/ORM precision is implemented in Aether; the v4 packager preserves six high-precision inputs instead of converting them to BC7 |
-| Haze automated regression coverage | Not started | Add numerical shader tests, loader propagation tests and both renderers' composite-site tests; add `haze` and `motion_blur` to the manifest. The Theia-specific composite-site work is also listed in `Theia/PLAN.md` |
+| Haze automated regression coverage | Implemented (with `haze` in manifest) | Numerical oracle, loader propagation and GI composite-site haze tests are complete per Theia `PLAN.md` roadmap ('Automated haze regression coverage: Complete'), and `haze` is one of the 15 scenes in `tools/validation_manifest.toml` (`motion_blur` is compared via shuttered sequence captures, not a scene of the 15-scene still manifest) |
 
-The table keeps the measurements that closed the removed techniques.
+Removed or parked techniques and the measurements that closed them:
 
 | Technique | Measurement | Revisit when |
 |-----------|-------------|--------------|
@@ -812,7 +812,8 @@ measured.
 against 256 frames):
 
 1. The clean envelope: fresh Theia renders against their Hyperion references, over the
-   14 manifest scenes.
+   14 manifest scenes of that calibration (before `haze` was added; the manifest now has 15
+   scenes, see [README: Budget and limits](README.md#budget-and-limits)).
 2. The "completely different" anchors: pairs of different scenes, an inverted image and
    an image with twice the exposure.
 
@@ -843,8 +844,11 @@ channels and keeps the luminance (`mean_diff` 4.7, SSIM 0.79) passes every limit
 of a sequence. On a four-frame animated Cornell sequence the worst frame has an SSIM of
 0.886.
 
-Multi-frame Theia captures repeat pixel for pixel between runs, so the bias-versus-noise
-check can compare against saved references.
+Repeatability depends on the scene: `cornell_classic` repeats byte-identical between runs,
+other scenes can repeat only within a small measured Monte-Carlo envelope, and the local
+stress-test scene does not repeat ([Theia README: Known
+limitations](../Theia/README.md#known-limitations)). Compare against saved references or two
+Theia runs only within that measured envelope, or against Hyperion (which repeats exactly).
 
 The limits belong to the budget. When the resolution, the samples or the frame count
 change, both sets are measured again.
@@ -866,28 +870,39 @@ produces no validation message.
   sample count, so a small resolution is enough to find them.
 - **Per change:** `ctest` passes in each changed repository, a representative headless
   render is free of validation messages, the build is free of warnings.
-- **Per release:** the above, plus `verify-full` (build, tests, formatting check,
-  clang-tidy, cppcheck), the parity comparison over the manifest
-  (`tools/render_and_validate.py` with `tools/validation_manifest.toml`),
-  `tools/check_vulkan_validation.py` over both renderers' complete galleries, and
-  regenerated screenshots. Before the release push, reproduce the CI build and lint legs
+- **Per release:** the above, plus `verify-full` (Harmonia has no on-demand-only consumer test
+  class; its `ctest` includes the intentional #229 opt-in skip without `HARMONIA_DN3M4_DIR`),
+  formatting check, clang-tidy and cppcheck, the parity comparison over the manifest
+  (`tools/render_and_validate.py` with `tools/validation_manifest.toml`, 15/15 at unchanged
+  limits), the `tools/check_vulkan_validation.py` default gate (60 runs = 15 manifest scenes ×
+  2 renderers × plain and glare, zero Vulkan validation or app `][WARNING`/`][ERROR` lines),
+  and regenerated screenshots (all 36 README PNGs per renderer) with zero Vulkan validation
+  lines. Consumer slow test classes (Hyperion `Sms`/`Photon`, Theia `FrameFixture`) are **never**
+  part of this release gate (owner policy 2026-12-19). Before the release push, reproduce the CI build and lint legs
   locally on Windows and Linux (WSL is the local Linux path); a Windows-only result does not
   prove the Linux CI leg. Fix any failure locally instead of using CI as the first build check.
 
-**Screenshot gallery** (the PNGs in each renderer's README): 1280 × 720, Hyperion with
-64 samples per pixel (fireflies accepted; 256 is too slow for the full set), Theia with
-256 frames. **Parity references** are different: a clean Hyperion EXR with 256 samples at
-the 320 × 240 parity resolution.
+**Screenshot gallery** (36 README PNGs per renderer: the 30 scenes of
+`Hyperion/tools/generate_gallery.ps1` and `Theia/tools/generate_gallery.ps1` plus 4 Shader
+Playground views and 2 static light-off Bistro views): 1280 × 720 with **validation layers
+on**, Hyperion with 64 samples per pixel (fireflies accepted; 256 is too slow for the full
+set), Theia with 256 frames. Repeat captures of Hyperion are byte-identical with the same
+seed and settings; Theia `cornell_classic` repeats byte-identical and other scenes within
+their documented envelope. **Parity references** are different: a clean Hyperion EXR with
+256 samples at the 320 × 240 parity resolution.
 
 ### Guardrails
 
 The rules are stated in [README: Conventions](README.md#conventions) and in
 [AGENTS.md](AGENTS.md). The ones that decide roadmap items:
 
-- Hyperion is unbiased in the estimator: no clamp in the render path. The only clamp is
-  a neighborhood soft-clamp in the display path, which never reaches the captured EXR.
-- The denoiser is a presentation stage. It is not re-enabled on the capture path and is
-  not described as converging.
+- Hyperion is unbiased in the estimator: no firefly clamp in the render path. Denoiser
+  filtering and its impulse prefilter only touch presentation images, never the raw HDR EXR.
+- The denoiser is a presentation stage: off on capture by default, never part of a
+  reference/parity EXR, and its fixed-radius à-trous filter is never described as converging.
+  `--denoise-capture` only opts the presentation PNG and `<stem>_denoised.exr` into it (primary
+  EXR stays raw); `--no-postfx` disables both denoiser and lens glare. Distance haze (`[haze]`)
+  is scene transport, not postfx.
 - Theia's path reservoir has no temporal merge. A merge of re-selected history measured
   2.8 percent darker on the indirect light of the Cornell scene at 1024 frames and
   cannot be repaired with a cap on the sample count. Spatial reuse reads the unmerged
@@ -905,13 +920,16 @@ The rules are stated in [README: Conventions](README.md#conventions) and in
 ### Releases
 
 - Commit in each repository separately. Push only when asked.
-- Release tags are always pushed, so that GitHub shows the released state. After tagging,
-  `git ls-remote --tags origin` must list the same tags as `git tag -l`.
+- Release tags are annotated and pushed together with the release commits. After pushing,
+  `git ls-remote --tags origin` must list the same tags as `git tag -l` (and dereferenced
+  `^{}` commits match the release commits).
 - Release order follows the dependency direction: slang-math, Aether, Harmonia, then
-  Theia and Hyperion. Each downstream repository bumps its `FetchContent` `GIT_TAG` pin in
-  its own release commit.
-- A release is published on GitHub Releases once the CI build has passed on Windows and
-  on Linux.
+  Hyperion and Theia. Each downstream repository bumps its `FetchContent` `GIT_TAG` pin in
+  its own release commit (along with project version).
+- GitHub Releases are published as **prereleases only after hosted `Build` CI passes on
+  both `windows-latest` and `ubuntu-26.04` on the exact release commit**. `build.yml`
+  triggers on pushes to `main`, not on tags: push the release commit and its tag first,
+  confirm hosted `Build` is green on that commit, then publish the GitHub prerelease.
 - A renderer rebuild must recompile the shader binaries when a shared Harmonia shader
   changed: the entry shaders depend on the modules listed in the compile rule.
 - This is a living document: finished work is removed from the work lists. When the last
