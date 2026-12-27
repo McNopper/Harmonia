@@ -113,7 +113,7 @@ VkResult CommandPool::endOneShot(VkCommandBuffer cmd, std::uint64_t timeoutNs) c
 
     if (result == VK_TIMEOUT) {
         // Bounded completion (OneShot.hpp): the submission did not retire in time - a
-        // stuck dispatch (the GI-kernel codegen cliff, Theia/PLAN.md known limitation 9).
+        // stuck dispatch (the GI-kernel codegen cliff, Theia/PLAN.md codegen-cliff entry).
         // The work is STILL IN FLIGHT: do not quiesce (vkDeviceWaitIdle would block on
         // the same wave), do not free or destroy anything. Fail closed and loudly; the
         // caller treats this as a fatal frame error and process teardown retires the device.

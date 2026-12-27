@@ -1,6 +1,6 @@
 // One-shot completion is bounded (core/OneShot.hpp): a submission that never retires -
-// the stuck-dispatch shape of the GI-kernel codegen cliff (Theia/PLAN.md known
-// limitation 9) - must report VK_TIMEOUT instead of blocking the host forever. The test
+// the stuck-dispatch shape of the GI-kernel codegen cliff (Theia/PLAN.md codegen-cliff
+// entry) - must report VK_TIMEOUT instead of blocking the host forever. The test
 // constructs exactly that: a submit that waits on a timeline semaphore nobody signals.
 // The bounded wait fails closed promptly; the test then signals the semaphore so the
 // queue drains and teardown is clean (a real stuck wave has no such recovery - process

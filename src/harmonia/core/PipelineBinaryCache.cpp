@@ -187,7 +187,7 @@ void logCreationFeedback(const char* debugName, const VkPipelineCreationFeedback
 /// creation, the driver's report logged afterwards.
 /// Bounded pipeline creation (fail closed, never hang). `vkCreate*Pipelines` is a
 /// synchronous driver-JIT call without a timeout, and pathological SPIR-V codegen can make
-/// it never return (the GI-kernel codegen cliff - Theia/PLAN.md known limitation 9: one
+/// it never return (the GI-kernel codegen cliff - Theia/PLAN.md codegen-cliff entry: one
 /// core spinning inside the driver, the GPU idle, no validation message). Creations run on
 /// ONE persistent worker thread (the driver's JIT misbehaves when successive creations
 /// arrive on fresh threads - measured 2026-12-18), and each waits at most
@@ -271,7 +271,7 @@ template <typename CreateInfo, typename CreateFn>
     const VkResult created = CreationWorker::run([call] { return call->run(); });
     if (created == VK_TIMEOUT) {
         Logger::error("PipelineBinaryCache: '{}' creation exceeded {} s - a driver JIT hang on this SPIR-V "
-                      "(Theia/PLAN.md known limitation 9)? failing closed; the creation is abandoned in flight "
+                      "(Theia/PLAN.md codegen-cliff entry)? failing closed; the creation is abandoned in flight "
                       "and every later creation fails fast",
                       debugName,
                       kCreationWaitTimeoutNs / 1000000000ULL);
