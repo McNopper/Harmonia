@@ -1,48 +1,126 @@
 # Release notes
 
-Notes of recent releases, newest first (local post-tag commits, when present, are recorded
-separately under Unreleased below). Older notes and the complete list of releases are in
+Notes of recent releases, newest first. Older notes and the complete list of releases are in
 [PLAN.md](PLAN.md), section 9.
 
-## Unreleased (post-v1.2.3-pre-alpha, local on main after tag v1.2.3-pre-alpha)
+## Harmonia v1.3.0-pre-alpha (2026-12-28): prerelease
 
-Committed locally after the v1.2.3-pre-alpha tag; not part of that tag.
+Minor prerelease with the `v1.3.0-pre-alpha` family (owner decision 2026-12-28: memory footprint
+reduction and non-crash budget management warrant a minor release). `project` version is
+`1.3.0`; Aether `FetchContent` `GIT_TAG` pin is `v1.3.0-pre-alpha`; `slang-math` stays pinned to
+`v1.0.0-pre-alpha`. Estimator math and sampled LOD-0 texture values are unchanged; memory
+residency, texture mip storage and budget guard behavior are improved.
 
 ### Changes
-- `src/harmonia/presentation/Swapchain.cpp`: present-timing stage scratch storage is now a
-  flat `std::vector<VkPresentStageTimeEXT>` (`presentationTimingCount * kMaxStages` entries,
-  per-record slice `stages.data() + i * kMaxStages`) instead of
-  `std::vector<std::array<VkPresentStageTimeEXT, kMaxStages>>` indexed via `stages[i].data()`.
-  Identical memory layout and lifetime, no behavior change, and removes Cppcheck 2.23.0's
-  `objectIndex` false positive at source with **no new suppressions or flag changes**.
-  Unused `<array>` include replaced by `<cstddef>`.
-- `PLAN.md` roadmap integration: records the open post-v1.2.3 verification items without
-  turning owner-policy on-demand tests into release gates — the post-bump Cycles OpenPBR
-  `hyp4` re-sweep on Blender 5.4-alpha (with an explicit note that pre-v1.2.3 Cycles numbers
-  are historical only), the opt-in DN3-M4 ladder receipt (`#229`) and its real-guide
-  follow-up in section 5.2, and the on-demand-only pointer to consumer SMS/photon classes.
-- Documentation consolidation across current sections of `README.md`, `AGENTS.md`,
-  `LIGHT_PATH_AOV_DESIGN.md` and `PLAN.md` (with `Hyperion`, `Theia` and `Aether` docs): removes
-  duplicate blocks and corrects outdated or contradictory statements (stale BSDF/Chiang
-  descriptions, superseded AOV push-word/scope claims, `472 = 471 + 1` #229 skip accounting,
-  `--indirect-ambient` shader-unused status, effective 1024x768 renderer defaults, release/tag
-  and hosted-CI prerelease rules). Published release-note sections and section 9 release
-  history are untouched.
+- **Static BLAS compaction** (`src/harmonia/scene_rt/GeometryRt.cpp`, existing
+  `compactAccelerationStructure` in `src/harmonia/rt/AccelerationStructure.cpp`): static BLAS
+  builds now set `VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR`, compact via device
+  `COMPACT` copy to the exact queried compacted size, and retire the larger uncompacted
+  allocation immediately before the next mesh builds. Dynamic/update-capable BLASes are never
+  compacted (refit unchanged); position-fetch `ALLOW_DATA_ACCESS` is preserved; on compaction
+  failure the valid uncompacted BLAS is kept.
+- **Level-0-only material mip uploads for captures** (`HostImageUploadDesc::generateMips` in
+  `src/harmonia/core/HostImageUpload.hpp`, `Texture::loadFromFile` parameter in
+  `src/harmonia/scene/Texture.hpp`, `materialMipChain` parameter on `SceneLoader::load`): in
+  `--output` captures material LOD is disabled and GI, forward raster, opacity and SMS shaders
+  all sample explicit LOD 0, so material textures upload level 0 only by default (mip 0
+  bit-identical; ~25 % texture memory saved; environment/IBL maps keep their chains).
+  Parameter override: `HARMONIA_TEXTURE_MIP_CHAIN=1` (`on`) or `0` (`off`); pair `1` with
+  `THEIA_MATERIAL_LOD=1` if material LOD is forced on in a capture.
+- **VMA budget-aware allocation** (`src/harmonia/vulkan_init/Context.cpp`,
+  `src/harmonia/DeviceContext.hpp`): when `VK_EXT_memory_budget` is enabled, the allocator now
+  passes `VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT` and refreshes budget via
+  `vmaSetCurrentFrameIndex` once per frame (offscreen and interactive) plus throttled during
+  texture uploads, so VMA sizes/avoids new pool blocks against OS budget (VMA "Staying within
+  budget" guidance).
+- **Memory-priority extensions opt-in** (`Context::Config::memoryPriority`,
+  `HARMONIA_MEMORY_PRIORITY=1`): `VK_EXT_memory_priority` and `VK_EXT_pageable_device_local_memory`
+  are now off by default so VMA allocations carry no OS eviction-priority tags on shared desktop
+  GPUs; when opted in, VMA allocation priorities use neutral spec default `0.5` instead of `0.0`.
+- **Earlier swap warnings and non-crash budget guards** (`src/harmonia/app/AppOffscreen.cpp`):
+  heap-budget advisory now fires at >80 % of budget or <1.5 GiB headroom (same warning text plus
+  an info detail line). Opt-in `HARMONIA_FAIL_OVER_BUDGET=1` and `HARMONIA_MAX_DEVICE_MEMORY_MIB`
+  refuse over-budget captures cleanly (exit 1, `waitDeviceQuiescent`, no partial image) rather
+  than marching into swap/demotion spirals. `HARMONIA_MEMORY_REPORT=1` logs VMA heap statistics.
+- **Static host `MeshData` release seam** (`src/harmonia/scene_rt/TriangleMesh.hpp` and
+  `src/harmonia/scene_rt/GeometryRt.cpp`): `releaseStaticHostData()` caches the exact `objectAabb`
+  into `m_data.bounds` and releases CPU vertex/index vectors on non-dynamic meshes (no-op and
+  arrays retained on dynamic deform/refit meshes). Renderers that still sample host triangles
+  at runtime (Hyperion photon containment) do not call it; Theia calls it by default (below).
+- **Parameter-driven GPU throttling and desktop-courteous profile** (`src/harmonia/vulkan_init/Context.hpp`,
+  `src/harmonia/vulkan_init/Capabilities.cpp`, `src/harmonia/core/ProcessPriority.hpp`,
+  `src/harmonia/core/FrameThrottle.hpp`, `src/harmonia/app/AppOffscreen.cpp`):
+  `HARMONIA_GPU_THROTTLE_PROFILE=server|full` (default) keeps full speed with zero throttle
+  sleeps; `courteous`/`desktop` requests `VK_QUEUE_GLOBAL_PRIORITY_LOW` via core Vulkan 1.4
+  `VkDeviceQueueGlobalPriorityCreateInfo` (probed per queue family via
+  `VkQueueFamilyGlobalPriorityProperties`, with one clean retry without global-priority structs
+  if a driver denies creation per `VK_KHR_global_priority` spec), low per-queue `pQueuePriorities`
+  (`0.0`), below-normal Windows WDDM process GPU priority via `D3DKMTSetProcessSchedulingPriorityClass`
+  (RAII saved/restored on exit, separate from Win32 CPU priority), and an `80%` duty-cycle target.
+  Individual overrides: `HARMONIA_GPU_LOW_PRIORITY=0|1`, `HARMONIA_THROTTLE_DUTY_PCT` (`1`–`100`),
+  `HARMONIA_THROTTLE_MAX_SLEEP_MS` (default `100`, cap `1`–`2000`). Duty-cycle sleeps run only after
+  each accumulation frame's GPU completion is observed on its timeline semaphore, so frame indices,
+  RNG and output pixels are unchanged.
+- `src/harmonia/presentation/Swapchain.cpp`: present-timing stage scratch uses a flat
+  `std::vector<VkPresentStageTimeEXT>` (`presentationTimingCount * kMaxStages`) indexed as
+  `stages.data() + i * kMaxStages` instead of `std::vector<std::array<...>>::data()`. Identical
+  memory layout and lifetime, zero pixel change, and clears Cppcheck 2.23.0's `objectIndex`
+  false positive at source with **no new suppressions or flag changes**.
+- Comments and timeout log message reference `Theia/PLAN.md`'s codegen-cliff entry by topic name
+  instead of fragile list index `limitation 9`.
+- Documentation consolidation and roadmap integration across current sections of `README.md`,
+  `AGENTS.md`, `LIGHT_PATH_AOV_DESIGN.md` and `PLAN.md` (see commits `73b108e`, `a63354a`, `e327c1b`
+  on `main` below the release commit). Roadmap records the open post-v1.2.3 `hyp4` Cycles re-sweep
+  (Blender 5.4-alpha) and DN3-M4 receipt / real-guide follow-ups without making owner-policy
+  on-demand tests release gates.
 
-### Verification (2026-12-27, validation layers on)
-- Cppcheck 2.23.0 with CI flags (`--enable=warning,portability --inline-suppr` on `src` and
-  `include`, **without** `cppcheck.supp`): **0 error, 0 warning, 0 portability** findings
-  across 135 files (was 1 `objectIndex` warning before this fix). CMake `cppcheck` default
-  target: **exit 0**.
-- Warning-free Windows build (`clang-cl`): Harmonia full build **exit 0, 0 warning lines**;
-  Hyperion `hyperion` target relink against the fresh library **exit 0, 0 warning lines**.
-- Full Harmonia `ctest --test-dir build --output-on-failure -j 1`: **exit 0, 100% tests
-  passed out of 472** (`471` executed passed, `0` failed, `1` intentional opt-in skip #229
-  `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` without `HARMONIA_DN3M4_DIR`,
-  `212.75 s`; `test_tidy` 33.70 s and `test_arch` 0.15 s passed).
-- Representative headless render with validation layers on (Hyperion linked against this
-  fresh Harmonia): `cornell_classic` at 320x240, 16 spp, `--output` EXR (662,585 bytes,
-  exit 0, 1.99 s): **0 Vulkan validation lines, 0 app error lines, 0 app warning lines**.
+### Verification (local Windows, validation layers on)
+- Measured memory reduction (Playground `playground_scissorsmug`, 1280×720, 256 accumulated
+  frames, validation on): VMA live device-local allocations **7849.75 → 5962.00 MiB**
+  (**−1887.75 MiB, −24.0 %**), VMA device-local blocks **8353.13 → 6475.73 MiB**.
+  Peak GPU-wide physical VRAM (`nvidia-smi`/NVML `memory.used`) during the full 256-frame capture
+  was **10507 MiB** with **1719 MiB** minimum physical free VRAM remaining
+  (earlier 1-frame probe at 9.8 GB heap usage reached 11451 MiB peak with only
+  775 MiB free). The new 256-frame capture emitted **0** `expect paging` budget
+  warnings (below the 80 % advisory threshold), **0** Vulkan validation hits and **0** app errors.
+  Versus pre-change tracked baseline PNG, `playground_scissorsmug` measured mean abs diff
+  **0.000476/255**, PSNR **78.16 dB**, luminance ratio **0.999996** (speckle-level only, same
+  range as the other Playground views).
+- Non-crash budget guard proof: negative control `HARMONIA_MAX_DEVICE_MEMORY_MIB=50` exited cleanly
+  with **exit code 1**, explicit `Memory budget guard tripped` error and **zero `.exr`/`.png`
+  files written** (0 VUIDs); positive controls uncapped and `HARMONIA_FAIL_OVER_BUDGET=1` (under
+  OS budget) both rendered normally with **exit code 0** and 0 VUIDs.
+- Measured CPU host-memory reduction (controlled same-binary A/B on Playground `scissorsmug`
+  with `HARMONIA_MEMORY_REPORT=1`): static host release vs keeping host arrays cuts steady-state
+  process working set before capture from **1487.0 → 758.4 MiB** (**−728.6 MiB**)
+  and private commit from **9525.9 → 8796.8 MiB** (**−729.1 MiB**), while
+  GPU VMA device-local `allocMiB` stays identical. Release runs at `finishBuild` after load, so
+  peak load memory is not claimed to shrink (measured peak working set essentially unchanged).
+- Measured GPU throttling: `server` default vs `HARMONIA_THROTTLE_DUTY_PCT=25` on `cornell_classic`
+  (1280×720, 64 frames, validation on) took **3.433 s** vs **8.429 s** (logged idle sleep
+  **4.906 s**) and **byte-identical PNG** (`True`); `courteous` profile
+  activated Vulkan global `LOW` queue priority (`True`) and also produced
+  a **byte-identical** PNG (`True`); all 0 VUIDs. Unit tests
+  `AppArgs.GpuThrottleParameters` and `Context.CreateContext` (default and `lowGpuPriority`/
+  `memoryPriority` opt-in) pass.
+- Cppcheck 2.23.0 with CI flags (without `cppcheck.supp`): **0 error, 0 warning, 0 portability**
+  findings; CMake `cppcheck` target exit 0. Warning-free builds (`0` warning lines on Harmonia,
+  Hyperion and Theia incremental builds for this release tree).
+- Full Harmonia `ctest -j 1`: **exit 0, `100% tests passed out of 473`** (154.7 s;
+  `472 passed, 0 failed, 1 intentional opt-in skip` #229
+  `SceneOutputCopyPass_DN3M4ProductionSceneConvergence`; `test_tidy` and `test_arch` pass).
+- Static/lint: `clang-format` 22.1.3 CI-exact on src, include and tests, `cppcheck` target, clean-export
+  `ruff` and `bandit`, `actionlint`, `yamllint -d relaxed` (LF copies), `check_vk_extensions.py`,
+  `check_vcpkg_advisories.py` (OSV) and `docs-refs --strict` (0 findings, 0 warnings) all pass.
+- WSL Linux CI cross-check: All four repos verified on WSL Linux from clean index exports on CI Vulkan SDK `1.4.370.0` (Slang `2026.23.1`): Harmonia (build `rc=0` with 0 non-minizip warnings, `cppcheck` CI errors/warnings `0`/`0`, `ruff` CI exit `0`); Hyperion (build `rc=0` with 0 non-minizip warnings, `cppcheck` CI errors/warnings `0`/`0`, `ruff` CI exit `0`); Theia (build `rc=0` with 0 non-minizip warnings, `cppcheck` CI errors/warnings `0`/`0`, `ruff` CI exit `0`); Aether (clean build (0 warnings), `cppcheck` CI errors/warnings `0`/`0`, `ruff` CI exit `0`, `ctest` 100% tests passed, 0 tests failed out of 216 (0.8s) (`test_tidy` skipped per exit-77 contract)).
+- Parity manifest (shared with both renderers): **15/15 pass** with unchanged limits
+  (120 / 250 / 0.6 / 0.8); check_vulkan_validation.py default gate **60/60 clean**.
+- README screenshots: **all 36 PNGs** regenerated at 1280×720, 64 spp / Theia 256 frames per
+  renderer (36 Hyperion and 36 Theia), staged, compared against baseline (**0 metric flags, 0
+  structural errors**), visually inspected and promoted. `hyp4` was **not** run; pre-v1.2.3
+  Cycles numbers remain historical only.
+- GitHub Release for this tag is published as a prerelease only after hosted `Build` CI passes
+  on both `windows-latest` and `ubuntu-26.04` on the exact release commit.
 
 ## Harmonia v1.2.3-pre-alpha (2026-12-26): prerelease
 

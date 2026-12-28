@@ -1219,7 +1219,7 @@ keeps the luminance is not detected.
 | Compare directories of renders that already exist | `tools/validate_renders.py` |
 | Compare two images | `tools/compare_renders.py` |
 | Compare two animated sequences | `tools/compare_sequences.py` |
-| Check that runs produce no validation message and no app warning/error (default gate: 60 runs = 15 manifest scenes × 2 renderers × plain and `--glare`, validation on; 60/60 clean on v1.2.3-pre-alpha) | `tools/check_vulkan_validation.py` |
+| Check that runs produce no validation message and no app warning/error (default gate: 60 runs = 15 manifest scenes × 2 renderers × plain and `--glare`, validation on; 60/60 clean on v1.3.0-pre-alpha) | `tools/check_vulkan_validation.py` |
 | Check that a capture never contains denoised pixels | `tools/test_denoiser_contract.py` |
 
 The scene set and the limits are in `tools/validation_manifest.toml`.

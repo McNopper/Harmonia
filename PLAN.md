@@ -51,8 +51,8 @@ The plans of the sibling repositories are `slang-math/PLAN.md`, `Aether/PLAN.md`
 
 ## 2. At a glance
 
-- **Current release:** v1.2.3-pre-alpha (2026-12-26). Aether is pinned to tag
-  v1.2.3-pre-alpha and slang-math to tag v1.0.0-pre-alpha.
+- **Current release:** v1.3.0-pre-alpha (2026-12-28). Aether is pinned to tag
+  v1.3.0-pre-alpha and slang-math to tag v1.0.0-pre-alpha.
 - **OpenPBR post-v1.2.3 status:** current release is v1.2.3-pre-alpha (per-closure bump/terminator
   `M_c` inside shared `evalBSDF`/`sampleBSDF` and per-channel light-pass AOV weights shipped in
   `README.md` Material model). Fresh Theia↔Hyperion manifest parity passes 15/15 with unchanged
@@ -942,6 +942,7 @@ Newest first. The verification numbers of the latest releases are in
 
 | Version | Date | What it contains |
 |---------|------|------------------|
+| v1.3.0-pre-alpha | 2026-12-28 | Minor prerelease (estimator unchanged): static BLAS compaction, level-0-only material mip uploads in `--output` captures, VMA budget-aware pool sizing, memory-priority default off, non-crash budget guards and early swap warnings; plus `Swapchain.cpp` Cppcheck 2.23 cleanup and docs consolidation Harmonia `ctest` 472 passed + 1 opt-in skip (#229); parity 15/15 unchanged limits; validation gate 60/60; Aether pin to v1.3.0-pre-alpha |
 | v1.2.3-pre-alpha | 2026-12-26 | Per-channel light-pass AOV weights matching Cycles; OpenPBR 1.1.2 conformance fixes (interior two-Fresnel exit split, bulk-SSS routing, unbounded rough-refraction VNDF with bounded-cap pdf gate, thin-film F/1-F pairing, smooth thin-walled mirror delta, rect-light Li fix); Cycles per-closure bump/terminator model (`M_c` and valid microfacet normals) symmetric inside shared BSDF via `meshNormal`/`geoNormal`, replacing the outer Chiang factor. 18 new real-shader GPU tests; `ctest` 471 passed + 1 conditional skip (472 entries); parity 15/15 at unchanged limits; validation gate 60/60 clean. Aether pin to v1.2.3-pre-alpha |
 | v1.2.2-pre-alpha | 2026-12-20 | Patch: the light-path AOV follows Cycles' light-pass rule for light-source hits (a continuation's light hit is direct while no surface intervenes; `aovAccumLightHit`/`aovAccumEmissionHit`, MIS-coherent buckets); radiance bit-identical (max\|Δ\| 0). The `parity_batch1` mirror drops the stale opacity-gate draw. 448/448 on fresh builds |
 | v1.2.1-pre-alpha | 2026-12-19 | The shared presence-gate roll: one `rng.slang::presenceRoll(pathSeed, surfacePos)` decision per (surface point, sample), consumed by the shared integrator gate and Theia's raster coverage gate (a cutout casts a cutout shadow); the roll varies per sample so accumulation stays unbiased. `gpu_types.slang` pins its struct layouts with compile-time size checks mirroring the CPU `static_assert`s (GpuMaterial 400, GpuVertex 48), so a drifted struct copy in any shader fails the build (the class behind Theia's playground routing glitch). 448/448 tests; the torn cutout chips are gone from the scissors/mug view. Aether pin → v1.2.1-pre-alpha |
