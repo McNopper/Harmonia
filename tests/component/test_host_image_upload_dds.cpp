@@ -851,4 +851,13 @@ TEST_F(HostImageUploadDds, TheSingleLevelRgba8PathIsUnchanged) {
             EXPECT_TRUE(std::isfinite(texel.x) && std::isfinite(texel.y) && std::isfinite(texel.z)) << level;
         }
     }
+
+    // generateMipChain = false (level-0-only for material-LOD-off consumers): 1 mip level,
+    // and level 0 pixels match the uploaded source bit-for-bit.
+    auto level0Only = Texture::create(
+        deviceCtx(), commandPool(), std::as_bytes(std::span<const Rgba>{source}), kSize, kSize, "", false);
+    ASSERT_TRUE(level0Only.has_value()) << "VkResult " << static_cast<int>(level0Only.error());
+    EXPECT_EQ(level0Only->mipLevels(), 1U);
+    EXPECT_EQ(level0Only->image().mipLevels(), 1U);
+    EXPECT_EQ(compare(readLevel(*level0Only, 0U), source, 4).max, 0.0F);
 }

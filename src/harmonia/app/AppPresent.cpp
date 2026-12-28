@@ -364,6 +364,7 @@ int App::mainLoop() {
         const std::uint64_t now = SDL_GetTicksNS();
         const float dtSeconds = static_cast<float>(now - lastTick) * 1e-9F;
         lastTick = now;
+        deviceContext().refreshMemoryBudget(m_frameIndex);
         onUpdate(dtSeconds);
 
         const VkExtent2D currentWindowExtent = windowPixelExtent(m_window);

@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "harmonia/DeviceContext.hpp"
 #include "harmonia/core/Buffer.hpp"
@@ -41,6 +42,14 @@ class TriangleMesh final : public harmonia::scene::Geometry {
     /// static BLAS/TLAS build. Dynamic meshes retain those buffers for refits;
     /// CPU MeshData, the BLAS, micromap and object bounds stay owned.
     void releaseStaticBuildInputs() noexcept;
+    /// Release CPU vertex/index arrays of a static mesh once every build consumer
+    /// (meshlets, emissive inventory, BLAS/TLAS build) has run. Object bounds are cached
+    /// into m_data.bounds first so objectAabb() returns the identical AABB; BLAS,
+    /// micromap and renderer scene buffers are untouched. No-op on dynamic meshes
+    /// (deform/refit keeps host arrays) and idempotent. Owners must not call data()
+    /// for triangle arrays afterwards (Hyperion photon containment needs data() and
+    /// therefore never calls this).
+    void releaseStaticHostData() noexcept;
     [[nodiscard]] VkAccelerationStructureInstanceKHR
     makeInstance(std::uint32_t instanceCustomIndex,
                  const harmonia::scene::Transform& transform) const noexcept override;
@@ -69,6 +78,7 @@ class TriangleMesh final : public harmonia::scene::Geometry {
                           VkAccelerationStructureTrianglesOpacityMicromapKHR& ommLink) const;
 
     harmonia::scene::MeshData m_data{};
+    bool m_hostDataReleased = false;
     harmonia::scene::Mesh m_mesh{};
     rt::AccelerationStructure m_accelerationStructure{};
     harmonia::scene::MeshOpacity m_opacity{}; ///< cutout participation; micromap baked in buildBlas.

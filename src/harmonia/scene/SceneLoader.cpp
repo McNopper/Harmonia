@@ -180,6 +180,7 @@ struct SceneLoadContext {
     /// sceneInstance → descInstance index, recorded by placeInstances (one desc
     /// instance may expand into several scene instances — one per submesh).
     std::vector<std::uint32_t> instanceMapping{};
+    bool materialMipChain = true; ///< false = material textures upload level 0 only
 };
 
 /// resolveAsset against this load's scene file and assets directory.
@@ -341,7 +342,8 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
             continue;
         }
 
-        auto result = Texture::loadFromFile(c.ctx, c.pool, resolved, ref->colorSpace, c.cfg.workingColorSpace, matName);
+        auto result = Texture::loadFromFile(
+            c.ctx, c.pool, resolved, ref->colorSpace, c.cfg.workingColorSpace, matName, c.materialMipChain);
         if (!result) {
             core::Logger::error("SceneLoader: failed to load declared texture '{}' (resolved '{}') for material '{}'",
                                 relPath,
@@ -352,6 +354,10 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
 
         const std::uint32_t idx = c.scene.addTexture(std::move(*result));
         c.texCache.emplace(cacheKey, idx);
+        if (c.texCache.size() % 8U == 0U) {
+            // Keep VMA's cached OS budget fresh during bulk texture uploads (budget-mode VMA).
+            c.ctx.refreshMemoryBudget(static_cast<std::uint32_t>(c.texCache.size()));
+        }
         c.lib.patchTextureIndex(matName, slot, idx);
         core::Logger::info("SceneLoader: loaded texture '{}' (slot {}) → index {}", relPath, slot, idx);
     }
@@ -707,7 +713,8 @@ std::expected<SceneLoader::SceneConfig, VkResult> SceneLoader::load(const std::f
                                                                     const std::filesystem::path& assetsDir,
                                                                     ISceneBuilder& scene,
                                                                     const DeviceContext& ctx,
-                                                                    const core::CommandPool& pool) {
+                                                                    const core::CommandPool& pool,
+                                                                    bool materialMipChain) {
     // Parsing is owned by Aether — SceneLoader only resolves and uploads.
     std::optional<aether::SceneDesc> desc = aether::SceneParser::parse(sceneFile);
     if (!desc) {
@@ -718,6 +725,7 @@ std::expected<SceneLoader::SceneConfig, VkResult> SceneLoader::load(const std::f
     SceneConfig cfg{};
     parseRenderStageToggles(sceneFile, cfg);
     SceneLoadContext c{assetsDir, sceneFile.parent_path(), ctx, pool, scene, cfg};
+    c.materialMipChain = materialMipChain;
 
     if (auto workingSpace = applyWorkingColorSpace(*desc, sceneFile, cfg); !workingSpace) {
         return std::unexpected(workingSpace.error());

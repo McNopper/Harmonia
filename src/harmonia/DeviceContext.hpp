@@ -61,9 +61,19 @@ struct DeviceContext {
     /// VK_NULL_HANDLE when the device has no dedicated compute queue family.
     VkQueue asyncComputeQueue = VK_NULL_HANDLE;
     std::uint32_t asyncComputeQueueFamily = UINT32_MAX;
+    bool lowQueueGlobalPriority = false; ///< Queues created with VK_QUEUE_GLOBAL_PRIORITY_LOW (Vulkan 1.4 core).
 
     [[nodiscard]] bool isValid() const noexcept { return device != VK_NULL_HANDLE; }
     [[nodiscard]] bool hasAsyncCompute() const noexcept { return asyncComputeQueue != VK_NULL_HANDLE; }
+
+    /// Refresh VMA's cached OS memory budget (VMA best practice with VK_EXT_memory_budget:
+    /// call once per frame, or periodically during bulk scene-load uploads, so VMA keeps
+    /// new pool blocks within budget). No-op without an allocator or budget extension.
+    void refreshMemoryBudget(std::uint32_t frameIndex) const noexcept {
+        if (allocator != VK_NULL_HANDLE && memoryBudgetSupported) {
+            vmaSetCurrentFrameIndex(allocator, frameIndex);
+        }
+    }
 
     template <typename VkHandle>
     void setDebugName(VkObjectType type, VkHandle handle, const char* name) const noexcept {

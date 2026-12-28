@@ -191,8 +191,9 @@ std::expected<Texture, VkResult> Texture::create(const DeviceContext& ctx,
                                                  std::span<const std::byte> pixels,
                                                  std::uint32_t width,
                                                  std::uint32_t height,
-                                                 std::string_view name) {
-    return createWithFormat(ctx, cmdPool, pixels, width, height, VK_FORMAT_R8G8B8A8_UNORM, name);
+                                                 std::string_view name,
+                                                 bool generateMipChain) {
+    return createWithFormat(ctx, cmdPool, pixels, width, height, VK_FORMAT_R8G8B8A8_UNORM, name, generateMipChain);
 }
 
 std::expected<Texture, VkResult> Texture::createWithFormat(const DeviceContext& ctx,
@@ -201,7 +202,8 @@ std::expected<Texture, VkResult> Texture::createWithFormat(const DeviceContext& 
                                                            std::uint32_t width,
                                                            std::uint32_t height,
                                                            VkFormat format,
-                                                           std::string_view name) {
+                                                           std::string_view name,
+                                                           bool generateMipChain) {
     if (width == 0 || height == 0 || pixels.empty()) {
         return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
     }
@@ -220,6 +222,7 @@ std::expected<Texture, VkResult> Texture::createWithFormat(const DeviceContext& 
                                               .finalAccess = kSamplingAccess,
                                               .name = name,
                                               .sampler = sceneSamplerSpec(ctx),
+                                              .generateMips = generateMipChain,
                                           });
     if (!uploaded) {
         return std::unexpected(uploaded.error());
@@ -233,7 +236,8 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
                                                        const std::filesystem::path& path,
                                                        TextureColorSpace colorSpace,
                                                        harmonia::utils::ColorSpace::WorkingColorSpace workingSpace,
-                                                       std::string_view name) {
+                                                       std::string_view name,
+                                                       bool generateMipChain) {
     const std::string pathStr = path.string();
     const std::string textureName = name.empty() ? path.filename().string() : std::string(name);
 
@@ -295,7 +299,8 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
                                 static_cast<std::uint32_t>(w),
                                 static_cast<std::uint32_t>(h),
                                 VK_FORMAT_R16G16B16A16_UNORM,
-                                textureName);
+                                textureName,
+                                generateMipChain);
     }
 
     // Half/float sources, and 16-bit colors that need a transfer-function or primaries
@@ -336,7 +341,8 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
                                 static_cast<std::uint32_t>(w),
                                 static_cast<std::uint32_t>(h),
                                 VK_FORMAT_R16G16B16A16_SFLOAT,
-                                textureName);
+                                textureName,
+                                generateMipChain);
     }
 
     // Pre-fill with 0xFF so any missing channels default to opaque/white.
@@ -373,7 +379,13 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
     }
 
     const auto bytes = std::as_bytes(std::span<const std::uint8_t>(converted));
-    return create(ctx, cmdPool, bytes, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), textureName);
+    return create(ctx,
+                  cmdPool,
+                  bytes,
+                  static_cast<std::uint32_t>(w),
+                  static_cast<std::uint32_t>(h),
+                  textureName,
+                  generateMipChain);
 }
 
 } // namespace harmonia::scene

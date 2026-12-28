@@ -80,16 +80,24 @@ namespace {
     functions.vkBindBufferMemory2KHR = vkBindBufferMemory2;
     functions.vkBindImageMemory2KHR = vkBindImageMemory2;
     functions.vkGetPhysicalDeviceMemoryProperties2KHR = vkGetPhysicalDeviceMemoryProperties2;
+    functions.vkGetPhysicalDeviceProperties2KHR = vkGetPhysicalDeviceProperties2;
     functions.vkGetDeviceBufferMemoryRequirements = vkGetDeviceBufferMemoryRequirements;
     functions.vkGetDeviceImageMemoryRequirements = vkGetDeviceImageMemoryRequirements;
 
-    // Pageable device-local memory: when supported, let VMA assign per-allocation priorities so
-    // the driver can page device-local memory under VRAM pressure (VK_EXT_pageable_device_local_memory
-    // depends on VK_EXT_memory_priority, both enabled together in createDevice).
+    // Memory priority (opt-in via Context::Config::memoryPriority / HARMONIA_MEMORY_PRIORITY=1):
+    // only set VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT when the memory-priority features
+    // and extensions were enabled in createDevice (ctx.pageableMemorySupported).
     VmaAllocatorCreateFlags flags =
         VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT | VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
     if (ctx.pageableMemorySupported) {
         flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
+    }
+    // VMA official "Staying within budget": with VK_EXT_memory_budget enabled for this
+    // device, pass EXT_MEMORY_BUDGET_BIT and refresh via refreshMemoryBudget (per frame and
+    // throttled during scene load) so VMA sizes/avoids new pool blocks against the OS budget
+    // instead of estimating from heap sizes alone.
+    if (ctx.memoryBudgetSupported) {
+        flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     }
 
     const VmaAllocatorCreateInfo createInfo{
@@ -173,17 +181,22 @@ namespace {
     return extensions;
 }
 
-[[nodiscard]] VkResult createDevice(const PhysicalDeviceInfo& info, DeviceContext& ctx) {
+[[nodiscard]] VkResult
+createDevice(const PhysicalDeviceInfo& info, DeviceContext& ctx, bool memoryPriority, bool lowGpuPriority) {
     const SupportedFeatures supported = querySupportedFeatures(info.device);
 
     // Optional capability probes (declarative table): the extension(s) are enabled
     // and the capability flag recorded when the extension was advertised at
     // enumerate time AND — where the row says so — the feature bit is TRUE in the
     // supported chain. Exactly the conditions the former hand-written probe→flag
-    // blocks enforced.
+    // blocks enforced. The memory-priority pair is additionally gated by the
+    // memoryPriority parameter (default off, HARMONIA_MEMORY_PRIORITY=1 opt-in).
     CapabilityFlags capabilities{};
     std::vector<const char*> deviceExtensions = buildBaseExtensionList();
     for (const CapabilityProbe& probe : capabilityProbes(info, supported)) {
+        if (!memoryPriority && probe.flag == &CapabilityFlags::pageableMemorySupported) {
+            continue;
+        }
         const bool extensionAdvertised = probe.infoFlag == nullptr || *probe.infoFlag;
         const bool featurePresent = probe.featureBit == nullptr || *probe.featureBit == VK_TRUE;
         if (!extensionAdvertised || !featurePresent) {
@@ -238,22 +251,36 @@ namespace {
     EnabledFeatures enabled{};
     const void* featuresHead = buildEnabledFeatures(enabled, supported, capabilities, maintenanceExtensions);
 
-    const QueueInfos queues = buildQueueCreateInfos(info.device, info.graphicsFamily);
-    const VkDeviceCreateInfo createInfo{
-        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = featuresHead,
-        .flags = 0,
-        .queueCreateInfoCount = static_cast<std::uint32_t>(queues.infos.size()),
-        .pQueueCreateInfos = queues.infos.data(),
-        .enabledLayerCount = 0,
-        .ppEnabledLayerNames = nullptr,
-        .enabledExtensionCount = static_cast<std::uint32_t>(deviceExtensions.size()),
-        .ppEnabledExtensionNames = deviceExtensions.data(),
-        .pEnabledFeatures = nullptr,
+    QueueInfos queues = buildQueueCreateInfos(info.device, info.graphicsFamily, lowGpuPriority, true);
+    auto tryCreateDevice = [&](const QueueInfos& q) -> VkResult {
+        const VkDeviceCreateInfo createInfo{
+            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+            .pNext = featuresHead,
+            .flags = 0,
+            .queueCreateInfoCount = static_cast<std::uint32_t>(q.infos.size()),
+            .pQueueCreateInfos = q.infos.data(),
+            .enabledLayerCount = 0,
+            .ppEnabledLayerNames = nullptr,
+            .enabledExtensionCount = static_cast<std::uint32_t>(deviceExtensions.size()),
+            .ppEnabledExtensionNames = deviceExtensions.data(),
+            .pEnabledFeatures = nullptr,
+        };
+        return vkCreateDevice(info.device, &createInfo, nullptr, &ctx.device);
     };
 
-    const VkResult result = vkCreateDevice(info.device, &createInfo, nullptr, &ctx.device);
+    VkResult result = tryCreateDevice(queues);
+    if (result != VK_SUCCESS && queues.globalPriorityUsed) {
+        // VK_KHR_global_priority spec: a driver may deny global-priority queue creation at
+        // runtime (VK_ERROR_INITIALIZATION_FAILED or VK_ERROR_NOT_PERMITTED). Retry once
+        // without global priority structs, keeping low core per-queue priorities.
+        core::Logger::info(
+            "Global queue priority LOW not accepted (VkResult {}); retrying with per-queue priority only",
+            static_cast<int>(result));
+        queues = buildQueueCreateInfos(info.device, info.graphicsFamily, lowGpuPriority, false);
+        result = tryCreateDevice(queues);
+    }
     if (result == VK_SUCCESS) {
+        ctx.lowQueueGlobalPriority = queues.globalPriorityUsed;
         ctx.positionFetchSupported = capabilities.positionFetchSupported;
         ctx.serSupported = capabilities.serSupported;
         ctx.dgcSupported = capabilities.dgcSupported;
@@ -407,7 +434,8 @@ std::expected<Context, VkResult> Context::create(const Config& config) {
         }
     }
 
-    result = createDevice(context.m_physicalDeviceInfo, context.m_deviceContext);
+    result = createDevice(
+        context.m_physicalDeviceInfo, context.m_deviceContext, config.memoryPriority, config.lowGpuPriority);
     if (result != VK_SUCCESS) {
         return std::unexpected(result);
     }

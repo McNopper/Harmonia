@@ -22,6 +22,17 @@ class Context {
         std::uint32_t appVersion = VK_MAKE_VERSION(1, 0, 0);
         bool enableValidation = true;
         SDL_Window* window = nullptr;
+        /// Opt-in VK_EXT_memory_priority + VK_EXT_pageable_device_local_memory (or
+        /// HARMONIA_MEMORY_PRIORITY=1 through App). Off by default so device-local
+        /// allocations carry no OS eviction-priority tags: on shared Windows/WDDM GPUs
+        /// priority-tagged VMA memory is marked for eviction/paging under pressure.
+        /// Residency hint only; never changes images, layouts or sampling.
+        bool memoryPriority = false;
+        /// Request LOW system-wide GPU queue priority (core Vulkan 1.4
+        /// VkDeviceQueueGlobalPriorityCreateInfo with VK_QUEUE_GLOBAL_PRIORITY_LOW, probed
+        /// against supported family priorities and falling back cleanly on denial) plus
+        /// low per-queue pQueuePriorities (0.0). Default false = server/full-speed default.
+        bool lowGpuPriority = false;
     };
 
     [[nodiscard]] static std::expected<Context, VkResult> create(const Config& config);

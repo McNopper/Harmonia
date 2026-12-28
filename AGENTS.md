@@ -164,7 +164,10 @@ defaults is in [README: Command-line flags](README.md#command-line-flags).
 - `--aov` with an OpenEXR `--output` path also writes `<stem>_aov.exr` (`Combined` + 8 buckets);
   primary EXR and estimator are unchanged ([README: Offscreen capture](README.md#offscreen-capture)).
 - Environment variables: `HARMONIA_PIPELINE_BINARY_CACHE`, `HARMONIA_FRAME_TIMING`,
-  `HARMONIA_PRESENT_TIMING` (plus test-only `HARMONIA_DN3M4_DIR`, below).
+  `HARMONIA_PRESENT_TIMING`, `HARMONIA_MEMORY_PRIORITY`, `HARMONIA_MEMORY_REPORT`,
+  `HARMONIA_TEXTURE_MIP_CHAIN`, `HARMONIA_FAIL_OVER_BUDGET`, `HARMONIA_MAX_DEVICE_MEMORY_MIB`,
+  `HARMONIA_GPU_THROTTLE_PROFILE`, `HARMONIA_GPU_LOW_PRIORITY`, `HARMONIA_THROTTLE_DUTY_PCT`,
+  `HARMONIA_THROTTLE_MAX_SLEEP_MS` (plus test-only `HARMONIA_DN3M4_DIR`, below).
 
 ## Parity check
 
@@ -198,13 +201,15 @@ indexing, `timelineSemaphore`, `synchronization2`, `dynamicRendering`, `maintena
 `VK_KHR_device_address_commands`, `VK_KHR_robustness2` (`nullDescriptor` only),
 `VK_EXT_descriptor_buffer`.
 
-Optional, each probed and enabled when advertised (`DeviceContext` flag in
+Optional, probed and enabled when advertised unless marked opt-in (`DeviceContext` flag in
 parentheses): `VK_EXT_ray_tracing_invocation_reorder` (`serSupported`),
 `VK_KHR_ray_tracing_position_fetch` (`positionFetchSupported`), `VK_EXT_mesh_shader`
 (no flag), `VK_EXT_device_generated_commands` (`dgcSupported`),
 `VK_KHR_opacity_micromap` (`opacityMicromapSupported`),
 `VK_EXT_pageable_device_local_memory` with `VK_EXT_memory_priority`
-(`pageableMemorySupported`), `VK_KHR_calibrated_timestamps`
+(`pageableMemorySupported` — opt-in only via `Context::Config::memoryPriority` or
+`HARMONIA_MEMORY_PRIORITY=1`, off by default so VMA allocations carry no OS eviction-priority tags),
+`VK_KHR_calibrated_timestamps`
 (`calibratedTimestampsSupported`), `VK_KHR_present_id` with `VK_KHR_present_id2`
 (`presentIdSupported`), `VK_KHR_present_wait` with `VK_KHR_present_wait2`
 (`presentWaitSupported`), `VK_KHR_present_mode_fifo_latest_ready`
@@ -258,7 +263,7 @@ in `tools/check_dead.exceptions`. Commands, coverage and sanitizers:
 
 **Tests.** Unit tests need no Vulkan device; component and integration tests skip
 without one, and a skipped test is not a pass — with **one intentional exception**: on
-v1.2.3-pre-alpha full `ctest` is **472 entries, 471 pass + 1 intentional opt-in skip**
+v1.3.0-pre-alpha full `ctest` is **473 entries, 472 pass + 1 intentional opt-in skip**
 (#229 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence`, skipped without
 `HARMONIA_DN3M4_DIR`; numeric gate `tools/dn3m4_receipt.py`). OpenPBR BSDF conformance
 runs on GPU here in `harmonia_component_tests` real-shader suites (`OpenPbrConf_*`,

@@ -148,10 +148,22 @@ struct EnabledFeatures {
 
 struct QueueInfos {
     std::vector<VkDeviceQueueCreateInfo> infos;
+    /// Heap-backed storage for optional global-priority structs and queue priorities so
+    /// pointers in infos stay valid across return-by-value move until vkCreateDevice.
+    std::vector<VkDeviceQueueGlobalPriorityCreateInfo> globalPriorities{};
+    std::vector<float> queuePriorities{};
     std::uint32_t asyncComputeFamily = UINT32_MAX;
+    bool globalPriorityUsed = false;
 };
 
-[[nodiscard]] QueueInfos buildQueueCreateInfos(VkPhysicalDevice device, std::uint32_t graphicsFamily);
+[[nodiscard]] bool queueFamilySupportsGlobalPriority(VkPhysicalDevice device,
+                                                     std::uint32_t family,
+                                                     VkQueueGlobalPriority priority) noexcept;
+
+[[nodiscard]] QueueInfos buildQueueCreateInfos(VkPhysicalDevice device,
+                                               std::uint32_t graphicsFamily,
+                                               bool lowGpuPriority = false,
+                                               bool includeGlobalPriority = true);
 
 } // namespace harmonia::vulkan_init
 #endif // HARMONIA_VULKAN_INIT_CAPABILITIES_HPP

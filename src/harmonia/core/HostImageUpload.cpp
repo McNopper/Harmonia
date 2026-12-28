@@ -26,13 +26,12 @@ std::expected<HostImageUpload, VkResult>
 uploadSingleLevel(const DeviceContext& ctx, const CommandPool& cmdPool, const HostImageUploadDesc& desc) {
     // PERF8 dependency (RTXPT §7 conservative MIPs): generate a full GPU mip chain
     // at upload time so explicit-SampleLevel consumers (the Theia GI material-LOD
-    // tier) and implicit-LOD consumers (the raster forward pass) have coarser levels
-    // to select. Guarded by the format's blit capabilities — formats without
-    // linear-blit support keep today's single level (behaviour unchanged).
-    // Mip 0 content is untouched, and the shared scene sampler (texsampler.slang)
-    // fetches EXPLICIT lod 0, so existing renderer output is bit-stable.
+    // tier) have coarser levels to select — unless desc.generateMips is false
+    // (level-0-only consumers such as estimator-pure captures where material LOD
+    // is off, saving ~25% texture VRAM). Guarded by the format's blit capabilities.
+    // Mip 0 content is identical in both cases.
     std::uint32_t mipLevels = 1U;
-    if (ctx.isValid() && ctx.physicalDevice != VK_NULL_HANDLE) {
+    if (desc.generateMips && ctx.isValid() && ctx.physicalDevice != VK_NULL_HANDLE) {
         VkFormatProperties formatProps{};
         vkGetPhysicalDeviceFormatProperties(ctx.physicalDevice, desc.format, &formatProps);
         constexpr VkFormatFeatureFlags kBlitFeatures = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |

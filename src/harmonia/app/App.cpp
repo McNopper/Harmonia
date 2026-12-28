@@ -17,6 +17,7 @@
 #include "harmonia/app/AppDetail.hpp"
 #include "harmonia/core/Barrier.hpp"
 #include "harmonia/core/Env.hpp"
+#include "harmonia/core/FrameThrottle.hpp"
 #include "harmonia/core/Logger.hpp"
 #include "harmonia/core/OneShot.hpp"
 #include "harmonia/core/ProcessPriority.hpp"
@@ -151,17 +152,33 @@ bool App::bootstrap() {
     m_windowCreatedNs = SDL_GetTicksNS();
     logStartupProgress("window_created");
 
+    const bool memoryPriority = core::getEnvString("HARMONIA_MEMORY_PRIORITY") == std::optional<std::string>{"1"};
+    const bool courteousGpuProfile = core::isCourteousGpuProfile(core::getEnvString("HARMONIA_GPU_THROTTLE_PROFILE"));
+    bool lowGpuPriority = courteousGpuProfile;
+    if (const auto lowEnv = core::getEnvString("HARMONIA_GPU_LOW_PRIORITY"); lowEnv.has_value()) {
+        if (*lowEnv == "1") {
+            lowGpuPriority = true;
+        } else if (*lowEnv == "0") {
+            lowGpuPriority = false;
+        }
+    }
     auto context = vulkan_init::Context::create(vulkan_init::Context::Config{
         .appName = m_config.title,
         .appVersion = VK_MAKE_VERSION(1, 0, 0),
         .enableValidation = m_config.validation,
         .window = m_window,
+        .memoryPriority = memoryPriority,
+        .lowGpuPriority = lowGpuPriority,
     });
     if (!context) {
         core::Logger::error("vulkan_init::Context creation failed: VkResult {}", static_cast<int>(context.error()));
         return false;
     }
     m_context = std::move(*context);
+    if (lowGpuPriority) {
+        core::Logger::info("Courteous GPU priority requested: global_queue_priority_low_active={}",
+                           m_context.deviceContext().lowQueueGlobalPriority);
+    }
     logGpuClockCalibration();
     logGpuMemoryBudget();
     m_presentTimingLog = core::getEnvString("HARMONIA_PRESENT_TIMING") == std::optional<std::string>{"1"};
@@ -613,9 +630,22 @@ bool App::loadScene(const std::filesystem::path& sceneFile) {
 
     // Aether scene data flows into the renderer through one interface only:
     // the renderer's scene::ISceneBuilder — identical for Harmonia, Hyperion, Theia.
+    // Material textures need mip levels 1..N only when material LOD is active (interactive
+    // default). Estimator-pure `--output` captures disable material LOD and every material
+    // texture consumer samples explicit LOD 0, so captures upload level 0 only by default
+    // (mip 0 is bit-identical; ~25% texture VRAM saved). Override via HARMONIA_TEXTURE_MIP_CHAIN.
+    bool materialMipChain = m_config.outputFile.empty();
+    if (const auto mipEnv = core::getEnvString("HARMONIA_TEXTURE_MIP_CHAIN"); mipEnv.has_value()) {
+        if (*mipEnv == "0" || *mipEnv == "off") {
+            materialMipChain = false;
+        } else if (*mipEnv == "1" || *mipEnv == "on") {
+            materialMipChain = true;
+        }
+    }
+
     scene::SceneLoader loader;
-    const auto sceneConfig =
-        loader.load(resolved, m_config.assetsDir, sceneBuilder(), m_context.deviceContext(), m_commandPool);
+    const auto sceneConfig = loader.load(
+        resolved, m_config.assetsDir, sceneBuilder(), m_context.deviceContext(), m_commandPool, materialMipChain);
     if (!sceneConfig) {
         core::Logger::error("Scene load failed: {}", resolved.string());
         return false;

@@ -43,7 +43,7 @@ std::expected<Image, VkResult> Image::create(const DeviceContext& ctx,
         .memoryTypeBits = 0U,
         .pool = VK_NULL_HANDLE,
         .pUserData = nullptr,
-        .priority = 0.0F,
+        .priority = 0.5F, // neutral spec default; used only when memory-priority opt-in is active
         .minAlignment = 0,
     };
 

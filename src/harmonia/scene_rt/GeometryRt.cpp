@@ -8,12 +8,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <span>
 #include <string>
 #include <utility>
 
 #include "harmonia/GpuTypes.hpp"
 #include "harmonia/core/Logger.hpp"
+#include "harmonia/rt/AccelerationStructure.hpp"
 #include "harmonia/scene/ProceduralGeometry.hpp"
 #include "harmonia/scene_rt/Sphere.hpp"
 #include "harmonia/scene_rt/TriangleMesh.hpp"
@@ -36,6 +38,10 @@ using namespace harmonia::scene; // the moved definitions speak scene vocabulary
 
     const std::uint32_t primitiveCount = rangeInfo.primitiveCount;
     VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    if (!allowUpdate) {
+        // Required by VUID on COMPACT copy / compacted-size query (static BLAS compaction below).
+        flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
+    }
     if (allowUpdate) {
         // ANI4: skinned meshes refit in place after their vertices are rewritten.
         flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
@@ -94,6 +100,23 @@ using namespace harmonia::scene; // the moved definitions speak scene vocabulary
     vkCmdBuildAccelerationStructuresKHR(*cmd, 1, &buildInfo, &rangeInfoPtr);
     if (const VkResult result = commandPool.endOneShot(*cmd); result != VK_SUCCESS) {
         return result;
+    }
+
+    if (!allowUpdate) {
+        // Static BLAS never refits: compact to the exact queried size and release the
+        // larger build allocation immediately (PERF3 compactAccelerationStructure seam).
+        // Device-side COMPACT copy preserves geometry and position-fetch support, so
+        // traversal/hit results are unchanged. Any failure keeps the valid original BLAS.
+        auto compacted = rt::compactAccelerationStructure(ctx, *blas, std::string(debugName).append(".blas.compact"));
+        if (compacted.has_value()) {
+            outBlas = std::move(*compacted);
+            outHandle = outBlas.handle();
+            blas = std::unexpected(VK_SUCCESS); // retire uncompacted storage now, before building the next mesh
+            return VK_SUCCESS;
+        }
+        core::Logger::warn("BLAS compaction failed for '{}' (VkResult {}); keeping uncompacted BLAS",
+                           std::string(debugName),
+                           static_cast<int>(compacted.error()));
     }
 
     outBlas = std::move(*blas);
@@ -280,6 +303,16 @@ void TriangleMesh::releaseStaticBuildInputs() noexcept {
     if (!m_dynamic) {
         m_mesh = {};
     }
+}
+
+void TriangleMesh::releaseStaticHostData() noexcept {
+    if (m_dynamic || m_hostDataReleased) {
+        return;
+    }
+    m_data.bounds = objectAabb();
+    std::vector<GpuVertex>().swap(m_data.vertices);
+    std::vector<std::uint32_t>().swap(m_data.indices);
+    m_hostDataReleased = true;
 }
 
 VkAccelerationStructureInstanceKHR TriangleMesh::makeInstance(std::uint32_t instanceCustomIndex,

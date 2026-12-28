@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "harmonia/app/App.hpp"
+#include "harmonia/core/FrameThrottle.hpp"
+#include "harmonia/core/ProcessPriority.hpp"
 
 namespace {
 
@@ -619,4 +621,46 @@ TEST(AppArgs, UnavailableNrdFailsBeforeAppInitializationAndExport) {
     EXPECT_NE(app.run(std::move(config)), 0);
     EXPECT_EQ(app.initializeCalls, 0U) << "the unavailable backend must fail before SDL/Vulkan bootstrap";
     EXPECT_FALSE(std::filesystem::exists(output));
+}
+
+TEST(AppArgs, GpuThrottleParameters) {
+    using harmonia::core::computeDutyCycleSleepMs;
+    using harmonia::core::isCourteousGpuProfile;
+    using harmonia::core::parseThrottleDutyPercent;
+    using harmonia::core::parseThrottleMs;
+
+    // Profile selection: server/unset stay full speed; courteous/desktop select desktop profile.
+    EXPECT_FALSE(isCourteousGpuProfile(std::nullopt));
+    EXPECT_FALSE(isCourteousGpuProfile(std::string("server")));
+    EXPECT_FALSE(isCourteousGpuProfile(std::string("full")));
+    EXPECT_TRUE(isCourteousGpuProfile(std::string("courteous")));
+    EXPECT_TRUE(isCourteousGpuProfile(std::string("desktop")));
+
+    // Duty cycle math: 50% duty sleeps as long as measured work; 100% duty never sleeps.
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(100.0, 50.0, 1000.0), 100.0);
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(100.0, 80.0, 1000.0), 25.0);
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(100.0, 100.0, 1000.0), 0.0);
+    // Per-frame sleep cap bounds worst-case idle pause so slow frames never cause multi-second stalls.
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(1000.0, 10.0, 50.0), 50.0);
+    // Degenerate inputs are safe and never divide by zero.
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(0.0, 50.0, 100.0), 0.0);
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(10.0, 0.0, 100.0), 100.0);
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(10.0, -5.0, 100.0), 100.0);
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(-4.0, 50.0, 100.0), 0.0);
+    EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(10.0, 50.0, 0.0), 0.0);
+
+    // Parameter parsing and clamping.
+    EXPECT_DOUBLE_EQ(parseThrottleDutyPercent(std::string("40"), 100.0), 40.0);
+    EXPECT_DOUBLE_EQ(parseThrottleDutyPercent(std::string("150"), 100.0), 100.0);
+    EXPECT_DOUBLE_EQ(parseThrottleDutyPercent(std::string("0"), 100.0), 1.0);
+    EXPECT_DOUBLE_EQ(parseThrottleDutyPercent(std::string("abc"), 80.0), 80.0);
+    EXPECT_DOUBLE_EQ(parseThrottleMs(std::string("25"), 100.0, 1.0, 2000.0), 25.0);
+    EXPECT_DOUBLE_EQ(parseThrottleMs(std::string("99999"), 100.0, 1.0, 2000.0), 2000.0);
+    EXPECT_DOUBLE_EQ(parseThrottleMs(std::string("bad"), 100.0, 1.0, 2000.0), 100.0);
+
+    // RAII GPU process priority: disabled is never lowered; enabling never crashes on any OS.
+    harmonia::core::ScopedGpuProcessPriority disabled(false);
+    EXPECT_FALSE(disabled.lowered());
+    harmonia::core::ScopedGpuProcessPriority enabled(true);
+    EXPECT_NO_THROW(static_cast<void>(enabled.lowered()));
 }

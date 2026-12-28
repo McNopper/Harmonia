@@ -64,12 +64,14 @@ class Texture {
                                                                  std::span<const std::byte> pixels,
                                                                  std::uint32_t width,
                                                                  std::uint32_t height,
-                                                                 std::string_view name = "");
+                                                                 std::string_view name = "",
+                                                                 bool generateMipChain = true);
 
     /// Load a texture from a file and convert it to the scene's (linear) working color space.
     /// 8-bit sources upload as RGBA8; unconverted 16-bit integer sources retain RGBA16_UNORM;
     /// half/float sources and converted 16-bit colors upload as RGBA16_SFLOAT. No high-precision
-    /// source passes through an 8-bit intermediate.
+    /// source passes through an 8-bit intermediate. `generateMipChain = false` uploads level 0
+    /// only (for consumers that sample explicit LOD 0 exclusively).
     [[nodiscard]] static std::expected<Texture, VkResult>
     loadFromFile(const DeviceContext& ctx,
                  const core::CommandPool& cmdPool,
@@ -77,7 +79,8 @@ class Texture {
                  TextureColorSpace colorSpace = TextureColorSpace::SrgbRec709Scene,
                  harmonia::utils::ColorSpace::WorkingColorSpace workingSpace =
                      harmonia::utils::ColorSpace::WorkingColorSpace::LinRec2020,
-                 std::string_view name = "");
+                 std::string_view name = "",
+                 bool generateMipChain = true);
 
     [[nodiscard]] const core::Image& image() const noexcept { return m_image; }
     [[nodiscard]] VkSampler sampler() const noexcept { return m_sampler; }
@@ -97,7 +100,8 @@ class Texture {
                                                                            std::uint32_t width,
                                                                            std::uint32_t height,
                                                                            VkFormat format,
-                                                                           std::string_view name);
+                                                                           std::string_view name,
+                                                                           bool generateMipChain = true);
 
     core::Image m_image{};
     harmonia::core::UniqueSampler m_sampler;

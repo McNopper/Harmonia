@@ -326,6 +326,15 @@ reported as an error and the default stays unchanged. `--no-postfx` turns the gl
 | `HARMONIA_FRAME_TIMING=1` | With `--output`: wait for each accumulation frame and log its render time as `frame_timing_ms:<i>:<ms>`. Process start-up and image encoding are not included. In the interactive loop, log the existing slot wait, nonblocking timeline queue depth and prior chain age for the first four frames as `frame_timing: wait ...`; this adds no GPU wait. Theia also logs extracting a node-bound camera's pose from the evaluated scene (`camera_timing_ms:<ms>`) and each animation tick (`tick_timing_ms: stamp <ms> \| tlas <ms>`, the second interval including transform/bounds synchronization) |
 | `HARMONIA_PRESENT_TIMING=1` | Request and drain `VK_EXT_present_timing` records, logging present-interval statistics every 120 records: `[present-timing] n=<count> mean_interval=<ms> max_interval=<ms> incomplete=<count>`. Records are not requested when this is off. A full timing queue drains its records and uses the bounded swapchain-rebuild recovery path; nothing is scheduled from these numbers |
 | `HARMONIA_PIPELINE_BINARY_CACHE` | Directory of the pipeline binary cache, or `off` / `0` to disable it. See [Pipeline binary cache](#pipeline-binary-cache) |
+| `HARMONIA_MEMORY_PRIORITY=1` | Opt in to `VK_EXT_memory_priority` + `VK_EXT_pageable_device_local_memory` (`pageableMemorySupported`). Off by default so device-local allocations carry no OS eviction-priority tags (more stable under VRAM pressure on shared Windows/WDDM GPUs). Residency hint only, never changes images |
+| `HARMONIA_MEMORY_REPORT=1` | Diagnostics only: before an offscreen capture, log per-heap VMA block/allocated/unused-in-block bytes and counts. Logging only, never changes rendering |
+| `HARMONIA_TEXTURE_MIP_CHAIN` | Material-texture mip-chain policy: `1` / `on` forces full mip chains, `0` / `off` forces level-0-only. Default: full chains in interactive windows, level-0-only in `--output` captures (where material LOD is off and GI, forward raster, opacity and SMS all sample explicit LOD 0 — mip 0 is bit-identical and ~25 % texture memory is saved). Environment/IBL maps always keep their own chain. Set `1` when forcing material LOD on in a capture (`THEIA_MATERIAL_LOD=1`) |
+| `HARMONIA_FAIL_OVER_BUDGET=1` | Opt-in non-crash budget guard (default off = warn only): if device-local memory usage exceeds the OS `VK_EXT_memory_budget` budget, refuse capture with exit code 1 and a clear error before submitting frames (and between frames, quiescing the device), never exporting a partial image |
+| `HARMONIA_MAX_DEVICE_MEMORY_MIB` | Opt-in device-local memory cap in MiB (default unset): when exceeded before or during an offscreen capture, abort cleanly with exit code 1 and no partial image, same non-crash path as `HARMONIA_FAIL_OVER_BUDGET` |
+| `HARMONIA_GPU_THROTTLE_PROFILE` | GPU throttle profile: `server` / `full` / unset = full speed (default: medium global queue priority, per-queue priorities 1.0/0.5, no throttle sleeps); `courteous` / `desktop` = desktop-courteous preset: low global queue priority (core Vulkan 1.4 `VkDeviceQueueGlobalPriorityCreateInfo`, probed per queue family with fallback retry), low per-queue priority (`0.0`), below-normal WDDM process GPU scheduling class on Windows (`D3DKMTSetProcessSchedulingPriorityClass`, restored on exit; CPU `BELOW_NORMAL` stays active as always), and `80%` duty-cycle target for captures (individual knobs below override parts of it). Active global low priority is reported on `DeviceContext::lowQueueGlobalPriority`. Never changes images or frame indices |
+| `HARMONIA_GPU_LOW_PRIORITY` | Override the low-GPU-priority part of the profile: `1` requests `VK_QUEUE_GLOBAL_PRIORITY_LOW` plus per-queue `0.0` and WDDM `BELOW_NORMAL` GPU priority; `0` disables that part even when `HARMONIA_GPU_THROTTLE_PROFILE` is `courteous` |
+| `HARMONIA_THROTTLE_DUTY_PCT` | Offscreen capture GPU duty-cycle percent (`1`–`100`, clamped; non-numeric ignored). Default: `80` under `courteous`/`desktop` profile, `100` (off) otherwise. Below `100` each accumulation frame is observed to completion on its timeline semaphore (true GPU work time measured) and then sleeps `work_ms * (100-duty) / duty` capped by `HARMONIA_THROTTLE_MAX_SLEEP_MS`, giving other applications guaranteed idle windows |
+| `HARMONIA_THROTTLE_MAX_SLEEP_MS` | Per-frame maximum throttle sleep in ms (default `100`, clamped to `1`–`2000`) — bounds worst-case idle pause so one slow frame cannot cause a multi-second stall |
 | `HARMONIA_DN3M4_DIR` | Tests only: directory of the denoiser convergence test; see [tools/README.md](tools/README.md) |
 
 Every run logs bounded `startup:` milestones from SDL window creation through scene setup; the interactive path also logs the first present's return and its window age.
@@ -1051,8 +1060,9 @@ At instance level, `VK_KHR_get_surface_capabilities2` is always requested;
 ### Optional extensions
 
 Each optional extension is probed and enabled only when the device advertises it and,
-where the row says so, the feature bit is supported. The flag is a member of
-`DeviceContext` (`src/harmonia/DeviceContext.hpp`).
+where the row says so, the feature bit is supported. The memory-priority pair is additionally
+opt-in (`Context::Config::memoryPriority = true`, or `HARMONIA_MEMORY_PRIORITY=1` through
+`App`). The flag is a member of `DeviceContext` (`src/harmonia/DeviceContext.hpp`).
 
 | Extension | Flag | Used for |
 |-----------|------|----------|
@@ -1061,7 +1071,7 @@ where the row says so, the feature bit is supported. The flag is a member of
 | `VK_EXT_mesh_shader` | none | Mesh and task shaders. Theia's rasterizer needs them; the result of the probe is internal to `vulkan_init` |
 | `VK_EXT_device_generated_commands` | `dgcSupported` | GPU-generated draw commands (Theia) |
 | `VK_KHR_opacity_micromap` | `opacityMicromapSupported` | Per-microtriangle opacity for cutouts. A scene that uses micromaps does not load without it |
-| `VK_EXT_pageable_device_local_memory` with `VK_EXT_memory_priority` | `pageableMemorySupported` | The driver may page device-local memory under pressure; the allocator assigns priorities |
+| `VK_EXT_pageable_device_local_memory` with `VK_EXT_memory_priority` | `pageableMemorySupported` | Opt-in only (`Context::Config::memoryPriority` / `HARMONIA_MEMORY_PRIORITY=1`; off by default). Passes allocator priorities so the driver may page device-local memory under pressure; allocator priorities default to the neutral spec value `0.5`. Off by default keeps device-local allocations untagged |
 | `VK_KHR_calibrated_timestamps` | `calibratedTimestampsSupported` | Correlates the GPU clock with the host clock; logged once at start-up |
 | `VK_KHR_present_id` with `VK_KHR_present_id2` | `presentIdSupported` | Each present is tagged with a monotonically increasing ID |
 | `VK_KHR_present_wait` with `VK_KHR_present_wait2` | `presentWaitSupported` | Wait until a given present is on screen (`Swapchain::waitForPresent`) |
@@ -1069,7 +1079,7 @@ where the row says so, the feature bit is supported. The flag is a member of
 | `VK_KHR_device_fault` | `deviceFaultSupported` | After a device loss: logs every fault report (flags, description, fault and instruction addresses, vendor entry) and writes the vendor blob as `device_fault_<timestamp>.bin` |
 | `VK_EXT_device_address_binding_report` | `addressBindingReportSupported` | Logs every buffer and image binding address so that the addresses in a fault report can be matched to resources |
 | `VK_KHR_swapchain_maintenance1` | `swapchainMaintenance1Supported` | Present fences and image release on resize, so the old swapchain is retired without waiting for the whole device. Without it the resize path waits for the device to become idle |
-| `VK_EXT_memory_budget` | `memoryBudgetSupported` | Logs each heap's budget and usage at start-up; warns before a capture when a device-local heap is above 90 percent of its budget |
+| `VK_EXT_memory_budget` | `memoryBudgetSupported` | OS budget/usage reporting: drives VMA budget-aware block sizing (`VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT`, refreshed per frame via `vmaSetCurrentFrameIndex` and throttled during scene-load texture uploads), the pre-capture swap advisories (at >80 % of budget or <1.5 GiB headroom, with the existing heap-budget warning text), and the opt-in `HARMONIA_FAIL_OVER_BUDGET` / `HARMONIA_MAX_DEVICE_MEMORY_MIB` non-crash budget guards |
 | `VK_EXT_present_timing` | `presentTimingSupported` | Past-presentation timing, logged with `HARMONIA_PRESENT_TIMING=1`. Telemetry only |
 | `VK_KHR_shader_subgroup_rotate` | `subgroupRotateSupported` | Subgroup rotate operations (enabled through the Vulkan 1.4 feature structure) |
 | `VK_KHR_shader_maximal_reconvergence` | `shaderMaximalReconvergenceSupported` | A shader may rely on its subgroup reconverging after divergent branches |
@@ -1134,6 +1144,17 @@ of one small compute pipeline took 90.7 ms; creating it from its saved binary to
   device address. The legacy creation function is not used.
 - A skinned or morphed mesh builds its BLAS so that it can be refit in place
   (`SceneBase::refitDynamicBlases`).
+- Static BLASes (`allowUpdate = false`) are compacted immediately after their build
+  (`compactAccelerationStructure`, device-side `COMPACT` copy to the exact queried compacted
+  size) and the larger build allocation is retired before the next mesh builds. Position-fetch
+  and traversal results are unchanged; update-capable BLASes are never compacted so they can
+  still refit in place. If a driver compaction fails, the valid uncompacted BLAS is kept and a
+  warning is logged.
+- `TriangleMesh::releaseStaticHostData()` releases static CPU vertex/index arrays (caching the
+  exact `objectAabb` in `m_data.bounds` first) for callers that no longer sample host triangles
+  after build; it is a no-op on dynamic meshes. Theia calls it in `Scene::finishBuild` by default
+  (`THEIA_STATIC_HOST_MESH_DATA=0` or `keep` retains host arrays). Hyperion never calls it
+  because photon medium-containment checks sample host triangle arrays at runtime.
 - The TLAS update policy for animated scenes is shared (`updateTlas` in
   `src/harmonia/scene_rt`): the TLAS is refit while it was built for update and a full
   rebuild is done on every 128th update by default; a rebuild changes the device
@@ -1223,8 +1244,8 @@ available; a skipped test is not a pass. Every test is registered with `RUN_SERI
 repository's suite at a time, and never together with a render. Validation layers
 (`VK_LAYER_KHRONOS_validation`) are on by default in context creation and test fixtures.
 
-Current full-suite baseline (v1.2.3-pre-alpha and later local tree): **472 registered tests —
-471 pass and 1 skips intentionally** (CTest prints `100% tests passed out of 472`, exit 0).
+Current full-suite baseline (v1.3.0-pre-alpha): **473 registered tests —
+472 pass and 1 skips intentionally** (CTest prints `100% tests passed out of 473`, exit 0).
 The one skip is #229 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` in
 `tests/component/test_scene_output_copy_pass_dn3m4.cpp`: it calls `GTEST_SKIP` by design unless
 `HARMONIA_DN3M4_DIR` names a prepared ladder directory, so default `ctest` stays green without

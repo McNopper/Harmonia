@@ -76,8 +76,14 @@ struct HostImageUploadDesc {
     /// max(1, extent >> i)). Non-empty: the image gets exactly mips.size() levels, every
     /// level is written with its own vkCopyMemoryToImage region, nothing is generated (no
     /// blit, no TRANSFER usage) and `pixels` is ignored. Empty: `pixels` is uploaded as
-    /// level 0 and the chain below it is generated on the GPU when the format blits.
+    /// level 0 and the chain below it is generated on the GPU when the format blits
+    /// (unless `generateMips` is false, which uploads level 0 only).
     std::span<const HostImageMipLevel> mips{};
+    /// Level-0-only uploads skip generating and storing mip levels 1..N (saves ~25% of
+    /// uncompressed texture memory). Only set false when every consumer samples explicit
+    /// LOD 0 (e.g. estimator-pure captures with material LOD disabled). Ignored when
+    /// `mips` is non-empty (caller supplies an explicit chain).
+    bool generateMips = true;
 };
 
 /// Image + sampler pair produced by uploadHostImage.

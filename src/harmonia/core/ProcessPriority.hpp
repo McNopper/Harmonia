@@ -129,6 +129,80 @@ class ScopedBackgroundPriority {
     bool m_restored{false};
 };
 
+/// GPU scheduler priority for the process on Windows WDDM (separate from Win32 CPU priority).
+///
+/// Research basis: Microsoft's D3DKMTSetProcessSchedulingPriorityClass / GetProcess...
+/// (Gdi32.dll, d3dkmthk.h) sets the process's WDDM video-scheduler priority class
+/// (IDLE=0, BELOW_NORMAL=1, NORMAL=2...). Win32 BELOW_NORMAL_PRIORITY_CLASS only lowers
+/// CPU priority; D3DKMT priority classes tell dxgkrnl to schedule this process's GPU
+/// contexts below normal desktop applications. Applied cooperatively when enabled,
+/// previous class saved and restored on destruction, functions resolved dynamically so
+/// no link dependency is added and non-Windows platforms are a safe no-op (their GPU
+/// queue politeness is handled by Vulkan queue global priority).
+class ScopedGpuProcessPriority {
+  public:
+    explicit ScopedGpuProcessPriority(bool enable) noexcept {
+#if defined(_WIN32)
+        if (!enable) {
+            return;
+        }
+        HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+        if (gdi == nullptr) {
+            gdi = LoadLibraryW(L"gdi32.dll");
+        }
+        if (gdi == nullptr) {
+            return;
+        }
+        using GetFn = long(__stdcall*)(HANDLE, int*);
+        using SetFn = long(__stdcall*)(HANDLE, int);
+        const auto getFn = reinterpret_cast<GetFn>(GetProcAddress(gdi, "D3DKMTGetProcessSchedulingPriorityClass"));
+        const auto setFn = reinterpret_cast<SetFn>(GetProcAddress(gdi, "D3DKMTSetProcessSchedulingPriorityClass"));
+        if (getFn == nullptr || setFn == nullptr) {
+            return;
+        }
+        int previous = 2; // D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL
+        if (getFn(GetCurrentProcess(), &previous) == 0) {
+            // D3DKMT_SCHEDULINGPRIORITYCLASS_BELOW_NORMAL = 1
+            if (setFn(GetCurrentProcess(), 1) == 0) {
+                m_previous = previous;
+                m_lowered = true;
+            }
+        }
+#else
+        static_cast<void>(enable);
+#endif
+    }
+
+    ~ScopedGpuProcessPriority() noexcept {
+#if defined(_WIN32)
+        if (m_lowered) {
+            HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+            using SetFn = long(__stdcall*)(HANDLE, int);
+            if (gdi != nullptr) {
+                const auto setFn =
+                    reinterpret_cast<SetFn>(GetProcAddress(gdi, "D3DKMTSetProcessSchedulingPriorityClass"));
+                if (setFn != nullptr) {
+                    static_cast<void>(setFn(GetCurrentProcess(), m_previous));
+                }
+            }
+        }
+#endif
+    }
+
+    [[nodiscard]] bool lowered() const noexcept { return m_lowered; }
+
+    ScopedGpuProcessPriority(const ScopedGpuProcessPriority&) = delete;
+    ScopedGpuProcessPriority& operator=(const ScopedGpuProcessPriority&) = delete;
+    ScopedGpuProcessPriority(ScopedGpuProcessPriority&&) = delete;
+    ScopedGpuProcessPriority& operator=(ScopedGpuProcessPriority&&) = delete;
+
+  private:
+#if defined(_WIN32)
+    int m_previous{2};
+#endif
+    bool m_lowered{false};
+};
+
 } // namespace harmonia::core
 
 #endif // HARMONIA_CORE_PROCESSPRIORITY_HPP

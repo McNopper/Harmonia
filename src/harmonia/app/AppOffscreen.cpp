@@ -20,6 +20,7 @@
 #include "harmonia/app/App.hpp"
 #include "harmonia/core/Barrier.hpp"
 #include "harmonia/core/Env.hpp"
+#include "harmonia/core/FrameThrottle.hpp"
 #include "harmonia/core/Logger.hpp"
 #include "harmonia/core/OneShot.hpp"
 #include "harmonia/core/ProcessPriority.hpp"
@@ -41,6 +42,35 @@ namespace {
     std::snprintf(suffix, sizeof(suffix), "_%04u", frame);
     std::filesystem::path out = base;
     out.replace_filename(base.stem().string() + suffix + base.extension().string());
+    return out;
+}
+
+struct DeviceHeapBudget {
+    VkDeviceSize usageBytes = 0;
+    VkDeviceSize budgetBytes = 0;
+    bool known = false;
+};
+
+/// Current OS (VK_EXT_memory_budget) usage and budget of the largest device-local heap.
+[[nodiscard]] DeviceHeapBudget queryDeviceLocalHeapBudget(const DeviceContext& ctx) noexcept {
+    DeviceHeapBudget out{};
+    if (!ctx.memoryBudgetSupported || ctx.physicalDevice == VK_NULL_HANDLE) {
+        return out;
+    }
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budgetProps{};
+    budgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 memProps2{};
+    memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    memProps2.pNext = &budgetProps;
+    vkGetPhysicalDeviceMemoryProperties2(ctx.physicalDevice, &memProps2);
+    for (std::uint32_t heap = 0; heap < memProps2.memoryProperties.memoryHeapCount; ++heap) {
+        const VkMemoryHeap& hp = memProps2.memoryProperties.memoryHeaps[heap];
+        if ((hp.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0U && budgetProps.heapBudget[heap] > out.budgetBytes) {
+            out.usageBytes = budgetProps.heapUsage[heap];
+            out.budgetBytes = budgetProps.heapBudget[heap];
+            out.known = true;
+        }
+    }
     return out;
 }
 
@@ -404,31 +434,119 @@ int App::renderOffscreen() {
     // VK21 guard: warn when a device-local heap is near its budget before a large
     // capture — the display-GPU DWM demotion scenario (driver pages render targets
     // out and interactive use of the machine degrades while the capture runs).
-    {
+    // Warn early (>80% of budget, or less than 1.5 GiB budget headroom) so swapping is
+    // called out before heavy paging starts.
+    if (m_context.deviceContext().memoryBudgetSupported) {
         const auto& ctx = m_context.deviceContext();
-        if (ctx.memoryBudgetSupported) {
-            VkPhysicalDeviceMemoryBudgetPropertiesEXT budgetProps{};
-            budgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
-            VkPhysicalDeviceMemoryProperties2 memProps2{};
-            memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
-            memProps2.pNext = &budgetProps;
-            vkGetPhysicalDeviceMemoryProperties2(ctx.physicalDevice, &memProps2);
-            for (std::uint32_t heap = 0; heap < memProps2.memoryProperties.memoryHeapCount; ++heap) {
-                const VkMemoryHeap& heapProps = memProps2.memoryProperties.memoryHeaps[heap];
-                if ((heapProps.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0U || budgetProps.heapBudget[heap] == 0U) {
-                    continue;
-                }
-                const auto usage = static_cast<double>(budgetProps.heapUsage[heap]);
-                const auto budget = static_cast<double>(budgetProps.heapBudget[heap]);
-                if (usage / budget > 0.9) {
-                    core::Logger::warn("GPU memory heap {} at {:.0f}% of budget ({} / {} MiB) before capture — "
-                                       "expect paging; interactive use may degrade",
-                                       heap,
-                                       usage * 100.0 / budget,
-                                       usage / (1024.0 * 1024.0),
-                                       budget / (1024.0 * 1024.0));
-                }
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budgetProps{};
+        budgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+        VkPhysicalDeviceMemoryProperties2 memProps2{};
+        memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+        memProps2.pNext = &budgetProps;
+        vkGetPhysicalDeviceMemoryProperties2(ctx.physicalDevice, &memProps2);
+        constexpr double kOneAndHalfGiB = 1.5 * 1024.0 * 1024.0 * 1024.0;
+        for (std::uint32_t heap = 0; heap < memProps2.memoryProperties.memoryHeapCount; ++heap) {
+            const VkMemoryHeap& heapProps = memProps2.memoryProperties.memoryHeaps[heap];
+            if ((heapProps.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0U || budgetProps.heapBudget[heap] == 0U) {
+                continue;
             }
+            const auto usage = static_cast<double>(budgetProps.heapUsage[heap]);
+            const auto budget = static_cast<double>(budgetProps.heapBudget[heap]);
+            const double ratio = usage / budget;
+            const double headroom = usage >= budget ? 0.0 : (budget - usage);
+            if (ratio > 0.80 || headroom < kOneAndHalfGiB) {
+                core::Logger::warn("GPU memory heap {} at {:.0f}% of budget ({} / {} MiB) before capture — "
+                                   "expect paging; interactive use may degrade",
+                                   heap,
+                                   usage * 100.0 / budget,
+                                   usage / (1024.0 * 1024.0),
+                                   budget / (1024.0 * 1024.0));
+                core::Logger::info(
+                    "Memory budget advisory detail: usage {:.2f} MiB of OS budget {:.2f} MiB "
+                    "(free headroom {:.2f} MiB). Reduce resolution/geometry/settings or close other "
+                    "GPU apps to avoid swap paging, or set HARMONIA_FAIL_OVER_BUDGET=1 to refuse cleanly "
+                    "instead of rendering over budget.",
+                    usage / (1024.0 * 1024.0),
+                    budget / (1024.0 * 1024.0),
+                    headroom / (1024.0 * 1024.0));
+            }
+        }
+    }
+
+    // Opt-in non-crash budget guard: never let over-budget settings march into swap/demotion
+    // spirals. Default off (warn-only, unchanged default behaviour). When enabled via
+    // HARMONIA_FAIL_OVER_BUDGET=1 or HARMONIA_MAX_DEVICE_MEMORY_MIB=<MiB>, exceeding the
+    // limit refuses cleanly before capture (and between frames), with no partial image.
+    const bool failOverBudget = core::getEnvString("HARMONIA_FAIL_OVER_BUDGET") == std::optional<std::string>{"1"};
+    std::uint64_t maxDeviceBytes = 0;
+    if (const auto capEnv = core::getEnvString("HARMONIA_MAX_DEVICE_MEMORY_MIB");
+        capEnv.has_value() && !capEnv->empty()) {
+        const unsigned long long parsed = std::strtoull(capEnv->c_str(), nullptr, 10);
+        maxDeviceBytes = static_cast<std::uint64_t>(parsed) * (1024ULL * 1024ULL);
+    }
+    const auto guardExceeded = [&](std::string_view phase) -> bool {
+        if (!failOverBudget && maxDeviceBytes == 0U) {
+            return false;
+        }
+        const DeviceHeapBudget hb = queryDeviceLocalHeapBudget(deviceContext());
+        if (!hb.known) {
+            return false;
+        }
+        const bool overOsBudget = failOverBudget && hb.budgetBytes > 0U && hb.usageBytes > hb.budgetBytes;
+        const bool overCap = maxDeviceBytes > 0U && hb.usageBytes > maxDeviceBytes;
+        if (!overOsBudget && !overCap) {
+            return false;
+        }
+        core::Logger::error(
+            "Memory budget guard tripped {}: device-local usage {:.2f} MiB, OS budget {:.2f} MiB{} — refusing further "
+            "GPU submissions (no swap, no crash, no partial image). Reduce settings or close other GPU processes.",
+            phase,
+            static_cast<double>(hb.usageBytes) / 1048576.0,
+            static_cast<double>(hb.budgetBytes) / 1048576.0,
+            maxDeviceBytes > 0U
+                ? std::string(" (configured cap ") + std::to_string(maxDeviceBytes / 1048576ULL) + " MiB)"
+                : std::string{});
+        static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
+        return true;
+    };
+    if (guardExceeded("before capture")) {
+        return 1;
+    }
+
+    // HARMONIA_MEMORY_REPORT=1: diagnostic breakdown of physical heap usage vs VMA pool
+    // blocks and live suballocated bytes right before capture (memory-usage audits only;
+    // logs only, touches no rendering or estimator state).
+    if (core::getEnvString("HARMONIA_MEMORY_REPORT") == std::optional<std::string>{"1"}) {
+        const auto& ctx = m_context.deviceContext();
+        if (ctx.allocator != VK_NULL_HANDLE) {
+            VmaTotalStatistics vmaStats{};
+            vmaCalculateStatistics(ctx.allocator, &vmaStats);
+            VkPhysicalDeviceMemoryProperties memProps{};
+            vkGetPhysicalDeviceMemoryProperties(ctx.physicalDevice, &memProps);
+            for (std::uint32_t h = 0; h < memProps.memoryHeapCount; ++h) {
+                const VmaDetailedStatistics& hs = vmaStats.memoryHeap[h];
+                core::Logger::info("Memory report heap {}: blocks={} allocs={} blockMiB={:.2f} allocMiB={:.2f} "
+                                   "unusedInBlocksMiB={:.2f} "
+                                   "unusedRanges={} maxAllocMiB={:.2f}",
+                                   h,
+                                   hs.statistics.blockCount,
+                                   hs.statistics.allocationCount,
+                                   static_cast<double>(hs.statistics.blockBytes) / 1048576.0,
+                                   static_cast<double>(hs.statistics.allocationBytes) / 1048576.0,
+                                   static_cast<double>(hs.statistics.blockBytes - hs.statistics.allocationBytes) /
+                                       1048576.0,
+                                   hs.unusedRangeCount,
+                                   static_cast<double>(hs.allocationSizeMax) / 1048576.0);
+            }
+            const VmaDetailedStatistics& ts = vmaStats.total;
+            core::Logger::info("Memory report VMA total: blocks={} allocs={} blockMiB={:.2f} allocMiB={:.2f} "
+                               "unusedInBlocksMiB={:.2f}",
+                               ts.statistics.blockCount,
+                               ts.statistics.allocationCount,
+                               static_cast<double>(ts.statistics.blockBytes) / 1048576.0,
+                               static_cast<double>(ts.statistics.allocationBytes) / 1048576.0,
+                               static_cast<double>(ts.statistics.blockBytes - ts.statistics.allocationBytes) /
+                                   1048576.0);
         }
     }
 
@@ -438,12 +556,43 @@ int App::renderOffscreen() {
     // Restored to the previous class on return, so an interactive session is unaffected.
     core::ScopedBackgroundPriority backgroundPriority;
 
+    // Courteous desktop GPU profile (server default off = full speed, zero sleeps):
+    // - HARMONIA_GPU_THROTTLE_PROFILE=courteous|desktop enables below-normal WDDM GPU process
+    //   priority, low queue priorities, and a mild 80% duty-cycle target by default.
+    // - HARMONIA_THROTTLE_DUTY_PCT=<1..100> sets duty cycle explicitly (100 = no sleeps).
+    // - HARMONIA_THROTTLE_MAX_SLEEP_MS caps idle sleep per frame (default 100 ms).
+    // Sleeping happens ONLY after the frame's GPU completion is observed on the timeline,
+    // so it never overlaps other GPU work and never changes RNG, frame index or pixels.
+    const bool courteousProfile = core::isCourteousGpuProfile(core::getEnvString("HARMONIA_GPU_THROTTLE_PROFILE"));
+    const bool lowPriorityRequested =
+        courteousProfile || core::getEnvString("HARMONIA_GPU_LOW_PRIORITY") == std::optional<std::string>{"1"};
+    core::ScopedGpuProcessPriority gpuProcessPriority(lowPriorityRequested);
+    const double dutyPercent = core::parseThrottleDutyPercent(core::getEnvString("HARMONIA_THROTTLE_DUTY_PCT"),
+                                                              courteousProfile ? 80.0 : 100.0);
+    const double maxThrottleSleepMs =
+        core::parseThrottleMs(core::getEnvString("HARMONIA_THROTTLE_MAX_SLEEP_MS"), 100.0, 1.0, 2000.0);
+    const bool throttleActive = dutyPercent < 100.0;
+    double throttledSleepSec = 0.0;
+    if (throttleActive) {
+        core::Logger::info("Offscreen GPU duty-cycle throttle active: duty={:.1f}% max_sleep_per_frame={:.1f} ms "
+                           "wddm_gpu_priority_lowered={}",
+                           dutyPercent,
+                           maxThrottleSleepMs,
+                           gpuProcessPriority.lowered());
+    }
+
     const bool frameTiming = core::getEnvString("HARMONIA_FRAME_TIMING") == std::optional<std::string>{"1"};
 
     // One OUTPUT frame: render `count` accumulation frames. Returns 0 = ok, 1 = failed
     // (already logged + device quiesced).
     const auto renderBatch = [&](std::uint32_t count) -> int {
         for (std::uint32_t i = 0; i < count; ++i) {
+            // Refresh VMA's cached OS budget once per frame (VMA budget-mode contract) and
+            // honour the opt-in over-budget guard before queuing the next frame's work.
+            deviceContext().refreshMemoryBudget(static_cast<std::uint32_t>(m_frameIndex));
+            if (guardExceeded("during capture")) {
+                return 1;
+            }
             // With a shutter this places the accumulation frame inside the exposure: the frames
             // of one time sample run consecutively (timeSampleOfFrame), so the scene is stamped
             // with a new time once per time sample and not once per accumulation frame.
@@ -459,10 +608,11 @@ int App::renderOffscreen() {
                 static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
                 return 1;
             }
-            if (frameTiming) {
-                // Qualification only: observe this logical frame's complete steady work,
-                // excluding process startup and image encoding. No timing-dependent
-                // sampling, ownership or dispatch decision is made here.
+            if (frameTiming || throttleActive) {
+                // Observe this logical frame's complete steady work on the GPU timeline
+                // before logging timing and/or sleeping for duty-cycle throttling.
+                // Sleeping AFTER frame completion never overlaps other GPU submissions
+                // from this process and makes zero sampling or dispatch decisions.
                 if (const auto result =
                         core::waitTimelineSemaphore(deviceContext().device, m_frameSync.timeline(), *rendered);
                     result != VK_SUCCESS) {
@@ -476,7 +626,16 @@ int App::renderOffscreen() {
                 }
                 const auto elapsed =
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameStarted).count();
-                core::Logger::info("frame_timing_ms:{}:{:.6f}", i, elapsed);
+                if (frameTiming) {
+                    core::Logger::info("frame_timing_ms:{}:{:.6f}", i, elapsed);
+                }
+                if (throttleActive) {
+                    const double sleepMs = core::computeDutyCycleSleepMs(elapsed, dutyPercent, maxThrottleSleepMs);
+                    throttledSleepSec += sleepMs / 1000.0;
+                    if (sleepMs > 0.0) {
+                        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(sleepMs));
+                    }
+                }
             }
             // Courtesy yield between frames, in addition to the priority drop above. It is
             // NOT sufficient on its own: on Windows this is SwitchToThread(), which per
@@ -536,6 +695,11 @@ int App::renderOffscreen() {
     if (vkDeviceWaitIdle(m_context.deviceContext().device) != VK_SUCCESS) {
         static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
         return 1;
+    }
+    if (throttleActive && throttledSleepSec > 0.0) {
+        core::Logger::info("Offscreen GPU throttle summary: {:.3f} s idle sleep inserted (duty target {:.1f}%)",
+                           throttledSleepSec,
+                           dutyPercent);
     }
     return saveOffscreenOutputs(m_config.outputFile) ? 0 : 1;
 }

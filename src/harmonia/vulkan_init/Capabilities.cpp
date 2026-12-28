@@ -534,7 +534,44 @@ namespace harmonia::vulkan_init {
                                               : static_cast<const void*>(&features.features2);
 }
 
-[[nodiscard]] QueueInfos buildQueueCreateInfos(VkPhysicalDevice device, std::uint32_t graphicsFamily) {
+[[nodiscard]] bool queueFamilySupportsGlobalPriority(VkPhysicalDevice device,
+                                                     std::uint32_t family,
+                                                     VkQueueGlobalPriority priority) noexcept {
+    if (device == VK_NULL_HANDLE || vkGetPhysicalDeviceQueueFamilyProperties2 == nullptr) {
+        return false;
+    }
+    std::uint32_t count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, nullptr);
+    std::vector<VkQueueFamilyProperties2> fams(count);
+    for (auto& f : fams) {
+        f.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
+        f.pNext = nullptr;
+    }
+    std::vector<VkQueueFamilyGlobalPriorityProperties> gpList(count);
+    for (auto& g : gpList) {
+        g.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES;
+        g.pNext = nullptr;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+        fams.data()[i].pNext = gpList.data() + i;
+    }
+    vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, fams.data());
+    if (family >= count || gpList[family].priorityCount == 0U) {
+        return false;
+    }
+    const std::uint32_t n = std::min(gpList[family].priorityCount, VK_MAX_GLOBAL_PRIORITY_SIZE);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        if (gpList[family].priorities[i] == priority) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] QueueInfos buildQueueCreateInfos(VkPhysicalDevice device,
+                                               std::uint32_t graphicsFamily,
+                                               bool lowGpuPriority,
+                                               bool includeGlobalPriority) {
     // static so the create-info pQueuePriorities pointers stay valid after return.
     static constexpr float queuePriority = 1.0f;
     static constexpr float asyncQueuePriority = 0.5f;
@@ -556,6 +593,10 @@ namespace harmonia::vulkan_init {
         }
     }
 
+    result.infos.reserve(2);
+    result.globalPriorities.reserve(2);
+    result.queuePriorities.reserve(2);
+
     result.infos.push_back({
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .pNext = nullptr,
@@ -573,6 +614,24 @@ namespace harmonia::vulkan_init {
             .queueCount = 1,
             .pQueuePriorities = &asyncQueuePriority,
         });
+    }
+
+    if (lowGpuPriority) {
+        // Heap-backed priority array so pointers stay valid across return-by-value move.
+        result.queuePriorities.assign(result.infos.size(), 0.0F);
+        for (std::size_t i = 0; i < result.infos.size(); ++i) {
+            result.infos[i].pQueuePriorities = &result.queuePriorities[i];
+            if (includeGlobalPriority && queueFamilySupportsGlobalPriority(
+                                             device, result.infos[i].queueFamilyIndex, VK_QUEUE_GLOBAL_PRIORITY_LOW)) {
+                result.globalPriorities.push_back({
+                    .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO,
+                    .pNext = nullptr,
+                    .globalPriority = VK_QUEUE_GLOBAL_PRIORITY_LOW,
+                });
+                result.infos[i].pNext = &result.globalPriorities[result.globalPriorities.size() - 1];
+                result.globalPriorityUsed = true;
+            }
+        }
     }
     return result;
 }

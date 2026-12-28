@@ -103,11 +103,15 @@ class SceneLoader {
     /// referenced asset fails to load, or [render] working_color_space is not a
     /// scene-referred linear token (H-05: unknown / display-referred spaces are
     /// rejected, never silently defaulted).
+    /// `materialMipChain` controls whether declared material textures upload their full
+    /// mip chain (true) or level 0 only (false — for material-LOD-off consumers such as
+    /// estimator-pure captures). Environment/IBL maps keep their own chain.
     [[nodiscard]] static std::expected<SceneConfig, VkResult> load(const std::filesystem::path& sceneFile,
                                                                    const std::filesystem::path& assetsDir,
                                                                    ISceneBuilder& scene,
                                                                    const DeviceContext& ctx,
-                                                                   const core::CommandPool& pool);
+                                                                   const core::CommandPool& pool,
+                                                                   bool materialMipChain = true);
 };
 
 /// glTF-order TRS placement from an Aether instance (translation/rotation/scale
