@@ -1,37 +1,625 @@
 # Architecture
 
-This document is the architecture contract of Harmonia. The `arch` block below is
-checked by `tools/check_arch.py`: the script extracts the include graph of the sources
-and compares it with the declared layers, modules and dependencies. The diagrams between
-the two `check_arch` markers are generated from the same rules and compared on every
-run, so they are never edited by hand. The block itself is changed only on purpose;
-[How to change the contract](#how-to-change-the-contract) describes the procedure.
+This document describes the engine of the rendering family top-down: the **system architecture**
+(five repositories and the world around them), the **software architecture** (their layers and
+the contracts between them) and the **detailed design** of Harmonia. Each level has a static view
+(what exists and how the parts depend on each other) and a dynamic view (how the parts interact
+over time). The last sections hold Harmonia's machine-checked module contract, the design rules
+and the gates that keep the architecture as written.
 
-The design rests on three rules:
+Harmonia is the shared Vulkan library of the family; the other four repositories carry the
+detailed design of their own part in their `ARCHITECTURE.md`: [Aether][aether-arch] (file
+formats), [Theia][theia-arch] (real-time renderer), [Hyperion][hyperion-arch] (offline path
+tracer) and [slang-math][slang-arch] (math library). This document never repeats those parts; it
+shows how they compose.
 
-- Dependencies point only downward. The shared vocabulary `harmonia::` is the bottom
-  layer and the application host `app` is the top layer. A module includes another one
-  only when the contract declares the dependency.
-- Each module has its own namespace and every header opens it. The namespace follows
-  the directory: `harmonia/core` is `harmonia::core`.
-- The renderers are siblings of this repository. No file here includes `theia/` or
-  `hyperion/`.
+The diagrams are written for **Mermaid v13**. Every graph diagram uses the grid layout
+(`layout: grid` with explicit rows and columns), so a node always sits in the cell its row and
+column name; sequence diagrams have no layout option because a lifeline table is already a grid.
+Each hand-written diagram in the family was parsed and rendered with Mermaid 13.0.0 before it was
+committed.
 
-## Logical frame completion
+[aether-arch]: https://github.com/McNopper/Aether/blob/main/ARCHITECTURE.md
+[theia-arch]: https://github.com/McNopper/Theia/blob/main/ARCHITECTURE.md
+[hyperion-arch]: https://github.com/McNopper/Hyperion/blob/main/ARCHITECTURE.md
+[slang-arch]: https://github.com/McNopper/slang-math/blob/main/ARCHITECTURE.md
 
-Some renderer work cannot finish in one GPU submission; specular manifold sampling,
-for example, runs trials whose count is not known in advance. For such work the
-renderer exposes `IFrameCompletion` from the `app` layer. After the host has submitted
-and waited for the initial producer work, it asks the adapter whether the frame is
-ready. While it is not, the host records and submits one bounded continuation at a
-time. Everything that depends on the frame (the renderer's post passes, accumulation,
-the denoiser, the sample and frame counters and the capture export) starts only when
-the adapter reports that the frame is ready; an error aborts the frame.
+## How to read this document
 
-The host reads back only status and error codes. Ray and workgroup counts stay on the
-GPU. A renderer without an adapter keeps the one-submission schedule. The completion contract
-adds no module: `app` already uses `core::CommandPool`. The shared renderer layout obtains the
-required push-constant size from `vulkan_init`, whose low-level owner is declared in the contract.
+| Level | Static view | Dynamic view |
+|-------|-------------|--------------|
+| [System architecture](#system-architecture) | [The five repositories and the outside world](#the-five-repositories-and-the-outside-world), [what lives where](#what-lives-where), [build-time composition](#build-time-composition), [runtime composition](#runtime-composition) | [Development and release pipeline](#development-and-release-pipeline) |
+| [Software architecture](#software-architecture) | [The layer stack of the engine](#the-layer-stack-of-the-engine), [the host and its renderers](#the-host-and-its-renderers), [from asset to pixel](#from-asset-to-pixel) | [Start-up](#start-up), [a frame in the window](#a-frame-in-the-window), [offscreen capture](#offscreen-capture), [window lifecycle](#window-lifecycle) |
+| [Detailed design](#detailed-design) (Harmonia) | [Module stack](#static-view-of-the-module-stack), [interfaces](#static-view-of-the-interfaces), [GPU resources](#static-view-of-the-gpu-resources), [shader modules](#static-view-of-the-shader-modules) | [Scene build](#dynamic-view-of-the-scene-build), [logical frame completion](#dynamic-view-of-the-logical-frame-completion), [memory and GPU time](#dynamic-view-of-memory-and-gpu-time) |
+| Rules and gates | [Design rules](#design-rules), [architecture gates](#architecture-gates-in-the-five-repositories), [the machine contract](#the-machine-contract) | [How to change the contract](#how-to-change-the-contract) |
+
+## System architecture
+
+### Static view
+
+#### The five repositories and the outside world
+
+The engine is five repositories. Each depends only on repositories to its left in the dependency
+chain slang-math → Aether → Harmonia → Theia and Hyperion; the two renderers never depend on each
+other. Two executables leave the system: `theia.exe` and `hyperion.exe`. Everything else is a
+library.
+
+```mermaid
+---
+config:
+  layout: grid
+---
+flowchart TB
+  classDef app fill:#e6f4ea,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
+  classDef lib fill:#e8eaf6,stroke:#3f51b5,stroke-width:1px,color:#1a237e
+  classDef ext fill:#fafafa,stroke:#757575,stroke-width:1px,color:#424242
+  classDef tool fill:#fff3e0,stroke:#ef6c00,stroke-width:1px,color:#e65100
+  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
+
+  H1["people and tooling"]@{ row: 1, column: 1 }
+  H2["format and math"]@{ row: 1, column: 2 }
+  H3["shared library"]@{ row: 1, column: 3 }
+  H4["renderers"]@{ row: 1, column: 4 }
+  H5["runtime platform"]@{ row: 1, column: 5 }
+
+  AUTHOR["Author<br/>Blender, USD, glTF, MaterialX"]@{ row: 2, column: 1 }
+  TOOLS["Aether authoring tools<br/>export, convert, bake, validate"]@{ row: 3, column: 1 }
+  ASSETS["Assets in the Aether format<br/>scene, material, mesh, texture, preset"]@{ row: 4, column: 2 }
+  THEIA["theia.exe<br/>real-time renderer"]@{ row: 3, column: 4 }
+  HYPERION["hyperion.exe<br/>offline path tracer, the reference"]@{ row: 4, column: 4 }
+  H["Harmonia<br/>shared Vulkan library"]@{ row: 5, column: 3 }
+  A["Aether<br/>file formats, loaders, CPU evaluation"]@{ row: 6, column: 2 }
+  SM["slang-math<br/>header-only math"]@{ row: 7, column: 2 }
+  GPU["Vulkan 1.4 driver and GPU<br/>validation layer on by default"]@{ row: 6, column: 5 }
+
+  AUTHOR --> TOOLS
+  TOOLS --> ASSETS
+  ASSETS --> A
+  THEIA --> H
+  HYPERION --> H
+  THEIA --> GPU
+  HYPERION --> GPU
+  H --> GPU
+  H --> A
+  A --> SM
+
+  class THEIA,HYPERION app
+  class H,A,SM lib
+  class GPU ext
+  class AUTHOR,TOOLS,ASSETS tool
+  class H1,H2,H3,H4,H5 hdr
+```
+
+Three kinds of neighbours surround the repositories:
+
+- **People and tooling.** An author produces assets with DCC tools and the authoring tools of
+  Aether (`blender_to_aether`, `usd_to_aether`, `gltf_to_aether`, `mtlx_to_aether`,
+  `Aether/tools/omm_bake.py`); `aether-validate` checks a scene file before it is rendered. A
+  developer builds, tests and compares with the command line, CMake and ctest.
+- **External libraries.** Slang (shader compiler), volk, SDL3, VMA, OpenImageIO, NRD, toml++,
+  meshoptimizer and GoogleTest. They come from the Vulkan SDK and from vcpkg in manifest mode;
+  NRD and its MathLib are fetched by Harmonia's `CMakeLists.txt`.
+- **The runtime platform.** A Vulkan 1.4 driver with a hardware-ray-tracing GPU. The validation
+  layer is on by default; it fails when it is missing. Windows (clang-cl) and Linux (g++) are
+  the supported platforms.
+
+#### What lives where
+
+| Concern | Repository | Boundary |
+|---------|------------|----------|
+| Vector, matrix and quaternion types for host code, named like the Slang types | slang-math | Header-only, standard library only; includes nothing of the family |
+| Scene, material, camera and preset formats; OBJ and opacity-micromap loaders; CPU evaluation of animation, skinning and morph targets | Aether | GPU-agnostic data only; includes no renderer and no Vulkan |
+| Window, device, frame loop, capture, scene upload, shared shaders and passes, tone mapping and presentation, comparison tools | Harmonia | Only code both renderers use identically; includes neither `theia/` nor `hyperion/` |
+| Real-time renderer: GPU-driven mesh-shader rasterizer and hardware-ray-traced global illumination; meshlet scene | Theia | Includes no `hyperion/` |
+| Offline path tracer and reference renderer; index-buffer scene, photon and manifold-sampling batches | Hyperion | Includes no `theia/` |
+
+The rule behind the table: code that both renderers need in the same form moves down into
+Harmonia, a file-format question moves down into Aether, and a host-side math question moves down
+into slang-math. Nothing moves up.
+
+#### Build-time composition
+
+Every repository is a CMake project (C++23; slang-math's library contract is C++20) built with
+Ninja, clang-cl on Windows and g++ on Linux, with warnings as errors. A downstream repository
+fetches its upstream repositories with `FetchContent` at a release tag, so a checkout builds
+without its siblings. Configuring with `FETCHCONTENT_SOURCE_DIR_AETHER`,
+`FETCHCONTENT_SOURCE_DIR_HARMONIA` or `FETCHCONTENT_SOURCE_DIR_SLANG_MATH` points the fetch at a
+local checkout instead.
+
+| Repository | Fetches | Third-party | Library targets | Executable |
+|------------|---------|-------------|-----------------|------------|
+| slang-math | nothing | nothing | `slang-math` (interface, alias `slang-math::slang-math`) | none |
+| Aether | slang-math at `v1.0.0-pre-alpha` | toml++ | `aether` (alias `aether::aether`) | `aether-validate` |
+| Harmonia | Aether at `v1.3.0-pre-alpha`, slang-math at `v1.0.0-pre-alpha` | OpenImageIO, toml++, NRD, Vulkan SDK (volk, SDL3, Slang) | `harmonia_vocab`, `harmonia_utils`, `harmonia_core`, `harmonia_low_level`, `harmonia_rt`, `harmonia_scene`, `harmonia_scene_rt`, `harmonia_passes`, `harmonia_app` | none |
+| Hyperion | Aether and Harmonia at `v1.3.0-pre-alpha`, GoogleTest at `v1.15.2` | as Harmonia | `hyperion_vocab`, `hyperion_scene`, `hyperion_renderer`, `hyperion_demo` | `hyperion` |
+| Theia | as Hyperion | as Harmonia, plus meshoptimizer | `theia_scene`, `theia_camera`, `theia_renderer_core`, `theia_depth`, `theia_cull`, `theia_renderer`, `theia_gi`, `theia_postfx`, `theia_demo` | `theia` |
+
+The Harmonia targets are exposed as `harmonia::vocab`, `harmonia::utils`, `harmonia::core`,
+`harmonia::low_level`, `harmonia::rt`, `harmonia::scene`, `harmonia::scene_rt`,
+`harmonia::passes` and `harmonia::harmonia` (the application layer, also
+`harmonia::app_layer`); linking `harmonia::harmonia` brings every lower layer. In every
+repository the CMake targets mirror the module contract, so a symbol used across an undeclared
+dependency also fails to link. The renderers compile their entry shaders with Harmonia's
+`compile_slang_shaders()` rule against the shared Slang sources
+(`HARMONIA_SHADER_SOURCE_DIR`); a change to a shared module recompiles every entry.
+
+The release order follows the same direction: slang-math, Aether, Harmonia, then Hyperion and
+Theia. Each downstream repository raises the `GIT_TAG` pins of its upstream repositories in its
+own release commit.
+
+#### Runtime composition
+
+A running renderer is one process: `theia.exe` or `hyperion.exe`. The executable is `main.cpp`
+plus the `demo` library, the renderer libraries and Harmonia. At run time the process owns:
+
+- one SDL window (hidden when `--output` selects a capture);
+- one Vulkan 1.4 instance and device with the validation layers, one VMA allocator, one timeline
+  semaphore and two frame slots;
+- the assets, found through the assets directory that CMake baked in from the fetched copy of
+  Aether (`AETHER_ASSETS_DIR` becomes `THEIA_ASSETS_DIR` or `HYPERION_ASSETS_DIR`);
+- the shader binaries, found through `HARMONIA_SHADER_DIR` and `THEIA_SHADER_DIR` or
+  `HYPERION_SHADER_DIR`, never through the working directory;
+- the pipeline binary cache in `pipeline-cache` next to the executable.
+
+One GPU job runs at a time. Tests are registered with `RUN_SERIAL`, an offscreen capture lowers
+its own CPU priority, and the courteous GPU profile lowers the queue priority. Two GPU jobs
+overlap on purpose nowhere in the family.
+
+### Dynamic view
+
+#### Development and release pipeline
+
+A change travels the same road in every repository. The gates are the same scripts; only the
+parity comparison is specific to a change that can alter the image.
+
+```mermaid
+---
+config:
+  layout: grid
+---
+flowchart TB
+  classDef change fill:#fff8e1,stroke:#f9a825,stroke-width:1px,color:#5d4037
+  classDef gate fill:#e8eaf6,stroke:#3f51b5,stroke-width:1px,color:#1a237e
+  classDef proof fill:#e6f4ea,stroke:#2e7d32,stroke-width:1px,color:#1b5e20
+  classDef rel fill:#fce4ec,stroke:#c2185b,stroke-width:2px,color:#880e4f
+  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
+
+  HG["source gates"]@{ row: 1, column: 1 }
+  HSG["static gate"]@{ row: 1, column: 2 }
+  HDG["documentation gate"]@{ row: 1, column: 3 }
+
+  EDIT["A change<br/>code, shader, asset or documentation"]@{ row: 2, column: 2 }
+  LINT["clang-format, cppcheck,<br/>ruff, bandit, actionlint, yamllint"]@{ row: 3, column: 1 }
+  ARCH["tools/check_arch.py<br/>arch block = include graph"]@{ row: 3, column: 2 }
+  DOCS["check_docs_refs.py --strict<br/>links and backticked paths resolve"]@{ row: 3, column: 3 }
+  BUILD["Build, warnings are errors"]@{ row: 4, column: 2 }
+  TEST["ctest, validation layers on<br/>one GPU job at a time"]@{ row: 5, column: 2 }
+  RENDER["Representative render<br/>no validation message"]@{ row: 6, column: 2 }
+  PARITY["When the image can change:<br/>Hyperion EXR vs Theia EXR over the manifest"]@{ row: 6, column: 3 }
+  COMMIT["Commit in the repository that owns the change<br/>push only when asked"]@{ row: 7, column: 2 }
+  RELEASE["Release in dependency order<br/>slang-math, Aether, Harmonia, Hyperion and Theia<br/>pin bump, tag, green CI, prerelease"]@{ row: 8, column: 2 }
+
+  EDIT --> LINT
+  EDIT --> ARCH
+  EDIT --> DOCS
+  LINT --> BUILD
+  ARCH --> BUILD
+  DOCS --> BUILD
+  BUILD --> TEST
+  TEST --> RENDER
+  RENDER --> PARITY
+  RENDER --> COMMIT
+  PARITY --> COMMIT
+  COMMIT --> RELEASE
+
+  class EDIT change
+  class LINT,ARCH,DOCS,BUILD,TEST gate
+  class RENDER,PARITY proof
+  class RELEASE rel
+  class HG,HSG,HDG hdr
+```
+
+The parity comparison is scene-referred EXR against EXR, never PNG: a Hyperion reference at 256
+samples per pixel and 256 Theia frames over the 15 scenes of
+`tools/validation_manifest.toml`, within the limits of [README: Parity
+methodology](README.md#parity-methodology). The limits are never loosened to pass.
+
+## Software architecture
+
+### Static view
+
+#### The layer stack of the engine
+
+Read from top to bottom, an include may only point downwards. The columns are the repositories;
+the rows are the layers of the engine.
+
+```mermaid
+---
+config:
+  layout: grid
+---
+flowchart TB
+  classDef app fill:#e6f4ea,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
+  classDef ren fill:#fce4ec,stroke:#c2185b,stroke-width:1px,color:#880e4f
+  classDef host fill:#e8eaf6,stroke:#3f51b5,stroke-width:2px,color:#1a237e
+  classDef lib fill:#ede7f6,stroke:#5e35b1,stroke-width:1px,color:#311b92
+  classDef math fill:#fafafa,stroke:#616161,stroke-width:1px,color:#212121
+  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
+
+  HT["Theia"]@{ row: 1, column: 4 }
+  HH["Hyperion"]@{ row: 1, column: 5 }
+  HHARM["Harmonia"]@{ row: 1, column: 3 }
+  HA["Aether"]@{ row: 1, column: 2 }
+  HM["slang-math"]@{ row: 1, column: 1 }
+
+  TDEMO["theia/demo<br/>Application: App + IRenderer + IFrameCompletion"]@{ row: 2, column: 4 }
+  HDEMO["hyperion/demo<br/>Application: App + IRenderer + IFrameCompletion"]@{ row: 2, column: 5 }
+  APP["harmonia/app (host)<br/>window, CLI, frame loop, capture, completion"]@{ row: 3, column: 3 }
+  TREN["theia renderer layer<br/>renderer, pipelines, cull, depth, gi, postfx, camera"]@{ row: 4, column: 4 }
+  HREN["hyperion/renderer<br/>PathTracer, ShaderBindingTable, SamplingPlan"]@{ row: 4, column: 5 }
+  PASSES["harmonia passes (siblings)<br/>renderer, pipeline, presentation"]@{ row: 4, column: 3 }
+  TSCENE["theia/scene<br/>meshlets, GPU buffers, BLAS and TLAS"]@{ row: 5, column: 4 }
+  HSCENE["hyperion/scene<br/>index buffers, BLAS and TLAS"]@{ row: 5, column: 5 }
+  SCENE_RT["harmonia/scene_rt<br/>triangle meshes, spheres, TLAS build and refit"]@{ row: 5, column: 3 }
+  SCENE["harmonia/scene<br/>loader, materials, textures, lights, deformation"]@{ row: 6, column: 3 }
+  RT["harmonia/rt<br/>acceleration structures, opacity micromaps"]@{ row: 7, column: 3 }
+  VKI["harmonia/vulkan_init<br/>instance, device, capability probes"]@{ row: 8, column: 3 }
+  CORE["harmonia/core, harmonia/utils<br/>buffers, images, barriers, shaders, color"]@{ row: 9, column: 3 }
+  VOC["harmonia (vocabulary)<br/>DeviceContext, GpuTypes"]@{ row: 10, column: 3 }
+  AFMT["aether/format<br/>parsers, node graph, animation, skinning"]@{ row: 9, column: 2 }
+  ATYP["aether/types<br/>SceneDesc, MaterialDesc, MeshData"]@{ row: 10, column: 2 }
+  SM["slang-math<br/>vectors, matrices, quaternions"]@{ row: 11, column: 1 }
+
+  TDEMO --> TREN
+  HDEMO --> HREN
+  TDEMO --> APP
+  HDEMO --> APP
+  APP --> PASSES
+  TREN --> PASSES
+  HREN --> PASSES
+  TREN --> TSCENE
+  HREN --> HSCENE
+  TSCENE --> SCENE_RT
+  HSCENE --> SCENE_RT
+  SCENE_RT --> SCENE
+  SCENE_RT --> RT
+  SCENE --> AFMT
+  RT --> VKI
+  VKI --> CORE
+  CORE --> VOC
+  AFMT --> ATYP
+  ATYP --> SM
+
+  class TDEMO,HDEMO app
+  class TREN,HREN,TSCENE,HSCENE ren
+  class APP,PASSES,SCENE_RT,SCENE,RT,VKI,CORE,VOC host
+  class AFMT,ATYP lib
+  class SM math
+  class HT,HH,HHARM,HA,HM hdr
+```
+
+Three facts explain the shape:
+
+- Harmonia's `scene` layer has no ray-tracing code; `scene_rt` joins a scene to the
+  acceleration structures of `rt`. A rasterizer can consume a scene without ray-tracing code.
+- Each renderer owns its GPU scene layout. Theia builds meshlets and per-instance buffers for
+  mesh shaders, Hyperion builds index buffers for a ray-tracing pipeline. Both subclass Harmonia's
+  `SceneBase` and let `scene_rt` build the acceleration structures.
+- The three `passes` modules of Harmonia (`renderer`, `pipeline`, `presentation`) are siblings:
+  the contract declares no dependency between them.
+
+#### The host and its renderers
+
+Harmonia's application host `harmonia::app::App` owns everything both renderers share at run
+time. A renderer plugs in twice: with an `Application` that is an `App` subclass and implements
+`IRenderer` and `IFrameCompletion`, and with a `Scene` that subclasses `SceneBase` and is returned
+by the `sceneBuilder()` hook.
+
+```mermaid
+---
+config:
+  layout: grid
+---
+flowchart TB
+  classDef app fill:#e6f4ea,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
+  classDef ren fill:#fce4ec,stroke:#c2185b,stroke-width:1px,color:#880e4f
+  classDef host fill:#e8eaf6,stroke:#3f51b5,stroke-width:2px,color:#1a237e
+  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
+
+  HT["Theia"]@{ row: 1, column: 1 }
+  HH["Harmonia"]@{ row: 1, column: 2 }
+  HHY["Hyperion"]@{ row: 1, column: 3 }
+
+  TAPP["theia::Application<br/>the App subclass, IRenderer and IFrameCompletion"]@{ row: 2, column: 1 }
+  APP["harmonia::app::App<br/>window, frame loop, capture, completion<br/>calls the renderer through IRenderer<br/>and IFrameCompletion"]@{ row: 2, column: 2 }
+  HAPP["hyperion::Application<br/>the App subclass, IRenderer and IFrameCompletion"]@{ row: 2, column: 3 }
+  TSCENE["theia::Scene<br/>meshlets, GPU buffers, BLAS and TLAS"]@{ row: 4, column: 1 }
+  SCENE["harmonia::scene::SceneBase : ISceneBuilder<br/>SceneLoader streams the Aether data into it<br/>harmonia::scene_rt builds BLAS, TLAS, emissives"]@{ row: 4, column: 2 }
+  HSCENE["hyperion::Scene<br/>index buffers, BLAS and TLAS"]@{ row: 4, column: 3 }
+
+  TAPP -->|subclass| APP
+  HAPP -->|subclass| APP
+  TAPP -->|"sceneBuilder()"| TSCENE
+  HAPP -->|"sceneBuilder()"| HSCENE
+  TSCENE -->|subclass| SCENE
+  HSCENE -->|subclass| SCENE
+
+  class TAPP,HAPP app
+  class TSCENE,HSCENE ren
+  class APP,SCENE host
+  class HT,HH,HHY hdr
+```
+
+The division of work is fixed:
+
+| The host does | The renderer does |
+|---------------|-------------------|
+| Window, device, swapchain, HDR image, frame slots and timeline | Records one frame into the HDR image and leaves it in `VK_IMAGE_LAYOUT_GENERAL` |
+| Submits, waits, drains the renderer's continuations, rotates the slots | Decides how many submissions a frame needs (`IFrameCompletion`) |
+| Scene stages after the frame is ready: accumulation, denoiser | Renderer-owned stages before them (`onSceneFrameReady`): Theia's motion vectors and TAA |
+| Display stages: lens glare, tone map, overlay, present | Its own GPU scene (`SceneBase` subclass) and its resources on resize |
+| Offscreen capture: EXR and PNG, sequences, budget guards | Reports completion and error status; workgroup counts stay on the GPU |
+| The one animation clock | Applies it (`setAnimationTime`, deformation, TLAS update) |
+
+The hook tables are in [README: Consuming Harmonia](README.md#consuming-harmonia); the interfaces
+themselves are listed under [Static view of the interfaces](#static-view-of-the-interfaces).
+
+#### From asset to pixel
+
+The data path crosses the repositories once in each direction: files enter through Aether,
+leave through Harmonia's presentation.
+
+```mermaid
+---
+config:
+  layout: grid
+---
+flowchart TB
+  classDef file fill:#fff8e1,stroke:#f9a825,stroke-width:1px,color:#5d4037
+  classDef ae fill:#ede7f6,stroke:#5e35b1,stroke-width:1px,color:#311b92
+  classDef ho fill:#e8eaf6,stroke:#3f51b5,stroke-width:1px,color:#1a237e
+  classDef ren fill:#fce4ec,stroke:#c2185b,stroke-width:1px,color:#880e4f
+  classDef out fill:#e6f4ea,stroke:#2e7d32,stroke-width:1px,color:#1b5e20
+  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
+
+  H1["authored files"]@{ row: 1, column: 1 }
+  H2["Aether (CPU)"]@{ row: 1, column: 2 }
+  H3["Harmonia scene (host to GPU)"]@{ row: 1, column: 3 }
+  H4["renderer (GPU)"]@{ row: 1, column: 4 }
+  H5["Harmonia presentation"]@{ row: 1, column: 5 }
+
+  TOML["*.scene.toml, *.materials.toml<br/>camera, render and tonemap presets"]@{ row: 2, column: 1 }
+  MESH[".obj meshes<br/>.omm opacity micromaps"]@{ row: 3, column: 1 }
+  PARSE["SceneParser, MaterialLibrary<br/>SceneDesc, MaterialDesc"]@{ row: 2, column: 2 }
+  IMPORT["ObjImporter, OmmImporter<br/>MeshData, OpacityMicromapData"]@{ row: 3, column: 2 }
+  LOADER["SceneLoader through ISceneBuilder<br/>textures (PNG, JPEG, DDS, EXR) via OpenImageIO and the DDS parser<br/>materials, meshes, lights, IBL probe"]@{ row: 3, column: 3 }
+  EVAL["SceneAnimator, Skinning, Morphing<br/>evaluated every animation tick"]@{ row: 4, column: 2 }
+  DEFORM["DeformPass, TLAS refit or rebuild<br/>one animation clock in App"]@{ row: 4, column: 3 }
+  SCENE["Scene : SceneBase<br/>GPU buffers and images, BLAS per mesh, one TLAS"]@{ row: 4, column: 4 }
+  FRAME["the renderer records one frame<br/>into the HDR image (RGBA32F)"]@{ row: 5, column: 4 }
+  STAGES["accumulation, denoiser, glare, tone mapper"]@{ row: 5, column: 5 }
+  SWAP["swapchain image (window)"]@{ row: 6, column: 5 }
+  FILES["EXR and PNG (capture)"]@{ row: 7, column: 5 }
+
+  TOML --> PARSE
+  MESH --> IMPORT
+  PARSE --> LOADER
+  IMPORT --> LOADER
+  PARSE --> EVAL
+  EVAL --> DEFORM
+  DEFORM --> SCENE
+  LOADER --> SCENE
+  SCENE --> FRAME
+  FRAME --> STAGES
+  STAGES --> SWAP
+  STAGES --> FILES
+
+  class TOML,MESH file
+  class PARSE,IMPORT,EVAL ae
+  class LOADER,DEFORM,STAGES ho
+  class SCENE,FRAME ren
+  class SWAP,FILES out
+  class H1,H2,H3,H4,H5 hdr
+```
+
+Aether parses and evaluates on the CPU and never talks to the GPU: textures are paths, materials
+are values recorded verbatim in the colour space of their library, lights are validated. Harmonia
+turns the descriptors into GPU state through the `ISceneBuilder` callbacks, and each renderer's
+`Scene` lays the result out for its own pipeline. The format reference is
+[Aether README, File format reference][aether-format]; the loading rules (path resolution, camera
+placement, the `[haze]` section) are in [README: Scene loading](README.md#scene-loading).
+
+[aether-format]: https://github.com/McNopper/Aether/blob/main/README.md#file-format-reference
+
+### Dynamic view
+
+#### Start-up
+
+`main.cpp` of a renderer configures the window title, the demo size, the assets directory and the
+default scene, then calls `run()`. The host brings the device up, loads the scene and hands the
+renderer its two chances to create resources: `onInitialize()` before the scene exists and
+`onSceneLoaded()` after it was streamed into the scene builder.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant main as main.cpp (renderer)
+  participant App as harmonia::app::App
+  participant Ctx as vulkan_init::Context
+  participant R as IRenderer (Application)
+  participant L as SceneLoader
+  participant S as Scene : SceneBase
+
+  main->>App: run(Config)
+  App->>App: SDL_Init, create the window (hidden with --output)
+  App->>Ctx: create(window)
+  Ctx->>Ctx: instance 1.4, validation layer, surface
+  Ctx->>Ctx: select the device, probe the capabilities
+  Ctx->>Ctx: create device and queues, VMA allocator
+  App->>App: pipeline binary cache, command pool
+  App->>App: swapchain, descriptors, HDR image, tone mapper, frame sync
+  App->>R: onInitialize()
+  App->>R: onSceneUnload()
+  App->>L: load(scene path)
+  L->>L: Aether parsers: scene, materials, OBJ, OMM
+  L->>S: addMaterial, addTexture, addMesh, addInstance, addLight
+  App->>R: onSceneLoaded(sceneConfig)
+  R->>S: build()
+  S->>S: buildSceneBuffers, one BLAS per mesh
+  S->>S: finishBuild: the TLAS (scene_rt)
+  R->>R: renderer-side scene state and passes
+  App->>App: rebuild the stage pipeline
+  alt --output is set
+    App->>App: renderOffscreen()
+  else
+    App->>App: mainLoop()
+  end
+```
+
+`onSceneUnload()` is called before every load, so the sequence is also the reload path. A scene
+load ends with `rebuildStagePipeline()`, which creates the scene stages for the new scene's
+configuration: accumulation and, when the denoiser is enabled, the denoiser.
+
+#### A frame in the window
+
+The interactive loop `mainLoop()` runs two submissions per frame on one timeline: the render
+submission (the renderer's frame, the renderer's post passes and the scene stages) and the
+display submission (acquire, display stages, present). Two frame slots let the host record frame
+N+1 while frame N is still on the GPU.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant App as App (mainLoop)
+  participant R as IRenderer
+  participant FC as IFrameCompletion
+  participant Q as GPU queues
+  participant P as scene and display stages
+
+  App->>App: poll events (onEvent), handle a resize
+  App->>App: refresh the memory budget, onUpdate(dt)
+  App->>App: wait for the previous use of this frame slot (2 slots)
+  App->>R: record(renderCmd, target): the HDR image
+  App->>R: onBeforeSceneStages(renderCmd): may split onto async compute
+  opt a completion adapter exists
+    App->>Q: submit the producer batch, wait on a local timeline
+    loop until the adapter reports ready
+      App->>FC: ready()
+      App->>FC: recordContinuation(cmd): one bounded batch
+      App->>Q: submit, wait
+    end
+  end
+  App->>R: onSceneFrameReady(stagesCmd): renderer post passes
+  App->>P: record the scene stages (accumulation, denoiser)
+  App->>Q: submit, signal the frame timeline
+  App->>App: mark the slot complete, rotate
+  opt every --frames-per-flip rendered frames
+    App->>P: presentFrame(): acquire a swapchain image
+    App->>P: display stages (glare, tone map, overlay)
+    App->>Q: submitDisplay: waits for the timeline and the image
+    App->>Q: present, handle a resize
+  end
+```
+
+The order inside a frame is fixed: renderer, renderer post passes, scene stages, glare, tone map.
+`onBeforeSceneStages()` lets Theia submit its global-illumination pass to the asynchronous compute
+queue and overlap it with the next frame's raster work; a frame that runs manifold sampling uses
+the single-queue path because its work spans several batches. The order of the renderer's own
+passes is the renderer's detailed design ([Theia][theia-arch], [Hyperion][hyperion-arch]).
+
+#### Offscreen capture
+
+With `--output` the window stays hidden and `renderOffscreen()` replaces the loop. The host
+renders `offscreenFrameCount()` accumulation frames (the renderer decides what that means:
+Hyperion maps `--spp` onto frames, Theia uses `--offscreen-frames`), then writes the files and
+exits. A sequence capture repeats the batch per output frame.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant main as main.cpp
+  participant App as App (renderOffscreen)
+  participant R as IRenderer
+  participant Q as GPU queues
+  participant F as files (ImageCapture)
+
+  main->>App: run(Config) with --output
+  App->>App: validate the capture flags, frameCount = offscreenFrameCount()
+  App->>App: memory budget advisory, guard before the capture
+  App->>R: onInitialize(), scene load, onSceneLoaded()
+  loop frameIndex below frameCount
+    App->>R: record(cmd), completions drained, onSceneFrameReady(cmd)
+    App->>Q: submit the scene stages, signal the timeline
+    App->>Q: wait for the timeline (the frame is complete)
+    App->>App: memory guard, then the throttle sleep of the profile
+  end
+  App->>App: tone map the HDR image to a capture image
+  App->>F: saveExr: the raw scene-referred estimator image
+  App->>F: optional denoised EXR, AOV EXR, PNG
+  opt --sequence-frames
+    App->>App: reset the accumulation, advance the animation clock
+  end
+  App->>App: shutdown
+  App-->>main: exit 0, or 1 after a failed frame or an exceeded budget
+```
+
+The two-tier output contract holds in every path: the EXR is the raw estimator image and never
+passes through the denoiser or the lens glare; the PNG is the tone-mapped display image, with the
+glare and, only with `--denoise-capture`, the denoiser. A partial image is never exported. The
+flags are in [README: Command-line flags](README.md#command-line-flags).
+
+#### Window lifecycle
+
+A resize recreates the swapchain-dependent resources in a fixed order; a minimized window
+suspends rendering without destroying anything; a failure brings the device to rest before
+anything is destroyed.
+
+```mermaid
+---
+config:
+  layout: grid
+  grid:
+    placements:
+      Running:
+        row: 2
+        column: 2
+      Suspended:
+        row: 2
+        column: 3
+      Recreating:
+        row: 3
+        column: 3
+      Quiescent:
+        row: 4
+        column: 2
+      Down:
+        row: 5
+        column: 2
+---
+stateDiagram-v2
+  direction TB
+  [*] --> Running: start-up complete
+  Running --> Suspended: extent 0 x 0, frames are skipped
+  Suspended --> Running: window restored
+  Running --> Recreating: resize event
+  Recreating --> Running: swapchain, images, stages and renderer resources rebuilt
+  Running --> Quiescent: quit, or a failed frame
+  Recreating --> Quiescent: a failed rebuild
+  Quiescent --> Down: resources destroyed in reverse order
+  state "shutdown complete, exit code 0 or 1" as Down
+```
+
+The rebuild order of `handleResize()`: recreate the swapchain, wait for the device, reset the
+frame slots, recreate the HDR and denoised images and the tone mapper, rebuild the stage
+pipeline, then let the renderer recreate its resources (`onResize()`), and only then call
+`onResized()`. Pipelines are created lazily by the driver, so a black window at start-up and
+after a resize is normal while they are built.
+
+## Detailed design
+
+This level is Harmonia's own design. The generated diagrams below are the module contract as
+`tools/check_arch.py` measures it (the layer stack, the layers' modules and the nested modules
+of the vocabulary); they are compared with the contract on every run and never edited by hand.
 
 <!-- check_arch: diagram BEGIN -->
 ### the layers
@@ -87,6 +675,322 @@ block-beta
     space:16
 ```
 <!-- check_arch: diagram END -->
+
+### Static view of the module stack
+
+The layers from bottom to top. The last column lists the dependencies the contract declares for
+each module.
+
+| Layer | Module | Role | Depends on |
+|-------|--------|------|------------|
+| `vocabulary` | `harmonia` | The shared device state and GPU types (`DeviceContext.hpp`, `GpuTypes.hpp`) | nothing |
+| `utils` | `harmonia/utils` | Color spaces, tone mapping, math helpers, RNG | vocabulary |
+| `core` | `harmonia/core` | Buffers, images, command pools, barriers, shader modules, descriptor-buffer writer, logger, pipeline binary cache, DDS block-compressed parser | vocabulary, `utils` |
+| `low_level` | `harmonia/vulkan_init` | Instance, validation layer, device selection and creation, capability probes | vocabulary, `core` |
+| `rt` | `harmonia/rt` | Acceleration structures, TLAS builder, opacity micromaps: the separable ray-tracing capability | vocabulary, `core` |
+| `scene` | `harmonia/scene` | Scene loader, materials, textures, meshes, lights, IBL probe, deformation pass | vocabulary, `utils`, `core` |
+| `scene_rt` | `harmonia/scene_rt` | Ties a scene to ray tracing: triangle meshes with their BLAS, analytic spheres, TLAS build and refit, emissive triangles | `scene`, `rt`, vocabulary, `core` |
+| `passes` | `harmonia/renderer` | Camera, camera assembly, shared descriptors, RT pipeline helper | vocabulary, `utils`, `core`, `vulkan_init`, `scene` |
+| `passes` | `harmonia/pipeline` | Render-pass interface, accumulation, denoiser and SMS passes | vocabulary, `utils`, `core` |
+| `passes` | `harmonia/presentation` | Swapchain, tone mapper, image capture | vocabulary, `utils`, `core` |
+| `host` | `harmonia/app` | The application host: window, frame loop, capture, frame completion | vocabulary, `utils`, `core`, `vulkan_init`, `rt`, `scene`, `renderer`, `pipeline`, `presentation` |
+
+`scene` does not depend on `rt`. Only `scene_rt` joins the two, so a rasterizer can consume a
+scene without any ray-tracing code (the rasterizer-base constraint). The three modules of the
+`passes` layer are siblings: the contract declares no dependency between them, and an include
+between them is a violation. In the build they form one static library, `harmonia_passes`.
+
+The diagram shows the declared dependencies among the upper modules. The edges to `rt` and
+`vulkan_init` (from `app` and `renderer`) and every edge to `core`, `utils` and the vocabulary are
+in the table.
+
+```mermaid
+---
+config:
+  layout: grid
+---
+flowchart TB
+  classDef host fill:#e8eaf6,stroke:#3f51b5,stroke-width:2px,color:#1a237e
+  classDef passes fill:#e0f2f1,stroke:#00897b,stroke-width:1px,color:#004d40
+  classDef scene fill:#ede7f6,stroke:#5e35b1,stroke-width:1px,color:#311b92
+  classDef low fill:#fafafa,stroke:#616161,stroke-width:1px,color:#212121
+
+  APP["app (host layer)"]@{ row: 1, column: 3 }
+  RENDERER["renderer"]@{ row: 2, column: 3 }
+  PIPELINE["pipeline"]@{ row: 2, column: 4 }
+  PRESENTATION["presentation"]@{ row: 2, column: 5 }
+  SCENE_RT["scene_rt"]@{ row: 3, column: 4 }
+  SCENE["scene"]@{ row: 4, column: 2 }
+  RT["rt"]@{ row: 4, column: 4 }
+
+  APP --> RENDERER
+  APP --> PIPELINE
+  APP --> PRESENTATION
+  APP --> SCENE
+  RENDERER --> SCENE
+  SCENE_RT --> SCENE
+  SCENE_RT --> RT
+
+  class APP host
+  class RENDERER,PIPELINE,PRESENTATION passes
+  class SCENE_RT,SCENE scene
+  class RT low
+```
+
+### Static view of the interfaces
+
+Four headers define the seam between the host and a renderer. Everything else in `harmonia::` is
+a service the renderer may use.
+
+| Interface | Header | Members |
+|-----------|--------|---------|
+| `IRenderer` | `src/harmonia/app/IRenderer.hpp` | pure: `record`, `onResize`, `name`. Optional: `frameCompletion`, `outputStageMask`, `outputAccessMask`, `gNormalView`, `gDepthView`, `motionVectorView`, `aovBuckets`, `captureDiagnosticError`, `reportCaptureFailure`, `completeCaptureRendererStages`, `endCaptureFrameDiagnostics`, `waitCaptureFrameDiagnostics` |
+| `IFrameCompletion` | `src/harmonia/app/IFrameCompletion.hpp` | `ready`, `recordContinuation`; drained by the host's `drainFrameWork()` |
+| `ISceneBuilder` | `src/harmonia/scene/ISceneBuilder.hpp` | pure: `addMaterial`, `addTexture`, `addMesh`, `addSphereMesh`, `addOpacityMicromap`, `addInstance`. With a default: `addLight`, `attachAnimation`, `markMeshDynamic`, `bindSkinMesh`, `bindMorphMesh` |
+| `SceneBase` | `src/harmonia/scene/SceneBase.hpp` | implements the bookkeeping of `ISceneBuilder`; `build()` orchestrates `buildSceneBuffers()`, one BLAS per mesh and `finishBuild()`; `setAnimationTime`, `refitDynamicBlases`, `addLight` |
+
+The twelve `App` hooks a renderer overrides are listed in
+[README: Consuming Harmonia](README.md#consuming-harmonia). Two facts decide most designs:
+
+- **Guide buffers.** The optional views of `IRenderer` (`gNormalView`, `gDepthView`,
+  `motionVectorView`) feed the shared denoiser. A renderer without them gets no denoiser input.
+- **Completion.** A renderer without `frameCompletion()` keeps the one-submission schedule. With
+  it, the host enters the loop of [Dynamic view of the logical frame completion](#dynamic-view-of-the-logical-frame-completion).
+
+### Static view of the GPU resources
+
+Who creates a resource, who may destroy it, and when.
+
+| Resource | Created and owned by | Lifetime |
+|----------|----------------------|----------|
+| Instance, device, queues, VMA allocator | `vulkan_init::Context` (device state in `DeviceContext`) | the process |
+| Window and surface | `App` (SDL3) | the process; the surface is recreated with the swapchain |
+| Swapchain and its images | `presentation::Swapchain`, owned by `App` | recreated on resize |
+| HDR image (`RGBA32F`, scene-referred) and denoised image | `App` | recreated on resize |
+| Frame slots: two command buffers per slot, one timeline semaphore, one binary semaphore per swapchain image | `FrameSync` (`src/harmonia/app/FrameSync.hpp`) | the process; reset on resize |
+| Command pool | `App` (`core::CommandPool`); the renderers record into its buffers | the process |
+| Pipeline binary cache | `core::PipelineBinaryCache` in `App`, on by default | the process; entries outlive it on disk |
+| Textures and the IBL probe | `harmonia::scene` (`Texture`, `IblProbe`) through `SceneLoader` | the loaded scene |
+| Geometry and BLAS per unique mesh, opacity micromaps | `scene_rt::TriangleMesh`, `rt::MicromapBuilder`; created through the scene builder | the loaded scene; N instances share one BLAS |
+| TLAS, emissive-triangle inventory and CDF | the renderer's `Scene` through `scene_rt::TlasBuilder`, `EmissiveBuilder` | the loaded scene; refit or rebuild per animation tick |
+| Renderer buffers and pipelines | the renderer (`ForwardRenderer` in Theia, `PathTracer` in Hyperion) | the loaded scene and the extent |
+| Accumulation history | `pipeline::AccumulationPass`: the only owner of the frame history | the extent and the reset token |
+
+Two policies cut across the table. Static host copies of the geometry are released after the
+build when a renderer does not need them: `TriangleMesh::releaseStaticHostData()` is called by
+Theia's `Scene::finishBuild()` by default, while Hyperion keeps the arrays because its photon
+containment test reads them. And every wait or frame failure calls `waitDeviceQuiescent()` before
+anything is destroyed.
+
+### Static view of the shader modules
+
+The shared Slang sources live in `shaders/`; each renderer adds its entry shaders and imports
+these modules. The family compiles with `-matrix-layout-row-major`, the layout of slang-math.
+
+| Group | Modules |
+|-------|---------|
+| Types and math | `gpu_types`, `common`, `math`, `rng` |
+| BSDF | `bsdf_shared` (OpenPBR primitives), `bsdf` (eval, pdf, sample, pass weights), `surface` (texture maps, anisotropy frame), `medium_state`, `medium_walk` |
+| Estimator | `path_integrator`, `aov_types`, `haze`, `env`, `env_sample`, `photon_types`, `photon_source`, `photon_map` |
+| Specular manifold sampling | `sms`, `sms_types`, `sms_geometry`, `sms_solver`, `sms_transport`, `sms_partition`, `sms_prior`, `sms_path`, `sms_work`, `sms_queue`, `sms_compute`, `sms_volume_compute` |
+| Host pass entries | `accumulation`, `denoiser`, `tonemap`, `aces`, `glare`, `deform` |
+| Denoiser integration | `nrd_contract`, `nrd_pack`, `nrd_compose` |
+
+A new entry shader is listed in `HARMONIA_ENTRY_SHADERS`; a shared module is recompiled into
+every entry by the compile rule. What each module computes is in
+[README: Shared shaders](README.md#shared-shaders) and
+[README: Material model](README.md#material-model--openpbr-surface-v112).
+
+### Dynamic view of the scene build
+
+A scene is built in three phases, each owned by a different module:
+
+1. **Streaming.** `SceneLoader::load()` parses the files through Aether and calls the
+   `ISceneBuilder` callbacks of the renderer's `Scene`: materials, textures, meshes, micromaps,
+   instances, lights, animation, skins and morphs. `addMesh()` creates the geometry object
+   (`createTriangleMesh()`) and uploads it; instances are bookkeeping until the build.
+2. **Build.** The renderer's `onSceneLoaded()` calls `SceneBase::build()`: `buildSceneBuffers()`
+   (the renderer-specific layout), one BLAS per unique mesh through the mesh's own build, then
+   `finishBuild()`, where `scene_rt` builds the TLAS and the `Scene` stores it.
+3. **Per tick.** The one animation clock in `App` drives `setAnimationTime()`: the deformation
+   pass writes the skinned or morphed vertices, `refitDynamicBlases()` refits the BLAS of
+   dynamic meshes, and the TLAS is refit or rebuilt (`scene_rt::updateTlas`).
+
+A reload runs `onSceneUnload()` first and repeats the three phases. The loader never contains
+ray-tracing code; the acceleration structures are created device-side only.
+
+### Dynamic view of the logical frame completion
+
+Some renderer work cannot finish in one GPU submission; specular manifold sampling, for example,
+runs trials whose count is not known in advance. For such work the renderer exposes
+`IFrameCompletion` from the `app` layer. After the host has submitted and waited for the initial
+producer work, it asks the adapter whether the frame is ready. While it is not, the host records
+and submits one bounded continuation at a time. Everything that depends on the frame (the
+renderer's post passes, accumulation, the denoiser, the sample and frame counters and the capture
+export) starts only when the adapter reports that the frame is ready; an error aborts the frame.
+
+```mermaid
+---
+config:
+  layout: grid
+  grid:
+    placements:
+      Recorded:
+        row: 2
+        column: 2
+      Submitted:
+        row: 3
+        column: 2
+      Checking:
+        row: 4
+        column: 2
+      Continuing:
+        row: 3
+        column: 4
+      Stages:
+        row: 5
+        column: 2
+      Complete:
+        row: 6
+        column: 2
+      Failed:
+        row: 5
+        column: 4
+      Aborted:
+        row: 6
+        column: 4
+---
+stateDiagram-v2
+  direction TB
+  [*] --> Recorded
+  Recorded --> Submitted: host submits the producer work
+  Submitted --> Checking: wait on the timeline
+  Checking --> Continuing: adapter not ready
+  Continuing --> Submitted: recordContinuation(), one bounded batch
+  Checking --> Stages: adapter ready
+  Stages --> Complete: scene stages, counters, capture export
+  Checking --> Failed: error code
+  Failed --> Aborted: device brought to rest first
+  state "frame complete" as Complete
+  state "frame aborted" as Aborted
+```
+
+The host reads back only status and error codes. Ray and workgroup counts stay on the GPU. A
+renderer without an adapter keeps the one-submission schedule. The completion contract adds no
+module: `app` already uses `core::CommandPool`. The shared renderer layout obtains the required
+push-constant size from `vulkan_init`, whose low-level owner is declared in the contract.
+
+### Dynamic view of memory and GPU time
+
+A capture is the only path that allocates for a long time without presenting, so the guards sit
+there. The budget comes from `VK_EXT_memory_budget` through VMA's budget mode; the throttle
+lowers the process's share of the GPU instead of changing what it renders.
+
+```mermaid
+---
+config:
+  layout: grid
+---
+flowchart TB
+  classDef guard fill:#fff8e1,stroke:#f9a825,stroke-width:1px,color:#5d4037
+  classDef act fill:#e8eaf6,stroke:#3f51b5,stroke-width:1px,color:#1a237e
+  classDef stop fill:#fce4ec,stroke:#c2185b,stroke-width:2px,color:#880e4f
+  classDef ok fill:#e6f4ea,stroke:#2e7d32,stroke-width:1px,color:#1b5e20
+  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
+
+  H1["the frame loop"]@{ row: 1, column: 1 }
+  H2["memory guards and throttle"]@{ row: 1, column: 2 }
+  H3["outcome"]@{ row: 1, column: 3 }
+
+  START["renderOffscreen()<br/>frameCount = offscreenFrameCount()"]@{ row: 2, column: 1 }
+  ADV["budget advisory<br/>above 80 percent of a heap budget<br/>or under 1.5 GiB headroom"]@{ row: 2, column: 2 }
+  GUARD1["guardExceeded(before capture)<br/>HARMONIA_FAIL_OVER_BUDGET<br/>HARMONIA_MAX_DEVICE_MEMORY_MIB"]@{ row: 3, column: 2 }
+  REPORT["memory report<br/>HARMONIA_MEMORY_REPORT=1"]@{ row: 4, column: 2 }
+  FRAME["one accumulation frame<br/>record, drain, scene stages, submit, wait"]@{ row: 5, column: 1 }
+  GUARD2["guardExceeded(during capture)<br/>at the start of every frame"]@{ row: 5, column: 2 }
+  STOP["over budget or a failed frame:<br/>quiesce the device, exit 1,<br/>no partial image"]@{ row: 5, column: 3 }
+  SLEEP["throttle sleep after the frame<br/>duty cycle of the courteous profile"]@{ row: 6, column: 1 }
+  MORE["more frames?"]@{ row: 6, column: 2 }
+  SAVE["save EXR and PNG<br/>exit 0"]@{ row: 7, column: 2 }
+
+  START --> ADV
+  ADV --> GUARD1
+  GUARD1 -->|within budget| REPORT
+  GUARD1 -->|over budget| STOP
+  REPORT --> GUARD2
+  GUARD2 -->|within budget| FRAME
+  GUARD2 -->|over budget| STOP
+  FRAME --> SLEEP
+  SLEEP --> MORE
+  MORE -->|yes| GUARD2
+  MORE -->|no| SAVE
+
+  class START,FRAME,MORE,SAVE act
+  class ADV,GUARD1,GUARD2,SLEEP guard
+  class STOP stop
+  class REPORT ok
+  class H1,H2,H3 hdr
+```
+
+| Knob | Default | Effect |
+|------|---------|--------|
+| `HARMONIA_GPU_THROTTLE_PROFILE` | `full` (alias `server`) | `courteous` (alias `desktop`) lowers the GPU queue priority to low, the WDDM GPU process class to below normal, and sleeps after each completed accumulation frame |
+| `HARMONIA_THROTTLE_DUTY_PCT`, `HARMONIA_THROTTLE_MAX_SLEEP_MS` | 80 percent, 100 ms | The duty cycle of the courteous profile (1 to 100; 100 means no sleep); the idle sleep after a frame never exceeds the cap |
+| `HARMONIA_GPU_LOW_PRIORITY` | unset | `1` lowers the queue priority even in the full profile; `0` disables the queue-priority part |
+| `HARMONIA_FAIL_OVER_BUDGET`, `HARMONIA_MAX_DEVICE_MEMORY_MIB` | off | The guard refuses further submissions when the device-local usage exceeds the OS budget or the cap |
+| `HARMONIA_MEMORY_PRIORITY` | off | Opts in `VK_EXT_memory_priority` with neutral priorities; off means no OS eviction-priority tags on VMA allocations |
+| `HARMONIA_MEMORY_REPORT` | off | Logs physical heap usage against VMA pool blocks right before a capture |
+
+The sleeps happen only after the frame's timeline completion, so they make no sampling or
+dispatch decision and the images stay byte-identical. The interactive window does not sleep; it
+yields between frames and is paced by the present mode. The complete variable reference, with
+the defaults as the code reads them, is in [README: Environment variables](README.md#environment-variables).
+
+## Design rules
+
+The rules that shape the architecture; the full list with its consequences is in
+[AGENTS.md](AGENTS.md) and [README: Conventions](README.md#conventions).
+
+- **Dependencies point only downward**, and an include exists only along a declared edge. The
+  contract is default deny; [the machine contract](#the-machine-contract) is checked against the
+  sources.
+- **Each module has its own namespace** and every header opens it: `harmonia/core` is
+  `harmonia::core`.
+- **Shared or renderer-specific.** Code both renderers use in the same form lives in Harmonia. A
+  renderer's GPU scene layout does not. Nothing in Harmonia includes `theia/` or `hyperion/`.
+- **Parameter driven.** Behavior is selected through parameters: feature and ownership bits,
+  configuration structures, `HARMONIA_*` environment variables, command-line flags. No
+  hard-coded paths, no scene-specific behavior.
+- **Estimator and presentation are separate.** The denoiser and the lens glare are presentation
+  stages: they do not converge and never touch a capture's EXR. Distance haze is scene transport
+  in the estimator. A technique on the converging path must vanish as the sample count grows.
+- **GPU-driven.** Counts stay on the GPU; the host reads back completion and error status only.
+- **One animation clock.** `App::animationClock` supplies animation time to scene state,
+  deformation, TLAS updates and the scripted camera.
+- **Vulkan core and `KHR`/`EXT` only.** No vendor extension, no fallback for a required feature;
+  an optional capability follows the probe-then-enable pattern and is enabled only when its
+  absence gives the same image.
+- **Validation stays on.** The validation layers are on by default and a validation message is a
+  defect. A compiler warning is a build failure.
+- **Errors.** When a wait or a frame fails, the device is brought to rest before resources are
+  destroyed; a partial image is never exported.
+
+## Architecture gates in the five repositories
+
+The same three local gates hold the architecture and the documentation in every repository. None
+of them runs in CI: the engines are installed per user, and the tests that wrap them are
+registered only where the engines exist.
+
+| Gate | Command | Fails when | Registered as |
+|------|---------|------------|---------------|
+| Module contract | `python tools/check_arch.py` | an undeclared include, an upward edge, a cycle, an unclassified file, a header outside its namespace (Harmonia), a file of 1000 lines or more, or a diagram that drifted from the contract | ctest `test_arch` (label `analysis`), exit 77 when the engine is missing |
+| Documentation references | the check-docs-refs script with `<repo> --strict` | a relative link or a backticked repository path points to a file that is not tracked | not registered; run before a commit |
+| Dead code | `python tools/check_dead.py` | a symbol without a consumer; cross-repo consumers are rescued with `--family` | ctest `test_dead` (label `analysis`) |
+
+The vendored engine is `check_arch` 1.5.2 in Aether, Harmonia, Hyperion and Theia. CI lints
+(clang-format 22.1.3, cppcheck, ruff, bandit, actionlint, yamllint, the vcpkg advisory check) and
+builds on `windows-latest` and `ubuntu-26.04`; Aether's CI also runs its CPU tests there. The GPU
+test suites run locally, one job at a time.
 
 ## The machine contract
 
@@ -167,53 +1071,11 @@ allow harmonia/app -> harmonia/pipeline
 allow harmonia/app -> harmonia/presentation
 ```
 
-## Reading the stack
-
-The layers from bottom to top. The last column lists the dependencies the contract
-declares for each module.
-
-| Layer | Module | Role | Depends on |
-|-------|--------|------|------------|
-| `vocabulary` | `harmonia` | The shared device state and GPU types (`DeviceContext.hpp`, `GpuTypes.hpp`) | nothing |
-| `utils` | `harmonia/utils` | Color spaces, tone mapping, math helpers, RNG | vocabulary |
-| `core` | `harmonia/core` | Buffers, images, command pools, barriers, shader modules, descriptor-buffer writer, logger, pipeline binary cache, DDS block-compressed parser | vocabulary, `utils` |
-| `low_level` | `harmonia/vulkan_init` | Instance, validation layer, device selection and creation, capability probes | vocabulary, `core` |
-| `rt` | `harmonia/rt` | Acceleration structures, TLAS builder, opacity micromaps: the separable ray-tracing capability | vocabulary, `core` |
-| `scene` | `harmonia/scene` | Scene loader, materials, textures, meshes, lights, IBL probe, deformation pass | vocabulary, `utils`, `core` |
-| `scene_rt` | `harmonia/scene_rt` | Ties a scene to ray tracing: triangle meshes with their BLAS, analytic spheres, TLAS build and refit, emissive triangles | `scene`, `rt`, vocabulary, `core` |
-| `passes` | `harmonia/renderer` | Camera, camera assembly, shared descriptors, RT pipeline helper | vocabulary, `utils`, `core`, `scene` |
-| `passes` | `harmonia/pipeline` | Render-pass interface, accumulation, denoiser and SMS passes | vocabulary, `utils`, `core` |
-| `passes` | `harmonia/presentation` | Swapchain, tone mapper, image capture | vocabulary, `utils`, `core` |
-| `host` | `harmonia/app` | The application host: window, frame loop, capture, frame completion | vocabulary, `utils`, `core`, `vulkan_init`, `rt`, `scene`, `renderer`, `pipeline`, `presentation` |
-
-`scene` does not depend on `rt`. Only `scene_rt` joins the two, so a rasterizer can
-consume a scene without any ray-tracing code (the rasterizer-base constraint). The
-three modules of the `passes` layer are siblings: the contract declares no dependency
-between them, and an include between them is a violation.
-
-The diagram shows the declared dependencies between the modules that carry several of
-them. `core`, `utils` and the vocabulary are left out.
-
-```mermaid
-flowchart TD
-    APP["app"]
-    RENDERER["renderer"]
-    PIPELINE["pipeline"]
-    PRESENTATION["presentation"]
-    SCENE_RT["scene_rt"]
-    SCENE["scene"]
-    RT["rt"]
-    LOW["vulkan_init"]
-    APP --> RENDERER
-    APP --> PIPELINE
-    APP --> PRESENTATION
-    APP --> SCENE
-    APP --> RT
-    APP --> LOW
-    RENDERER --> SCENE
-    SCENE_RT --> SCENE
-    SCENE_RT --> RT
-```
+The block is parsed line by line and `#` starts a comment. `layer` declares the stack bottom
+first, `module <path> in <layer>` assigns a directory under `src` to a layer, and
+`allow <consumer> -> <provider>` permits an include between two modules; anything not permitted
+is denied. `external` lists the include roots of other projects; they are counted and reported,
+never forbidden. `forbidden` names the include roots that are a violation by themselves.
 
 ## What the check verifies
 
@@ -232,10 +1094,10 @@ flowchart TD
 | File size | `header_size: error` | A source file of 1000 lines or more is a violation |
 | Diagrams | the marked section | The diagrams must equal the ones generated from the rules |
 
-External includes (`OpenImageIO`, `SDL3`, `aether`, `gtest`, `slang-math`, `vma`,
-`volk`) are reported, not forbidden. The code-smell indicators (`smells: report`: hub,
-pass-through, orphan modules and similar) are written only with `--report` or `--json`
-and never fail a run.
+External includes (`NRD`, `OpenImageIO`, `SDL3`, `aether`, `gtest`, `slang-math`, `sys`,
+`toml++`, `vma`, `volk`) are reported, not forbidden. The code-smell indicators
+(`smells: report`: hub, pass-through, orphan modules and similar) are written only with
+`--report` or `--json` and never fail a run.
 
 ```text
 python tools/check_arch.py --repo . --doc ARCHITECTURE.md --report

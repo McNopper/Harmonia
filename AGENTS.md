@@ -12,12 +12,21 @@ real-time path tracer that must converge to the same image. Both applications ar
 subclasses of `harmonia::app::App` that inject an `IRenderer`.
 
 ```mermaid
+---
+config:
+  layout: grid
+---
 flowchart LR
-    SM["slang-math<br/>math"] --> A["Aether<br/>file format"]
+    SM["slang-math<br/>math"]@{ row: 2, column: 1 }
+    A["Aether<br/>file format"]@{ row: 2, column: 2 }
+    H["<b>Harmonia</b><br/>shared Vulkan lib (this repo)"]@{ row: 3, column: 3 }
+    Hy["Hyperion<br/>path tracer · ground truth"]@{ row: 2, column: 4 }
+    T["Theia<br/>real-time renderer"]@{ row: 4, column: 4 }
+    SM --> A
     SM --> H
-    A --> H["<b>Harmonia</b><br/>shared Vulkan lib (this repo)"]
-    H --> Hy["Hyperion<br/>path tracer · ground truth"]
-    H --> T["Theia<br/>real-time renderer"]
+    A --> H
+    H --> Hy
+    H --> T
 ```
 
 | Topic | Read |
@@ -30,7 +39,7 @@ flowchart LR
 | Vulkan features and extensions, pipeline binary cache | [README: Device layer](README.md#device-layer) |
 | How Theia is compared with Hyperion | [README: Parity methodology](README.md#parity-methodology), [tools/README.md](tools/README.md) |
 | Build, test, lint, coverage | [README: Testing](README.md#testing), [README: Building](README.md#building) |
-| Layer contract (checked by `tools/check_arch.py`) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Architecture of the whole engine, top-down (system, software, detailed design; static and dynamic views), and the layer contract checked by `tools/check_arch.py` | [ARCHITECTURE.md](ARCHITECTURE.md); the detailed design of the other repositories is in their own `ARCHITECTURE.md` |
 | Outstanding work, measured baselines, release history | [PLAN.md](PLAN.md) |
 | Every tool: purpose, call, output, exit codes | [tools/README.md](tools/README.md) |
 

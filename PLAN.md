@@ -5,7 +5,8 @@ measured values a later change must not regress, and the release history. Finish
 is not tracked beyond the release list; the record of how it was verified is in `git log`
 and in `RELEASE_NOTES.md`.
 
-How the family is organized and what every repository contains is in [README.md](README.md).
+How the family is organized and what every repository contains is in [README.md](README.md);
+the architecture of the whole engine, top-down, is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Contents
 
@@ -181,6 +182,66 @@ baselines, and the check belongs in the local-and-CI lint gate.
 - A newer technique replaces the older one; the old code is deleted, not kept alongside.
   Papers are reference links only; no PDF is redistributed
   ([papers/README.md](papers/README.md)).
+
+### Documentation and architecture findings (2026-12-30)
+
+Collected while the documentation was consolidated: Harmonia's `ARCHITECTURE.md` now describes
+the whole engine top-down (system architecture, software architecture, detailed design; static
+and dynamic views, Mermaid v13 grid layouts) and the other repositories keep only their
+dedicated part. Every issue found on the way is listed here and **none was fixed**; a row leaves
+the table when its change is verified. Paths are relative to the repository named in the first
+column.
+
+**A. Architecture and tooling improvements**
+
+| # | Where | Finding | Proposed change |
+|---|-------|---------|-----------------|
+| A1 | Harmonia `CMakeLists.txt` | `harmonia_passes` bundles the three contract modules `renderer`, `pipeline`, `presentation` into one static library, although the contract declares them as siblings without an edge; `check_arch` sees the include graph, the link does not (every other module and every Theia/Hyperion module is its own target) | One target per module, linked along the declared edges |
+| A2 | all five | The architecture gate (`test_arch`, `test_dead`) and the documentation gate run only where the per-user skill engines exist; the documentation gate is not registered as a test at all; CI never runs either. An undeclared include or a dangling link reaches `main` unnoticed | Vendor the engine in every repository (slang-math vendors 1.4.0, the others 1.5.2; Theia `tools/README.md` says 1.5.1), register a `test_docs_refs` with exit 77 when missing, run both in CI |
+| A3 | Theia | 24 relative `../Harmonia/...` and `../Aether/...` links in `README.md` and `AGENTS.md` resolve only through the local sibling checkouts and break on GitHub; Hyperion, Aether and Harmonia use absolute `blob/main` URLs; slang-math uses unlinked backticked paths | One style: absolute `blob/main` URLs with anchors |
+| A4 | all five | GitHub rendered Mermaid 12.3.0 on 2026-12-07; v13 was released 2026-12-16. The docs now use v13 syntax with `layout: grid`. v13 renders a grid diagram with or without the layout package; whether GitHub's 12.3 renderer has the grid layout registered is unverified | After the next push, check one `info` block and one grid diagram on GitHub; until GitHub renders v13, the generated diagrams keep the `block-beta` keyword (`block` is v13-only) |
+| A5 | Aether, slang-math | The family templates name directories these repositories do not have: `.check-docs-refs.toml` prefixes `shaders/`, `docs/`, `include/`; Aether `CMakeLists.txt:94-98` globs `include/*.h` that do not exist and `build.yml:33,40` runs a no-op `find` | Trim the templates to the directories that exist |
+| A6 | all five | `vcpkg.json` says `"version": "0.3.0"` while every `project()` is 1.3.0 | Align the manifest version or document why it stays |
+| A7 | Harmonia | Renderer-specific strings inside the shared library: the debug name `hyperion.rtPipeline` in `src/harmonia/renderer/Pipeline.cpp:205`; the `--time-samples` error names `--offscreen-frames`, a Theia flag, in a message Hyperion users see (`AppOffscreen.cpp:421-422`) | Neutral names |
+| A8 | Harmonia, Theia | `COMPILE_SLANG_EXTRA_DEPENDS` lists are redundant: `cmake/CompileShaders.cmake` globs every `*.slang` of both roots as a dependency of every entry. Theia's list is already incomplete (`common.slang`, `sms_scene.slang` absent) with no effect; README and AGENTS still describe the old rule (Harmonia README:1443-1446, AGENTS.md:286-287; Theia README:802-804, AGENTS.md:117-119) | Delete the lists and the sentences |
+| A9 | Harmonia | `HARMONIA_GPU_LOW_PRIORITY=0` is honoured for the queue priorities (`App.cpp:157-164`) but not for the WDDM GPU process class under `courteous` (`AppOffscreen.cpp:567-569`); README:335 documents the other behaviour | Decide the semantics, align code and README |
+| A10 | Harmonia | `tools/check_dead.exceptions` lists `src/harmonia/core/Env.hpp` as an orphan that only Theia includes; `App.cpp:19`, `AppOffscreen.cpp:22` and a component test include it. AGENTS.md:288-290 repeats the stale claim | Remove the exception and the sentence |
+| A11 | Theia | `shaders/forward_render.vert.slang` is in no entry list and the mesh pipelines have no vertex stage | Delete the orphan |
+| A12 | Hyperion | `PhotonSources.cpp` parity-casts against `mesh->data()` at run time, so Hyperion never calls `releaseStaticHostData()` and keeps every static build input for the lifetime of the scene | Cache the containment result after the build, then release the host arrays |
+| A13 | Theia | Two files sit at the 1000-line gate: `src/demo/Application.cpp` (986) and `src/theia/pipelines/ForwardRendererPipelines.cpp` (992) | Split along a responsibility before the next feature lands there |
+| A14 | slang-math | Three `tools/__pycache__/*.pyc` files are tracked; `.gitignore` lacks `__pycache__/` and `.ruff_cache/`; the tracked `.yamllint` is never used (CI and the README use `-d relaxed`); no `static_assert` enforces the documented sizes although `sm::uint3`/`sm::uint4` are embedded in GPU structs (Harmonia `GpuTypes.hpp`, Hyperion `PhotonSources.hpp`) | Untrack, ignore, delete the dead config, add the asserts |
+| A15 | Aether | `tools/gen_openpbr_probe.py` generates 109 `probe_*` scenes, is documented nowhere and hardcodes `C:\Development\GitHub\Aether` (line 21); `tools/README.md` mixes the authoring tools with the four family-template repository checks | Document the generator next to the other tools, derive the path from the script location, split the two tool groups |
+| A16 | Harmonia | Documentation that belongs elsewhere after the consolidation: `LIGHT_PATH_AOV_DESIGN.md:146-180` (Theia's AOV implementation and tests), `papers/README.md:9-15,31-32,39-42` (PLAN-level statements), `tests/assets/sms/README.md:13,26` (Theia tools); the parity limits are stated three times inside Harmonia (README, AGENTS.md, `tools/README.md`) | Move the Theia parts, state the limits once and link |
+| A17 | all five | Stale code comments that the documentation echoed: Aether `SceneParser.hpp:23-26,42,156`, `MaterialLibrary.hpp:32,52-57`, `OpacityMicromap.hpp:70`, `omm_bake.py:2,1168`; Theia `ForwardRenderer.hpp:148`, `Application.hpp:216`, `GiPass.hpp:161-162`, `forward_render.frag.slang:3`, `gi.comp.slang:20`; Harmonia `SceneLoader.hpp:44,50`; Hyperion `CMakeLists.txt:229`; slang-math `CMakeLists.txt:17-19,217`, `build.yml:141-145,170-171`; Harmonia `build.yml:75` (mojibake) | Fix the comments with the next change to each file |
+
+**B. Documentation drift (claim → what the code does)**
+
+| # | Where | Claim | Actual |
+|---|-------|-------|--------|
+| B1 | Harmonia README:1275 | CMake 3.30 or newer | `cmake_minimum_required(VERSION 3.28)` |
+| B2 | Harmonia README:210-211 | Budget warning above 90 percent | `ratio > 0.80 or headroom < 1.5 GiB` (`AppOffscreen.cpp:457`); README:1082 says 80 |
+| B3 | Harmonia `tools/README.md`:79-84, 253 | 14 manifest entries; offscreen timeout 120 s | 15 scenes (`haze`); `OFFSCREEN_TIMEOUT_S = 600` |
+| B4 | Harmonia README:1234-1239 | Test table: unit, component, integration, analysis | `harmonia_nrd_component_tests` (19 entries) is a fourth binary inside the 473; the unit and integration content lists are incomplete |
+| B5 | Harmonia README:864-886, 1123-1125 | Shader inventory; pipeline cache users | 17 of 48 modules listed (`aces`, `aov_types`, `medium_state`, `photon_*`, `nrd_*`, `sms.slang` missing); `GlarePass`, `NrdGuidePipeline`, `NrdVulkanAdapter` also use the cache. The grouped inventory is now in `ARCHITECTURE.md` |
+| B6 | Harmonia README:61, 185 | Two working spaces and four tonemappers; any non-PNG path writes an EXR | Also `lin_ap1_scene` and `aces_1_0_sdr_video`; non-OpenEXR writers are refused (`ImageCapture.cpp:88-106`, likely) |
+| B7 | Harmonia `tools/README.md`:6-24, 250 | Tool table; validation gate matches `][WARNING`/`][ERROR` | `check_vcpkg_advisories.py` and its CI step undocumented; the regex also matches `][WARN]`; `check_dead.py --version` undocumented; README:91 omits `cmake/cppcheck.cmake`; README:885-886 names a "ray reorder probe" (`perf4_probe.*`) |
+| B8 | Aether README:437-439 | The four settings sections | Five: `render`, `camera`, `tonemap`, `post_tonemap`, `haze` (`SceneParser.cpp:870-874`) |
+| B9 | Aether README:1223 | A corner without a normal gets `(0, 1, 0)` | Area-weighted geometric normal (`ObjImporter.cpp:151-206`) |
+| B10 | Aether README:1141 | `MaterialLibrary.cpp` passes values straight to `GpuMaterial` | Writes `MaterialDesc` through `MaterialKwTables.hpp` |
+| B11 | Aether `tools/README.md`:645-657, 853-854, 1052-1059, 1132 | glTF materials are not approximated; `obj_transform` examples; `--doc` default | `--convert-materials` emits OpenPBR 1.1.2 approximations and a report (`materials.py:98-230`), `--prefer-dds` exists; the usage block (840-844) is right, the examples wrong; `tests/test_materials.py` missing; the default is the candidate list `docs/ARCHITECTURE.md`, `ARCHITECTURE.md`, `tools/ARCHITECTURE.md` |
+| B12 | Aether README:300, 310-316, 539, 559, 729, 894-895, 970, 1198, 1319-1336 | Lint list; camera presets; `rotate` fallback; `fps` check; skin rejection; exporter 1.6.0 regenerates byte for byte; unknown material keys ignored; example scenes | The lint job also runs the vcpkg advisory check; `camera_suzanne` exists; a malformed `rotate` disables the Euler keys too; a non-positive `fps` is rejected without tracks; the sphere rejection is indirect (likely); the exporter writes 1.7.0 (likely no longer byte-identical); unknown material keys are reported on stderr; `dof.scene.toml` and the `probe_*` scenes are missing |
+| B13 | Theia README:445-446, 655-660, 698-699, 799-801, 828; `tools/README.md`:28, 143 | Bindless cap 256; 121 registered = 106 + 15, 5 AOV tests; lint list; demo files; engine 1.5.1; family path | `kMaxBindlessTextures` is 2048; 119 gtest entries = 104 + 15, so 121/106 holds only with check-arch installed and check-dead absent; 4 AOV tests in the non-long selection; the lint job also runs the vcpkg advisory check; `ApplicationDiagnostics.cpp`, `FaultDiagnostics`, `RestirDiCli.hpp` exist; engine 1.5.2; the path is derived from the script location |
+| B14 | Hyperion README:167, 193, 262, 375, 461, 501, 516-517, 588, 758-770, 776, 840-841; `tools/README.md`:172 | Ten flags; `VK_EXT_opacity_micromap`; shader and scene listings; two working spaces; four tonemappers and three outputs; 24 entries / 26 unique tests; module tests; `check_exr` default | 11 flags; `VK_KHR_opacity_micromap`; `hit_geometry.slang`, the nine `photon_*.slang` entries and `PhotonSources` exist; the emissive CDF is built by Harmonia `scene_rt::buildEmissiveCdf`; also `lin_ap1_scene`, `aces_1_0_sdr_video`, HLG and Display P3; 25/27 with both engines (likely); `test_photon_frame.cpp` (17 tests) exists; the default is the relative `assets/meadow_2_4k.exr` |
+| B15 | slang-math README:98, 118-121, 141-146, 379-384, 393, 432-435, 485-498; PLAN.md:26, 46-51, 64, 77 | `GIT_TAG v1.0.0`; generic functions are `constexpr`; a scoped pragma suffices; two CMake options; the docs check reads every file; layout table | The tag is `v1.0.0-pre-alpha`; about 20 of 55 generic functions are `constexpr`; Clang consumers also need `-Wno-language-extension-token`; five `ENABLE_*` options and a `format` target exist; `PLAN.md` is skipped and only listed prefixes are checked; `tools/README.md`, `LICENSE` and `FUNDING.yml` are missing from the table; `uint2` is used in two `static_assert`s |
+
+**C. Carried over from the v1.3.0 release work**
+
+| # | Where | Finding | Proposed change |
+|---|-------|---------|-----------------|
+| C1 | Theia | The static-host-data release lowers the working set after the build (`1,487.0 → 758.4 MiB`), not the peak during the build, when every mesh is uploaded and built at once | Stream the meshes through the builder or release each host array right after its BLAS |
+| C2 | Aether assets | `git show HEAD:<path>` returns Git LFS pointer blobs for LFS-tracked assets, so evidence exported that way is corrupted | Export from the working tree; add the rule to the tool that packages evidence |
+| C3 | this machine | A driver bugcheck `0x119` occurred during earlier long GPU runs and was not reproduced in the release gates; the pagefile is 2 GB, small for peak loads | Keep unattended runs supervised; raise the pagefile |
+| C4 | Hyperion | The Cycles re-sweep `hyp4` has not been run since v1.2.3 (section 3); Blender 5.4 Alpha or newer is a hard requirement | Unchanged; see the open follow-ups above |
 
 ## 4. Quality pillar
 

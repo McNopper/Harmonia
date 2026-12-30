@@ -15,12 +15,21 @@ mapping and presentation, and the tools that compare the two renderers.
 > tonemapping and SDR/HDR presentation.
 
 ```mermaid
+---
+config:
+  layout: grid
+---
 flowchart LR
-    SM["slang-math<br/>math"] --> A["Aether<br/>file format"]
+    SM["slang-math<br/>math"]@{ row: 2, column: 1 }
+    A["Aether<br/>file format"]@{ row: 2, column: 2 }
+    H["<b>Harmonia</b><br/>shared Vulkan lib"]@{ row: 3, column: 3 }
+    Hy["Hyperion<br/>path tracer · ground truth"]@{ row: 2, column: 4 }
+    T["Theia<br/>real-time renderer"]@{ row: 4, column: 4 }
+    SM --> A
     SM --> H
-    A --> H["<b>Harmonia</b><br/>shared Vulkan lib"]
-    H --> Hy["Hyperion<br/>path tracer · ground truth"]
-    H --> T["Theia<br/>real-time renderer"]
+    A --> H
+    H --> Hy
+    H --> T
 ```
 
 The repositories live next to each other, and each dependency points to the left:
@@ -92,20 +101,34 @@ renderers use identically lives here.
 | `papers/` | Links to the papers behind the implemented techniques |
 
 The directories form a layer stack. An include may only point to a lower layer and only
-along a declared dependency; [ARCHITECTURE.md](ARCHITECTURE.md) is the checked contract.
+along a declared dependency. [ARCHITECTURE.md](ARCHITECTURE.md) describes the architecture of
+the whole engine top-down (system, software, detailed design; static and dynamic views) and holds
+Harmonia's checked layer contract.
 
 ## How a frame is rendered
 
 ```mermaid
-flowchart LR
-    R["Renderer<br/>Hyperion or Theia"] -->|"records into the HDR image"| A
-    subgraph HOST["Harmonia host"]
-        C["Frame completion<br/>optional continuations"] --> A["Accumulation pass"]
-        A --> D["Denoiser pass<br/>interactive window only"]
-        D --> G["Glare pass<br/>with --glare"]
-    end
-    G --> T["Tone mapper"] --> S["Swapchain image"]
-    HOST -->|"offscreen capture"| F["EXR, and PNG with the glare"]
+---
+config:
+  layout: grid
+---
+flowchart TB
+    R["Renderer<br/>Hyperion or Theia"]@{ row: 1, column: 3 }
+    C["Frame completion<br/>optional continuations"]@{ row: 2, column: 3 }
+    A["Accumulation pass"]@{ row: 3, column: 3 }
+    D["Denoiser pass<br/>interactive window only"]@{ row: 4, column: 3 }
+    G["Glare pass<br/>with --glare"]@{ row: 5, column: 3 }
+    T["Tone mapper"]@{ row: 6, column: 3 }
+    S["Swapchain image"]@{ row: 7, column: 3 }
+    F["EXR, and PNG with the glare<br/>(offscreen capture)"]@{ row: 7, column: 4 }
+    R --> A
+    C --> A
+    A --> D
+    D --> G
+    G --> T
+    T --> S
+    A -->|"offscreen capture"| F
+    T -->|"offscreen capture"| F
 ```
 
 1. **Start-up** (`App::run`). The host creates an SDL window (hidden when `--output`
@@ -132,6 +155,12 @@ flowchart LR
     passes and the renderer's resources.
 5. **Capture** (`App::renderOffscreen`). Described under
    [Offscreen capture](#offscreen-capture).
+
+The same three sequences as diagrams (start-up, a frame in the window, the capture), the
+window lifecycle and the memory and GPU-time guards are in
+[ARCHITECTURE.md](ARCHITECTURE.md#a-frame-in-the-window): the host calls the renderer
+through `IRenderer`, `IFrameCompletion`, `ISceneBuilder` and `SceneBase`, which are listed under
+[Static view of the interfaces](ARCHITECTURE.md#static-view-of-the-interfaces).
 
 ## Command-line flags
 
@@ -1457,17 +1486,20 @@ consumer's include path.
 | Document | Content |
 |----------|---------|
 | [AGENTS.md](AGENTS.md) | Short orientation for coding tools |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | The layer contract and how it is checked |
-| [PLAN.md](PLAN.md) | Outstanding work, measured baselines, governance, release history |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The architecture of the whole engine, top-down: system architecture, software architecture and Harmonia's detailed design, each with a static and a dynamic view (Mermaid v13, grid layout); then Harmonia's layer contract and how it is checked |
+| [PLAN.md](PLAN.md) | Outstanding work, the common roadmap of the family, measured baselines, governance, release history |
 | [tools/README.md](tools/README.md) | Reference of every tool |
 | [RELEASE_NOTES.md](RELEASE_NOTES.md) | Notes of the latest releases |
 | [papers/README.md](papers/README.md) | Papers and specifications behind the implemented techniques |
 | [tests/assets/sms/README.md](tests/assets/sms/README.md) | The SMS test scenes |
 
-The file format of scenes, materials and presets is documented in
-[Aether](https://github.com/McNopper/Aether/blob/main/README.md); the renderers are
-documented in [Hyperion](https://github.com/McNopper/Hyperion/blob/main/README.md) and
-[Theia](https://github.com/McNopper/Theia/blob/main/README.md).
+This README is the reference of Harmonia's own part. The file format of scenes, materials and
+presets is documented in [Aether](https://github.com/McNopper/Aether/blob/main/README.md); the
+renderers are documented in [Hyperion](https://github.com/McNopper/Hyperion/blob/main/README.md)
+and [Theia](https://github.com/McNopper/Theia/blob/main/README.md), and the math library in
+[slang-math](https://github.com/McNopper/slang-math/blob/main/README.md). The detailed design of
+each of them is in its `ARCHITECTURE.md`; how all five compose is in
+[ARCHITECTURE.md](ARCHITECTURE.md#how-to-read-this-document).
 
 ## Dependencies
 
