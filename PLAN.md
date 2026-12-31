@@ -1134,6 +1134,11 @@ The same names for the same things in every repository (owner decision 2026-12-3
   mapper", "tone mapping", "tone-mapped"; "swapchain"; "frame slot"; "scene-referred"; "bindless";
   "GPU-driven"; "OpenPBR Surface 1.1.2" spelled out at first mention; the family is C++23 and
   slang-math's library contract is C++20.
+- **One number, one file.** A measured number (test counts, parity limits, caps, timeouts, flag
+  counts) lives in exactly one file; every other place links to it. Of about 45 drifted claims
+  verified on 2026-12-30, nearly all were numbers copied by hand into two or more files and
+  updated in one. The cross-repository documentation audit of that day (every checkable claim
+  compared with the code) is a release-gate step (A18).
 - **One role per document.** `README.md` is the reference for people, `AGENTS.md` the orientation
   for coding agents, `ARCHITECTURE.md` the detailed design and the module contract, `PLAN.md` the
   open work, the known limitations and the release history (Harmonia's also holds the family
@@ -1167,6 +1172,8 @@ The same names for the same things in every repository (owner decision 2026-12-3
   confirm hosted `Build` is green on that commit, then publish the GitHub prerelease.
 - A renderer rebuild must recompile the shader binaries when a shared Harmonia shader
   changed: the entry shaders depend on the modules listed in the compile rule.
+- Evidence and assets are exported from the working tree, never with `git show HEAD:<path>`:
+  for a Git LFS asset that command returns the pointer blob, not the file (C2).
 - This is a living document: finished work is removed from the work lists. When the last
   item of a track is done, the track becomes a one-line note.
 
