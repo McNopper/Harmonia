@@ -306,21 +306,36 @@ maps that its GI pass and Hyperion apply.
 | P3.1/P3.2 engine | new `GpuMaterial` texture slots (the 18 existing indices unchanged), `surface.slang` samples every map with the OpenPBR unit conversion for mapped lengths | layout tests, component tests, parity 15/15 |
 | P3.3/P3.4 Theia forward | coat-normal and tangent maps in the forward pass, as GI and Hyperion do | parity, validation gate |
 
-**Next packages — features instead of warnings (owner decision 2026-12-31):**
+**Next packages — features instead of warnings (owner decision 2026-12-31; named UV maps and a
+second UV set are not planned).** Texture metadata is format-level, like the coloursspace key,
+so OpenPBR Surface stays verbatim. The key names are fixed here so that the format, the engine
+and the exporter are built against one contract:
 
-| # | Package | Content | Size | Images of existing scenes |
-|---|---------|---------|------|---------------------------|
-| T1 | Per-texture metadata in the format | `map_<input>` UV transform (scale, rotation, translation), wrap mode (`repeat`, `clamp`, `mirror`), filter (`linear`, `nearest`): Aether keys next to the coloursspace key, a sampler cache in Harmonia `scene/Texture.cpp`, the transform applied in `surface.slang` and Theia's forward pass; the exporter then maps `texture_mapping`, `extension` and `interpolation` 1:1 instead of refusing (Cubic/Smart → linear, reported) | M | unchanged (identity, REPEAT, linear defaults); parity + a new textured test scene |
-| T2 | DirectX normal maps | exact conversion: the exporter flips the green channel when it copies the image, writes the converted file and records it in the report | S | unchanged |
-| T3 | Material `tags` | a material metadata key next to `description`; the shared library writer accepts material metadata | S | unchanged |
-| T4 | Second UV set | `uv2` in `GpuVertex` and `MeshData::Vertex`, OBJ import/export, `map_<input>_uv` channel key, both renderers | L | unchanged until a scene uses `uv2` |
-| T5 | Projection modes | BOX/SPHERE/TUBE projection as a per-map key, computed in the shared surface module | M–L | unchanged until used |
+| Metadata (per `map_<input>`) | Keys and values | Defaults |
+|---|---|---|
+| UV transform, Blender Mapping semantics (`p' = translation + Rot(rotation) * (scale * p)`) | `<map>_uv_scale = [sx, sy]`, `<map>_uv_rotation = <degrees>`, `<map>_uv_translation = [tx, ty]` | `[1, 1]`, `0`, `[0, 0]` |
+| Wrap mode per axis | `<map>_wrap_u`, `<map>_wrap_v` in `repeat`, `clamp`, `border`, `mirror` | `repeat` |
+| Filter | `<map>_filter` in `linear`, `nearest` | `linear` |
+| Projection (object space of the instance) | `<map>_projection` in `uv`, `box`, `sphere`, `tube` | `uv` |
+| Material metadata | `tags = [...]` next to `description` | none |
+
+| # | Package | Content | Size | Depends on | Images of existing scenes |
+|---|---------|---------|------|------------|---------------------------|
+| T1 | Texture metadata: format + engine | the keys above in `MaterialKwTables.hpp`, `MaterialDesc.hpp` (`TextureRef`), `MaterialLibrary.cpp`, `tools/scene_to_aether/openpbr.py` and the shared library writer; Harmonia: a sampler cache in `scene/Texture.cpp`, the sampler index packed into the high bits of the texture index, the UV transform and the projections in `shaders/surface.slang` | M | P2.1/P3.1/P3.2 (same files and slots) | unchanged (identity, REPEAT, linear, uv defaults); parity 15/15 plus a new textured test scene |
+| T5 | Projection modes | `box` (triplanar blend by the object-space normal), `sphere` (direction from the object origin), `tube` (angle around the object axis plus height) in the shared surface module; the exporter converts Blender's Z-up object space into Aether's Y-up | M–L | T1 | unchanged until a scene uses a projection; proven with a test scene rendered by both renderers |
+| T2 | DirectX normal maps | exact conversion in the exporter's copy step: the green channel is flipped, the converted file is written next to the original and recorded in the report; OpenGL maps are copied untouched | S | — (exporter only) | unchanged |
+| T3 | Material `tags` and the shared writer | `tags` in `MaterialDesc`, written by the shared `write_material_library` together with `description`; the exporter writes both and drops its local writer | S | P2.1 (same files) | unchanged |
+| E2 | Exporter maps the settings 1:1 | `texture_mapping` and a Mapping node folded into one transform (a composition that is not a scale-rotation-translation triple is refused with its reason), `extension` → wrap modes, `interpolation` → filter (Cubic and Smart exported as linear and reported as an approximation), `Texture Coordinate` Object output → projection; every conversion (V flip of the OBJ export, Y-up) proven by a UV point that lands on the same texel in Blender and in Aether; the refusals of P1.2 become exports | M | T1, T5, T3 (the keys must parse and the shared writer must accept them) | unchanged for scenes without the settings |
+| G | Theia forward pass | coat-normal and tangent maps (P3.4), the new maps (P3.3), the UV transform, the projections and the per-map samplers in `forward_render.frag.slang`, so direct lighting under analytic lights agrees with GI and Hyperion | M | T1, T5 ( Harmonia side) | changed only for scenes with coat-normal/tangent maps or the new settings; parity and the validation gate |
+| R | Robustness items R1–R9 above | see the robustness section | S–M | after G: the build directories and the GPU are free | unchanged |
+
+Order: P2.1/P3.x (in flight) → T1 → T5 ∥ T3 → E2 ∥ G → R. T2 needs nothing and starts now.
 
 Reported, not implemented, because they are not OpenPBR Surface: blended or clipped alpha with
 a threshold (OpenPBR resolves `geometry_opacity` stochastically), backface culling and
 double-sided (a path tracer shades both sides), displacement and volume graphs, EEVEE thickness
-and refraction depth. The refusals and warnings stay as the safety net for everything a package
-does not cover.
+and refraction depth, a named UV map on an image or Normal Map node (single UV set). The
+refusals and warnings stay as the safety net for everything a package does not cover.
 
 **B. Documentation drift (claim → what the code does).** The rows are independent of each other
 and are closed by the single-source pass A18; where a row is already partly covered by the new
