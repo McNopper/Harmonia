@@ -213,7 +213,7 @@ can fix this in a structured way:
 2. **One style for links, one home per statement:** the single-source pass A18
    (the audit can be registered as a release gate now that the engines are shared), which
    closes the B rows.
-3. **Hygiene sweep, one family-wide change:** A8, A14, A15, A17, C2, C3 (A3, A5, A6, A10, A11 done).
+3. **Hygiene sweep, one family-wide change:** A8, A14, A17, A21, A22, C2, C3 (A3, A5, A6, A10, A11, A15 done).
 4. **Memory and size:** C1 after A12 (the same release point); A13 before the next feature lands
    in the two files.
 
@@ -231,9 +231,10 @@ slang-math, Aether, Harmonia, Hyperion and Theia; a `GIT_TAG` pin moves only in 
 | A12 | Hyperion | `PhotonSources.cpp` parity-casts against `mesh->data()` at run time, so Hyperion never calls `releaseStaticHostData()` and keeps every static build input for the lifetime of the scene | Cache the containment result after the build, then release the host arrays; measure the working set before and after as for Theia in v1.3.0 | independent; unblocks the Hyperion side of C1 |
 | A13 | Theia | Two files sit at the 1000-line gate: `src/demo/Application.cpp` (986) and `src/theia/pipelines/ForwardRendererPipelines.cpp` (992) | Split along a responsibility before the next feature lands there | independent; before the next feature in these files |
 | A14 | slang-math | No `static_assert` enforces the documented sizes although `sm::uint3`/`sm::uint4` are embedded in GPU structs (Harmonia `GpuTypes.hpp`, Hyperion `PhotonSources.hpp`) | Add the asserts for every documented size and layout (the caches and the unused `.yamllint` are gone, `26ac4f0`) | independent |
-| A15 | Aether | `tools/gen_openpbr_probe.py` runs at import time and takes any first argument as the output directory, so `--help` would create a folder of scenes (path and documentation fixed, `3484528`; the tools README has its `Repository checks` group) | Give the generator an argument parser with `--help` and a default that writes into `assets/` only without an argument | independent |
 | A17 | all five | Stale code comments that the documentation echoed: Aether `SceneParser.hpp:23-26,42,156`, `MaterialLibrary.hpp:32,52-57`, `OpacityMicromap.hpp:70`, `omm_bake.py:2,1168`; Theia `ForwardRenderer.hpp:148`, `Application.hpp:216`, `GiPass.hpp:161-162`, `forward_render.frag.slang:3`, `gi.comp.slang:20`; Harmonia `SceneLoader.hpp:44,50`; Hyperion `CMakeLists.txt:229`; slang-math `CMakeLists.txt:17-19,217`, `build.yml:141-145,170-171`; Harmonia `build.yml:75` (mojibake) | Fix the comments with the next change to each file | independent |
 | A18 | all five | Of about 45 drifted claims verified during the consolidation, nearly all were numbers copied by hand into two or more files and updated in one (test counts, the parity limits, the bindless cap, the manifest scene count, timeouts, flag counts). Nothing prevents the next copy | Adopt the rule "a measured number lives in exactly one file; everywhere else links to it"; add the cross-repository documentation audit of this consolidation (every checkable claim compared with the code) as a release-gate step over the B table | A3, A16 |
+| A21 | Aether assets | All 109 tracked `probe_*` scenes (and the generator, `tools/gen_openpbr_probe.py`) carry the misspelled key `[tonemap] tonomapper = "aces"`; `SceneParser.cpp` reads only `tonemapper`, so the key is silently ignored and the probe scenes render with the default tone mapper. Presentation only (PNG), never the EXR | Correct the key in the generator, regenerate the 109 scenes (byte-identity proof replaced by a key proof), document the ACES selection that then becomes true; consider rejecting unknown keys in `[tonemap]` as a parser warning | — | PNGs of the probe scenes only |
+| A22 | Aether tools | `gltf_to_aether.py --convert-materials` writes the library before `write_scene` creates the output directory and fails with `No such file or directory` (exit 1) when the directory does not exist yet; the stale docstring at `gltf_to_aether.py:1` ("never its metallic-roughness material parameters") is the CLI `--help` text | Create the directory before the first write; correct the docstring; drop the README workaround sentence | — | none |
 
 Another agent works on this machine: its builds, tests and renders compete with the engine for
 CPU, GPU and memory. A read-only audit (report in the work directory,
@@ -361,7 +362,6 @@ tone mapper on the GPU (`app/OffscreenCapture.cpp`). The table stays empty until
 
 | # | Where | Claim | Actual |
 |---|-------|-------|--------|
-| B11 | Aether `tools/README.md`:645-657, 853-854, 1052-1059, 1132 | glTF materials are not approximated; `obj_transform` examples; `--doc` default | `--convert-materials` emits OpenPBR 1.1.2 approximations and a report (`materials.py:98-230`), `--prefer-dds` exists; the usage block (840-844) is right, the examples wrong; `tests/test_materials.py` missing; the default is the candidate list `docs/ARCHITECTURE.md`, `ARCHITECTURE.md`, `tools/ARCHITECTURE.md` |
 
 **C. Carried over from the v1.3.0 release work**
 
