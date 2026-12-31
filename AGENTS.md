@@ -302,8 +302,6 @@ tree, unless `FETCHCONTENT_SOURCE_DIR_AETHER` points at one.
 - **First configure** builds OpenImageIO from source (several minutes).
 - **GoogleTest discovery.** When `cmake --build` fails in the test-discovery step with
   a 5 second timeout on a fresh test executable, run the build again.
-- **`src/harmonia/core/Env.hpp`** has no consumer inside this repository: Theia includes
-  it. It is listed in `tools/check_dead.exceptions` and must stay.
 - **Editable dependencies.** Aether and slang-math are fetched at pinned tags. To work
   against local copies, configure with `-DFETCHCONTENT_SOURCE_DIR_AETHER=<path>` and
   `-DFETCHCONTENT_SOURCE_DIR_SLANG_MATH=<path>`; the renderers need the same override
