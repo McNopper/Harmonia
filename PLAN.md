@@ -287,6 +287,41 @@ loads are the build (one `slangc` per entry, no job pool) and `tools/check_tidy.
 
 Order: R1, R2, R9 (CPU-only, one Harmonia change) → R3 → R4 → R5 (gallery byte-identity) → R6, R8 → R7 → R10.
 
+### OpenPBR first-class pipeline: Blender 5.4 → Aether → engine (2026-12-31)
+
+Blender 5.4 supports OpenPBR natively (`ShaderNodeBsdfOpenPBR`: the 41 OpenPBR 1.1.2 inputs, no
+factor sub-sockets in build c90c5498ec8d) and is the first-class authoring tool. A read-only audit
+of the whole chain (report in the work directory, `openpbr_pipeline_audit_20261231/report.md`)
+found: all 41 values are in the format and used by the engine, but only 17 inputs plus `map_orm`
+had a map key (23 texturable inputs could not be textured at all); the exporter silently dropped
+texture settings it could not hold; Theia's forward pass ignored the coat-normal and tangent
+maps that its GI pass and Hyperion apply.
+
+**Done or in flight (2026-12-31):**
+
+| Package | Content | Proof |
+|---------|---------|-------|
+| P1 exporter | every setting Aether cannot hold is refused with a message that names node and setting, or reported: texture transforms, projection, wrap, filter, layers, a named UV on a Normal Map node, the DirectX convention, sRGB images on data maps, material state (blended alpha, backface culling, displacement, thickness), volume/displacement/thickness outputs; reroutes followed; only used slots inspected; material `description` exported; `<scene>.materials.report.json`; probe for future factor sub-sockets | headless Blender tests, fail-before/pass-after 2/22 → 23/23 |
+| P2.1/P2.5 format | `map_<input>` for the 23 texturable inputs with their colourspace keys; gamut validation covers every colour map | parser tests, table tests |
+| P3.1/P3.2 engine | new `GpuMaterial` texture slots (the 18 existing indices unchanged), `surface.slang` samples every map with the OpenPBR unit conversion for mapped lengths | layout tests, component tests, parity 15/15 |
+| P3.3/P3.4 Theia forward | coat-normal and tangent maps in the forward pass, as GI and Hyperion do | parity, validation gate |
+
+**Next packages — features instead of warnings (owner decision 2026-12-31):**
+
+| # | Package | Content | Size | Images of existing scenes |
+|---|---------|---------|------|---------------------------|
+| T1 | Per-texture metadata in the format | `map_<input>` UV transform (scale, rotation, translation), wrap mode (`repeat`, `clamp`, `mirror`), filter (`linear`, `nearest`): Aether keys next to the coloursspace key, a sampler cache in Harmonia `scene/Texture.cpp`, the transform applied in `surface.slang` and Theia's forward pass; the exporter then maps `texture_mapping`, `extension` and `interpolation` 1:1 instead of refusing (Cubic/Smart → linear, reported) | M | unchanged (identity, REPEAT, linear defaults); parity + a new textured test scene |
+| T2 | DirectX normal maps | exact conversion: the exporter flips the green channel when it copies the image, writes the converted file and records it in the report | S | unchanged |
+| T3 | Material `tags` | a material metadata key next to `description`; the shared library writer accepts material metadata | S | unchanged |
+| T4 | Second UV set | `uv2` in `GpuVertex` and `MeshData::Vertex`, OBJ import/export, `map_<input>_uv` channel key, both renderers | L | unchanged until a scene uses `uv2` |
+| T5 | Projection modes | BOX/SPHERE/TUBE projection as a per-map key, computed in the shared surface module | M–L | unchanged until used |
+
+Reported, not implemented, because they are not OpenPBR Surface: blended or clipped alpha with
+a threshold (OpenPBR resolves `geometry_opacity` stochastically), backface culling and
+double-sided (a path tracer shades both sides), displacement and volume graphs, EEVEE thickness
+and refraction depth. The refusals and warnings stay as the safety net for everything a package
+does not cover.
+
 **B. Documentation drift (claim → what the code does).** The rows are independent of each other
 and are closed by the single-source pass A18; where a row is already partly covered by the new
 `ARCHITECTURE.md` files, that is noted.
