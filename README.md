@@ -1603,9 +1603,10 @@ consumer's include path.
   `lin_rec2020_scene`). Assets are converted into it when they are loaded.
 - **Shaders.** Matrices are multiplied on the left of column vectors (`mul(M, v)`), which
   is why every shader is compiled with `-matrix-layout-row-major`. A new entry shader is
-  added to `HARMONIA_ENTRY_SHADERS`; a shared module that entry shaders import is added
-  to the dependency list in `compile_slang_shaders`, so that a change recompiles every
-  entry.
+  added to `HARMONIA_ENTRY_SHADERS`; every `*.slang` in the shader root and in the extra
+  include directories is already a dependency of every entry (`compile_slang_shaders` globs
+  them), so a change to a shared module recompiles every entry. `COMPILE_SLANG_EXTRA_DEPENDS`
+  is only for files outside those directories.
 - **Layers.** Each directory under `src/harmonia/` is a module with its own namespace
   (`harmonia::core`, `harmonia::scene`, ...). An include points only to a lower layer
   along a declared dependency; headers open the namespace of their module. Nothing in

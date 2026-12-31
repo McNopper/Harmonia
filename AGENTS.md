@@ -290,8 +290,9 @@ tree, unless `FETCHCONTENT_SOURCE_DIR_AETHER` points at one.
 
 - **Shader entries.** A new entry shader must be listed in `HARMONIA_ENTRY_SHADERS`
   in `CMakeLists.txt`, or its `.spv` file is never compiled and fails to load at run
-  time. A shared module that entries import belongs in the dependency list of
-  `compile_slang_shaders` so that a change recompiles every entry. `file.slang:entry`
+  time. Every `*.slang` of the shader root and of `COMPILE_SLANG_EXTRA_INCLUDE_DIRS` is already a dependency of
+  every entry (`compile_slang_shaders` globs them); `COMPILE_SLANG_EXTRA_DEPENDS` is only for files
+  outside those directories. `file.slang:entry`
   compiles a second entry point of a module into `file.entry.spv`; Slang exports the
   selected entry under the name `main`, so the pipeline asks for `main`
   (`GlarePass::createPipelines`). Shaders are loaded from `HARMONIA_SHADER_DIR`, never
