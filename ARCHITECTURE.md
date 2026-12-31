@@ -13,11 +13,18 @@ formats), [Theia][theia-arch] (real-time renderer), [Hyperion][hyperion-arch] (o
 tracer) and [slang-math][slang-arch] (math library). This document never repeats those parts; it
 shows how they compose.
 
-The diagrams are written for **Mermaid v13**. Every graph diagram uses the grid layout
-(`layout: grid` with explicit rows and columns), so a node always sits in the cell its row and
-column name; sequence diagrams have no layout option because a lifeline table is already a grid.
-Each hand-written diagram in the family was parsed and rendered with Mermaid 13.0.0 before it was
-committed.
+The diagrams are written for **Mermaid v13**, one diagram type per kind of view: `architecture`
+for the system context, `block` for layer stacks (the generated contract diagrams use it too),
+`classDiagram` for inheritance and interface structures, `flowchart` for passes, data and
+decisions, `sequenceDiagram` for interactions over time and `stateDiagram` for lifecycles. Every
+graph diagram uses the grid layout (`layout: grid` with explicit rows and columns), so a node
+always sits in the cell its row and column name; sequence diagrams need no layout because a
+lifeline table is already a grid. The `-beta` keywords (`block-beta`, `architecture-beta`) stay
+until GitHub renders v13 natively, because the bare keywords are v13-only. Arrows: a dependency
+diagram points from the provider to the consumer, like the family diagram in every README; a
+flowchart of passes or data follows the frame or the data; time flows down a sequence diagram and
+along the transitions of a state diagram; a class diagram follows UML. Each hand-written diagram
+in the family was parsed and rendered with Mermaid 13.0.0 before it was committed.
 
 [aether-arch]: https://github.com/McNopper/Aether/blob/main/ARCHITECTURE.md
 [theia-arch]: https://github.com/McNopper/Theia/blob/main/ARCHITECTURE.md
@@ -29,9 +36,9 @@ committed.
 | Level | Static view | Dynamic view |
 |-------|-------------|--------------|
 | [System architecture](#system-architecture) | [The five repositories and the outside world](#the-five-repositories-and-the-outside-world), [what lives where](#what-lives-where), [build-time composition](#build-time-composition), [runtime composition](#runtime-composition) | [Development and release pipeline](#development-and-release-pipeline) |
-| [Software architecture](#software-architecture) | [The layer stack of the engine](#the-layer-stack-of-the-engine), [the host and its renderers](#the-host-and-its-renderers), [from asset to pixel](#from-asset-to-pixel) | [Start-up](#start-up), [a frame in the window](#a-frame-in-the-window), [offscreen capture](#offscreen-capture), [window lifecycle](#window-lifecycle) |
+| [Software architecture](#software-architecture) | [The layer stack of the engine](#the-layer-stack-of-the-engine), [the host and its renderers](#the-host-and-its-renderers), [the two major interfaces](#the-two-major-interfaces), [from asset to pixel](#from-asset-to-pixel) | [Start-up](#start-up), [a frame in the window](#a-frame-in-the-window), [offscreen capture](#offscreen-capture), [window lifecycle](#window-lifecycle) |
 | [Detailed design](#detailed-design) (Harmonia) | [Module stack](#static-view-of-the-module-stack), [interfaces](#static-view-of-the-interfaces), [GPU resources](#static-view-of-the-gpu-resources), [shader modules](#static-view-of-the-shader-modules) | [Scene build](#dynamic-view-of-the-scene-build), [logical frame completion](#dynamic-view-of-the-logical-frame-completion), [memory and GPU time](#dynamic-view-of-memory-and-gpu-time) |
-| Rules and gates | [Design rules](#design-rules), [architecture gates](#architecture-gates-in-the-five-repositories), [the machine contract](#the-machine-contract) | [How to change the contract](#how-to-change-the-contract) |
+| Rules and gates | [Design rules](#design-rules), [architecture gates](#architecture-gates-in-the-five-repositories), [the machine contract](#the-machine-contract) | [Changing the contract](#changing-the-contract) |
 
 ## System architecture
 
@@ -39,55 +46,57 @@ committed.
 
 #### The five repositories and the outside world
 
-The engine is five repositories. Each depends only on repositories to its left in the dependency
+The engine is five repositories. Each depends only on the repositories below it in the dependency
 chain slang-math → Aether → Harmonia → Theia and Hyperion; the two renderers never depend on each
 other. Two executables leave the system: `theia.exe` and `hyperion.exe`. Everything else is a
-library.
+library. An arrow points from a repository or a tool to the one that consumes it; the runtime
+platform has no arrow because everything submits to the driver and the GPU.
 
 ```mermaid
 ---
 config:
   layout: grid
+  grid:
+    placements:
+      authoring:
+        row: 1
+        column: 1
+      format:
+        row: 1
+        column: 2
+      shared:
+        row: 1
+        column: 3
+      renderers:
+        row: 1
+        column: 4
+      platform:
+        row: 1
+        column: 5
 ---
-flowchart TB
-  classDef app fill:#e6f4ea,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
-  classDef lib fill:#e8eaf6,stroke:#3f51b5,stroke-width:1px,color:#1a237e
-  classDef ext fill:#fafafa,stroke:#757575,stroke-width:1px,color:#424242
-  classDef tool fill:#fff3e0,stroke:#ef6c00,stroke-width:1px,color:#e65100
-  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
+architecture-beta
+  group authoring[people and tooling]
+  service author(cloud)[Author<br/>Blender, USD, glTF, MaterialX] in authoring
+  service tools(server)[Aether authoring tools<br/>export, convert, bake, validate] in authoring
+  group format[format and math]
+  service assets(database)[Assets in the Aether format<br/>scene, material, mesh, texture, preset] in format
+  service aether(database)[Aether<br/>file formats, loaders, CPU evaluation] in format
+  service slangmath(database)[slang-math<br/>header-only math] in format
+  group shared[shared library]
+  service harmonia(server)[Harmonia<br/>shared Vulkan library] in shared
+  group renderers[renderers]
+  service theia(server)[theia.exe<br/>real-time renderer] in renderers
+  service hyperion(server)[hyperion.exe<br/>offline path tracer, the reference] in renderers
+  group platform[runtime platform]
+  service gpu(disk)[Vulkan 1.4 driver and GPU<br/>validation layer on by default] in platform
 
-  H1["people and tooling"]@{ row: 1, column: 1 }
-  H2["format and math"]@{ row: 1, column: 2 }
-  H3["shared library"]@{ row: 1, column: 3 }
-  H4["renderers"]@{ row: 1, column: 4 }
-  H5["runtime platform"]@{ row: 1, column: 5 }
-
-  AUTHOR["Author<br/>Blender, USD, glTF, MaterialX"]@{ row: 2, column: 1 }
-  TOOLS["Aether authoring tools<br/>export, convert, bake, validate"]@{ row: 3, column: 1 }
-  ASSETS["Assets in the Aether format<br/>scene, material, mesh, texture, preset"]@{ row: 4, column: 2 }
-  THEIA["theia.exe<br/>real-time renderer"]@{ row: 3, column: 4 }
-  HYPERION["hyperion.exe<br/>offline path tracer, the reference"]@{ row: 4, column: 4 }
-  H["Harmonia<br/>shared Vulkan library"]@{ row: 5, column: 3 }
-  A["Aether<br/>file formats, loaders, CPU evaluation"]@{ row: 6, column: 2 }
-  SM["slang-math<br/>header-only math"]@{ row: 7, column: 2 }
-  GPU["Vulkan 1.4 driver and GPU<br/>validation layer on by default"]@{ row: 6, column: 5 }
-
-  AUTHOR --> TOOLS
-  TOOLS --> ASSETS
-  ASSETS --> A
-  THEIA --> H
-  HYPERION --> H
-  THEIA --> GPU
-  HYPERION --> GPU
-  H --> GPU
-  H --> A
-  A --> SM
-
-  class THEIA,HYPERION app
-  class H,A,SM lib
-  class GPU ext
-  class AUTHOR,TOOLS,ASSETS tool
-  class H1,H2,H3,H4,H5 hdr
+  author:B --> T:tools
+  tools:R --> L:assets
+  assets:B --> T:aether
+  slangmath:T --> B:aether
+  aether:R --> L:harmonia
+  harmonia:R --> L:theia
+  harmonia:B --> T:hyperion
 ```
 
 Three kinds of neighbours surround the repositories:
@@ -108,7 +117,7 @@ Three kinds of neighbours surround the repositories:
 | Concern | Repository | Boundary |
 |---------|------------|----------|
 | Vector, matrix and quaternion types for host code, named like the Slang types | slang-math | Header-only, standard library only; includes nothing of the family |
-| Scene, material, camera and preset formats; OBJ and opacity-micromap loaders; CPU evaluation of animation, skinning and morph targets | Aether | GPU-agnostic data only; includes no renderer and no Vulkan |
+| The scene description model (`aether::types`), its first reader (the Aether text format for scenes, materials, cameras and presets; OBJ and opacity-micromap loaders) and the CPU evaluation of animation, skinning and morph targets | Aether | GPU-agnostic data only; includes no renderer and no Vulkan; a second format is a second reader of the same model |
 | Window, device, frame loop, capture, scene upload, shared shaders and passes, tone mapping and presentation, comparison tools | Harmonia | Only code both renderers use identically; includes neither `theia/` nor `hyperion/` |
 | Real-time renderer: GPU-driven mesh-shader rasterizer and hardware-ray-traced global illumination; meshlet scene | Theia | Includes no `hyperion/` |
 | Offline path tracer and reference renderer; index-buffer scene, photon and manifold-sampling batches | Hyperion | Includes no `theia/` |
@@ -230,72 +239,52 @@ methodology](README.md#parity-methodology). The limits are never loosened to pas
 
 #### The layer stack of the engine
 
-Read from top to bottom, an include may only point downwards. The columns are the repositories;
-the rows are the layers of the engine.
+Read from top to bottom, an include may only point downwards. The columns are the repositories,
+the rows the layers of the engine; the block diagram is the same representation the generated
+contract diagrams below use. The declared dependencies are in the module table and the
+dependency diagram under [Static view of the module stack](#static-view-of-the-module-stack).
 
 ```mermaid
----
-config:
-  layout: grid
----
-flowchart TB
-  classDef app fill:#e6f4ea,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
-  classDef ren fill:#fce4ec,stroke:#c2185b,stroke-width:1px,color:#880e4f
-  classDef host fill:#e8eaf6,stroke:#3f51b5,stroke-width:2px,color:#1a237e
-  classDef lib fill:#ede7f6,stroke:#5e35b1,stroke-width:1px,color:#311b92
-  classDef math fill:#fafafa,stroke:#616161,stroke-width:1px,color:#212121
-  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
-
-  HT["Theia"]@{ row: 1, column: 4 }
-  HH["Hyperion"]@{ row: 1, column: 5 }
-  HHARM["Harmonia"]@{ row: 1, column: 3 }
-  HA["Aether"]@{ row: 1, column: 2 }
-  HM["slang-math"]@{ row: 1, column: 1 }
-
-  TDEMO["theia/demo<br/>Application: App + IRenderer + IFrameCompletion"]@{ row: 2, column: 4 }
-  HDEMO["hyperion/demo<br/>Application: App + IRenderer + IFrameCompletion"]@{ row: 2, column: 5 }
-  APP["harmonia/app (host)<br/>window, CLI, frame loop, capture, completion"]@{ row: 3, column: 3 }
-  TREN["theia renderer layer<br/>renderer, pipelines, cull, depth, gi, postfx, camera"]@{ row: 4, column: 4 }
-  HREN["hyperion/renderer<br/>PathTracer, ShaderBindingTable, SamplingPlan"]@{ row: 4, column: 5 }
-  PASSES["harmonia passes (siblings)<br/>renderer, pipeline, presentation"]@{ row: 4, column: 3 }
-  TSCENE["theia/scene<br/>meshlets, GPU buffers, BLAS and TLAS"]@{ row: 5, column: 4 }
-  HSCENE["hyperion/scene<br/>index buffers, BLAS and TLAS"]@{ row: 5, column: 5 }
-  SCENE_RT["harmonia/scene_rt<br/>triangle meshes, spheres, TLAS build and refit"]@{ row: 5, column: 3 }
-  SCENE["harmonia/scene<br/>loader, materials, textures, lights, deformation"]@{ row: 6, column: 3 }
-  RT["harmonia/rt<br/>acceleration structures, opacity micromaps"]@{ row: 7, column: 3 }
-  VKI["harmonia/vulkan_init<br/>instance, device, capability probes"]@{ row: 8, column: 3 }
-  CORE["harmonia/core, harmonia/utils<br/>buffers, images, barriers, shaders, color"]@{ row: 9, column: 3 }
-  VOC["harmonia (vocabulary)<br/>DeviceContext, GpuTypes"]@{ row: 10, column: 3 }
-  AFMT["aether/format<br/>parsers, node graph, animation, skinning"]@{ row: 9, column: 2 }
-  ATYP["aether/types<br/>SceneDesc, MaterialDesc, MeshData"]@{ row: 10, column: 2 }
-  SM["slang-math<br/>vectors, matrices, quaternions"]@{ row: 11, column: 1 }
-
-  TDEMO --> TREN
-  HDEMO --> HREN
-  TDEMO --> APP
-  HDEMO --> APP
-  APP --> PASSES
-  TREN --> PASSES
-  HREN --> PASSES
-  TREN --> TSCENE
-  HREN --> HSCENE
-  TSCENE --> SCENE_RT
-  HSCENE --> SCENE_RT
-  SCENE_RT --> SCENE
-  SCENE_RT --> RT
-  SCENE --> AFMT
-  RT --> VKI
-  VKI --> CORE
-  CORE --> VOC
-  AFMT --> ATYP
-  ATYP --> SM
-
-  class TDEMO,HDEMO app
-  class TREN,HREN,TSCENE,HSCENE ren
-  class APP,PASSES,SCENE_RT,SCENE,RT,VKI,CORE,VOC host
-  class AFMT,ATYP lib
-  class SM math
-  class HT,HH,HHARM,HA,HM hdr
+block-beta
+    columns 5
+    hSM["slang-math"]:1
+    hA["Aether"]:1
+    hH["Harmonia"]:1
+    hT["Theia"]:1
+    hHy["Hyperion"]:1
+    space:3
+    TDEMO["theia/demo"]:1
+    HDEMO["hyperion/demo"]:1
+    space:2
+    APP["harmonia/app (host)"]:1
+    space:2
+    space:2
+    PASSES["harmonia passes"]:1
+    TREN["theia renderer layer"]:1
+    HREN["hyperion/renderer"]:1
+    space:2
+    SCENE_RT["harmonia/scene_rt"]:1
+    TSCENE["theia/scene"]:1
+    HSCENE["hyperion/scene"]:1
+    space:2
+    SCENE["harmonia/scene"]:1
+    space:2
+    space:2
+    RT["harmonia/rt"]:1
+    space:2
+    space:2
+    VKI["harmonia/vulkan_init"]:1
+    space:2
+    space:1
+    AFMT["aether/format"]:1
+    CORE["harmonia/core, utils"]:1
+    space:2
+    space:1
+    ATYP["aether/types"]:1
+    VOC["harmonia (vocabulary)"]:1
+    space:2
+    SM["slang-math"]:1
+    space:4
 ```
 
 Three facts explain the shape:
@@ -312,42 +301,89 @@ Three facts explain the shape:
 
 Harmonia's application host `harmonia::app::App` owns everything both renderers share at run
 time. A renderer plugs in twice: with an `Application` that is an `App` subclass and implements
-`IRenderer` and `IFrameCompletion`, and with a `Scene` that subclasses `SceneBase` and is returned
-by the `sceneBuilder()` hook.
+`IRenderer` and `IFrameCompletion`, and with a `Scene` that subclasses `SceneBase` and is returned by the `sceneBuilder()` hook. The diagram is a
+UML class diagram: the solid arrow points to the base class, the dashed arrow realizes an
+interface, and `*` marks a pure virtual member.
 
 ```mermaid
 ---
 config:
   layout: grid
+  grid:
+    placements:
+      TApp:
+        row: 1
+        column: 1
+      App:
+        row: 1
+        column: 2
+      HApp:
+        row: 1
+        column: 3
+      IRenderer:
+        row: 2
+        column: 1
+      ISceneBuilder:
+        row: 2
+        column: 3
+      IFrameCompletion:
+        row: 3
+        column: 1
+      SceneBase:
+        row: 3
+        column: 3
+      TScene:
+        row: 4
+        column: 1
+      HScene:
+        row: 4
+        column: 3
 ---
-flowchart TB
-  classDef app fill:#e6f4ea,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
-  classDef ren fill:#fce4ec,stroke:#c2185b,stroke-width:1px,color:#880e4f
-  classDef host fill:#e8eaf6,stroke:#3f51b5,stroke-width:2px,color:#1a237e
-  classDef hdr fill:none,stroke:none,color:#616161,font-weight:bold
-
-  HT["Theia"]@{ row: 1, column: 1 }
-  HH["Harmonia"]@{ row: 1, column: 2 }
-  HHY["Hyperion"]@{ row: 1, column: 3 }
-
-  TAPP["theia::Application<br/>the App subclass, IRenderer and IFrameCompletion"]@{ row: 2, column: 1 }
-  APP["harmonia::app::App<br/>window, frame loop, capture, completion<br/>calls the renderer through IRenderer<br/>and IFrameCompletion"]@{ row: 2, column: 2 }
-  HAPP["hyperion::Application<br/>the App subclass, IRenderer and IFrameCompletion"]@{ row: 2, column: 3 }
-  TSCENE["theia::Scene<br/>meshlets, GPU buffers, BLAS and TLAS"]@{ row: 4, column: 1 }
-  SCENE["harmonia::scene::SceneBase : ISceneBuilder<br/>SceneLoader streams the Aether data into it<br/>harmonia::scene_rt builds BLAS, TLAS, emissives"]@{ row: 4, column: 2 }
-  HSCENE["hyperion::Scene<br/>index buffers, BLAS and TLAS"]@{ row: 4, column: 3 }
-
-  TAPP -->|subclass| APP
-  HAPP -->|subclass| APP
-  TAPP -->|"sceneBuilder()"| TSCENE
-  HAPP -->|"sceneBuilder()"| HSCENE
-  TSCENE -->|subclass| SCENE
-  HSCENE -->|subclass| SCENE
-
-  class TAPP,HAPP app
-  class TSCENE,HSCENE ren
-  class APP,SCENE host
-  class HT,HH,HHY hdr
+classDiagram
+  direction TB
+  class App["harmonia::app::App"] {
+    +renderer() +sceneBuilder()
+    +onInitialize() +onSceneLoaded()
+    +onBeforeSceneStages() +onSceneFrameReady()
+    +offscreenFrameCount() +onUpdate() +onEvent()
+  }
+  class IRenderer["IRenderer"] {
+    +record(cmd, target)*
+    +onResize(extent)*
+    +name()*
+    +frameCompletion() +gNormalView()
+    +gDepthView() +motionVectorView()
+  }
+  class IFrameCompletion["IFrameCompletion"] {
+    +ready()*
+    +recordContinuation(cmd)*
+  }
+  class ISceneBuilder["ISceneBuilder"] {
+    +addMaterial()* +addTexture()*
+    +addMesh()* +addInstance()*
+    +addSphereMesh()* +addOpacityMicromap()*
+    +addLight() +attachAnimation()
+  }
+  class SceneBase["harmonia::scene::SceneBase"] {
+    +build(ctx, pool)
+    +setAnimationTime(t)
+    +refitDynamicBlases()
+    +buildSceneBuffers()* +createTriangleMesh()*
+    +finishBuild()*
+  }
+  class TApp["theia::Application"]
+  class HApp["hyperion::Application"]
+  class TScene["theia::Scene<br/>meshlets, GPU buffers, BLAS, TLAS"]
+  class HScene["hyperion::Scene<br/>index buffers, BLAS, TLAS"]
+  App <|-- TApp
+  App <|-- HApp
+  SceneBase <|-- TScene
+  SceneBase <|-- HScene
+  IRenderer <|.. TApp
+  IFrameCompletion <|.. TApp
+  IRenderer <|.. HApp
+  IFrameCompletion <|.. HApp
+  ISceneBuilder <|.. SceneBase
 ```
 
 The division of work is fixed:
@@ -363,6 +399,131 @@ The division of work is fixed:
 
 The hook tables are in [README: Consuming Harmonia](README.md#consuming-harmonia); the interfaces
 themselves are listed under [Static view of the interfaces](#static-view-of-the-interfaces).
+
+#### The two major interfaces
+
+The engine is designed around two seams, so that a standard can replace one part without
+touching the rest. Neither OpenUSD, glTF, Hydra nor ANARI is added today; the seams keep the
+door open.
+
+**Scene description interface (formats to engine).** The engine never consumes a file format; it
+consumes a scene description: geometry (meshes, opacity micromaps), OpenPBR materials, instances
+and transforms, lights, cameras, animation, skins and morph targets, and the evaluation that turns
+a description and a time into the state of that instant. Today the description model is Aether's
+`types` layer (`aether::SceneDesc`, `MaterialDesc`, `MeshData`, `OpacityMicromapData`,
+`SkinPose`), the Aether text format is the only reader (Aether's `format` layer), and the CPU evaluation
+is Aether's `SceneAnimator`, `Skinning` and `Morphing`. Harmonia's import port is `SceneLoader`:
+it walks a description and streams it through `ISceneBuilder` into the renderer's `Scene`. OpenUSD
+or glTF would be another reader with its own evaluation adapter feeding the same model; the
+engine side (`ISceneBuilder`, `SceneBase`, the material model) does not change.
+
+```mermaid
+---
+config:
+  layout: grid
+  grid:
+    placements:
+      formats:
+        row: 1
+        column: 1
+      sdi:
+        row: 1
+        column: 2
+      engine:
+        row: 1
+        column: 3
+---
+architecture-beta
+  group formats[formats and standards]
+  service aether_text(database)[Aether text format<br/>today, the only reader] in formats
+  service usd(cloud)[OpenUSD<br/>future, another reader] in formats
+  service gltf(cloud)[glTF<br/>future, another reader] in formats
+  group sdi[scene description interface]
+  service reader(server)[Reader and CPU evaluation<br/>today: SceneParser, SceneAnimator] in sdi
+  service model(database)[Scene description model<br/>today: aether::types, OpenPBR materials] in sdi
+  service loader(server)[Import port<br/>SceneLoader streams ISceneBuilder] in sdi
+  group engine[engine]
+  service scene(server)[Scene<br/>SceneBase, scene_rt: BLAS, TLAS] in engine
+
+  aether_text:R --> L:reader
+  usd:R --> L:model
+  gltf:R --> L:model
+  reader:R --> L:model
+  model:R --> L:loader
+  loader:R --> L:scene
+```
+
+The seam is not clean yet in three places; they are roadmap items (Harmonia `PLAN.md`, S1 to S4):
+
+1. Both renderers include Aether in one file to call `aether::SceneAnimator::cameraPoseFromEvaluated`.
+   Camera evaluation belongs to the engine; a renderer includes no format library.
+2. `SceneLoader` is bound to the Aether reader by name and by call. The format-neutral importer
+   and the reader are to be separated behind a reader interface, so that a second reader is a new
+   module and not an edit of the importer.
+3. `ISceneBuilder` and `SceneBase` show Aether types in their signatures. That is acceptable only
+   as long as `aether::types` is the agreed description model, which is the decision recorded
+   here: Aether is the scene description library, and the Aether text format is its first reader.
+
+**Render interface (hosts to engine).** Everything the engine can do must be reachable without a
+window: create a device, build a scene from a description, render frames for a camera and a time,
+read the result back. Today `App` is the only host; it owns the window and the frame
+orchestration (`loadScene`, `renderSceneReferred`, `renderOffscreen`, `mainLoop`), and the
+command-line capture runs through it with a hidden window. The contracts a host uses are the
+`App` hooks, `IRenderer`, `IFrameCompletion` and `ISceneBuilder`. A Hydra render delegate or an
+ANARI device would be another host driving the same contracts: the delegate maps its prims to
+`ISceneBuilder` and its frames to `IRenderer`, the device does the same for ANARI objects. That
+needs the orchestration without the window: a headless render session (device, scene, renderer,
+stages, frame executor, output) that `App`, the capture and a future host share. It is not built
+today. The rule until then: frame orchestration goes where a session could call it, never into
+the window code, and `App` stays a thin host.
+
+```mermaid
+---
+config:
+  layout: grid
+  grid:
+    placements:
+      hosts:
+        row: 1
+        column: 1
+      ri:
+        row: 1
+        column: 2
+      core:
+        row: 1
+        column: 3
+      outputs:
+        row: 1
+        column: 4
+---
+architecture-beta
+  group hosts[hosts]
+  service app(server)[App with a window<br/>today] in hosts
+  service cli(server)[Command-line capture<br/>today] in hosts
+  service hydra(cloud)[Hydra render delegate<br/>future] in hosts
+  service anari(cloud)[ANARI device<br/>future] in hosts
+  group ri[render interface]
+  service session(server)[Render session<br/>frame orchestration without a window<br/>to extract from App] in ri
+  service api(database)[The contracts<br/>IRenderer, IFrameCompletion<br/>ISceneBuilder, App hooks] in ri
+  group core[engine core]
+  service scene(server)[Scene<br/>SceneBase, scene_rt] in core
+  service renderer(server)[Renderer<br/>Theia or Hyperion] in core
+  service passes(server)[Passes and HDR image<br/>accumulation, denoiser, tone mapper] in core
+  group outputs[outputs]
+  service window(server)[Window and swapchain] in outputs
+  service files(disk)[EXR and PNG] in outputs
+
+  app:R --> L:session
+  cli:R --> L:session
+  hydra:R --> L:api
+  anari:R --> L:api
+  session:R --> L:renderer
+  api:R --> L:renderer
+  scene:R --> L:renderer
+  renderer:R --> L:passes
+  passes:R --> L:window
+  passes:B --> R:files
+```
 
 #### From asset to pixel
 
@@ -958,6 +1119,9 @@ The rules that shape the architecture; the full list with its consequences is in
   `harmonia::core`.
 - **Shared or renderer-specific.** Code both renderers use in the same form lives in Harmonia. A
   renderer's GPU scene layout does not. Nothing in Harmonia includes `theia/` or `hyperion/`.
+- **Two seams.** Formats feed the scene description interface; hosts drive the render interface
+  ([the two major interfaces](#the-two-major-interfaces)). No renderer includes a format library,
+  and no frame orchestration lives in window code.
 - **Parameter driven.** Behavior is selected through parameters: feature and ownership bits,
   configuration structures, `HARMONIA_*` environment variables, command-line flags. No
   hard-coded paths, no scene-specific behavior.
@@ -1106,7 +1270,7 @@ python tools/check_arch.py --repo . --doc ARCHITECTURE.md --report
 Exit codes: 0 clean, 1 violations, 2 a contract or usage error, 77 skipped. The check is
 also registered as the ctest `test_arch` with the label `analysis`.
 
-## How to change the contract
+## Changing the contract
 
 1. Change the code first, then the `arch` block, or the other way around, and bring
    both into agreement before committing.
