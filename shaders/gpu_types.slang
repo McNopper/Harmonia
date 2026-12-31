@@ -31,6 +31,10 @@ struct GpuMaterial {
     float4 coatColorWeight;
     float4 coatRoughAnisoIorDark;
     float4 fuzzColorWeight;
+    /// x = fuzz_roughness; y = the material's row in the texture-metadata table plus one, as a
+    /// float-encoded integer (0, the zero-initialized value = no metadata: every map is looked up
+    /// with the identity); z = 1 when any map uses a projection other than uv (such a material
+    /// needs object-space coordinates wherever it is sampled); w = unused.
     float4 fuzzRoughPad;
     float4 emissionColorLum;
     float4 opacityFlagsPad;  ///< x = opacity, y = flags, z = subsurface_scatter_anisotropy, w = thin_walled
@@ -52,6 +56,103 @@ struct GpuMaterial {
     float4 geometryCoatTangent;
 };
 typedef float GpuMaterialSizeCheck[(sizeof(GpuMaterial) == 496) ? 1 : -1]; ///< pinned to the CPU assert in harmonia/GpuTypes.hpp
+
+/// How one map slot of a material is looked up — the per-map texture metadata of the Aether format
+/// (`<map>_uv_scale`, `_uv_rotation`, `_uv_translation`, `_projection`), std430, 32 bytes. Rows of
+/// kMaterialTextureSlots entries, one per material with any metadata, form the scene's
+/// texture-metadata table; GpuMaterial::fuzzRoughPad.y is the material's row plus one (0 = none).
+/// Pinned to GpuTextureMeta in harmonia/GpuTypes.hpp.
+struct GpuTextureMeta {
+    float4 uvScaleRotation;         ///< x, y = uv_scale; z, w = cos, sin of uv_rotation (counter-clockwise, degrees on the host)
+    float4 uvTranslationProjection; ///< x, y = uv_translation; z = the projection (kTextureProjection*); w = unused
+};
+typedef float GpuTextureMetaSizeCheck[(sizeof(GpuTextureMeta) == 32) ? 1 : -1]; ///< pinned to the CPU assert
+
+/// The projection of a map (Aether `<map>_projection`): where its texture coordinates come from.
+static const uint kTextureProjectionUV     = 0u; ///< the mesh texture coordinates
+static const uint kTextureProjectionBox    = 1u; ///< triplanar blend by the object-space normal
+static const uint kTextureProjectionSphere = 2u; ///< direction from the object origin
+static const uint kTextureProjectionTube   = 3u; ///< angle about the object axis plus height
+
+/// The identity lookup: the mesh texture coordinates, no transform, the uv projection.
+GpuTextureMeta identityTextureMeta() {
+    GpuTextureMeta meta;
+    meta.uvScaleRotation = float4(1.0, 1.0, 1.0, 0.0);
+    meta.uvTranslationProjection = float4(0.0, 0.0, float(kTextureProjectionUV), 0.0);
+    return meta;
+}
+
+/// The texture metadata of map slot `slot` of `mat`: its entry of the material's row of
+/// `textureMeta`, or the identity when the material has no row (fuzzRoughPad.y = 0).
+GpuTextureMeta materialTextureMeta(GpuMaterial mat, uint slot, StructuredBuffer<GpuTextureMeta> textureMeta) {
+    const float rowPlusOne = mat.fuzzRoughPad.y;
+    if (rowPlusOne <= 0.0) return identityTextureMeta();
+    return textureMeta[(uint(rowPlusOne) - 1u) * kMaterialTextureSlots + slot];
+}
+
+/// True when any map slot of `mat` holds a texture. The shader-side twin of harmonia::hasAnyTextureSlot.
+bool hasAnyTextureSlot(GpuMaterial mat) {
+    for (uint slot = 0u; slot < kMaterialTextureSlots; ++slot) {
+        if (materialTextureSlot(mat, slot) != kNoTexture) return true;
+    }
+    return false;
+}
+
+/// Where a map is sampled: the texture coordinates of the mesh at the hit, and the hit's position
+/// and geometric normal in the object space of the instance, which the box, sphere and tube
+/// projections read. Every field is required: a site that has no object-space data passes
+/// textureCoordinatesWithoutObjectSpace (surface.slang), which makes any projection but uv
+/// produce NaN — never untransformed mesh coordinates.
+struct TextureCoordinates {
+    float2 uv;
+    float3 objectPosition;
+    float3 objectNormal;
+};
+
+static const float kInvTwoPi = 0.15915494309;
+
+/// The coordinates the projection `projection` maps `c` to, before the UV transform (Aether README,
+/// Texture metadata; Aether is Y-up). box is Aether's definition: a triplanar blend with the
+/// weights |n| / (|n.x| + |n.y| + |n.z|); sphere and tube are Cycles' projections in Aether axes.
+float2 projectTextureCoordinates(uint projection, TextureCoordinates c) {
+    if (projection == kTextureProjectionBox) {
+        float3 an = abs(c.objectNormal);
+        float3 w = an / (an.x + an.y + an.z);
+        return w.x * float2(-c.objectPosition.z, c.objectPosition.y)
+             + w.y * float2(c.objectPosition.x, -c.objectPosition.z)
+             + w.z * float2(c.objectPosition.x, c.objectPosition.y);
+    }
+    if (projection == kTextureProjectionSphere) {
+        float3 d = normalize(c.objectPosition);
+        return float2(atan2(-d.z, d.x) * kInvTwoPi + 0.5, acos(clamp(d.y, -1.0, 1.0)) * kInvPi);
+    }
+    if (projection == kTextureProjectionTube) {
+        float3 d = normalize(c.objectPosition);
+        return float2(atan2(-d.z, d.x) * kInvTwoPi + 0.5, (c.objectPosition.y + 1.0) * 0.5);
+    }
+    return c.uv;
+}
+
+/// True when `meta` is the identity lookup (the material's row holds defaults, or there is no row).
+bool textureMetaIsIdentity(GpuTextureMeta meta) {
+    return meta.uvScaleRotation.x == 1.0 && meta.uvScaleRotation.y == 1.0 &&
+           meta.uvScaleRotation.z == 1.0 && meta.uvScaleRotation.w == 0.0 &&
+           meta.uvTranslationProjection.x == 0.0 && meta.uvTranslationProjection.y == 0.0 &&
+           meta.uvTranslationProjection.z == float(kTextureProjectionUV);
+}
+
+/// The texture coordinates a map with metadata `meta` samples at `c`: the projection of `c`, then
+/// the UV transform p' = translation + Rot(rotation) * (scale * p), rotation counter-clockwise in
+/// UV space. The identity returns the projected coordinates untouched, so a material without
+/// metadata samples bit-identically to before the metadata existed.
+float2 textureCoordinates(GpuTextureMeta meta, TextureCoordinates c) {
+    if (textureMetaIsIdentity(meta)) return c.uv;
+    float2 p = projectTextureCoordinates(uint(meta.uvTranslationProjection.z), c);
+    float2 s = meta.uvScaleRotation.xy * p;
+    const float cs = meta.uvScaleRotation.z;
+    const float sn = meta.uvScaleRotation.w;
+    return meta.uvTranslationProjection.xy + float2(s.x * cs - s.y * sn, s.x * sn + s.y * cs);
+}
 
 /// The bindless map slots of a GpuMaterial: one per `map_*` key of the Aether material format,
 /// four per textureIndices* group. Slots 0-17 are the original eighteen; 18-40 are the maps of

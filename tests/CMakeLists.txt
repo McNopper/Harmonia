@@ -22,6 +22,7 @@ add_executable(harmonia_unit_tests
     unit/test_dds_image.cpp
     unit/test_host_image_upload.cpp
     unit/test_nrd_adapter.cpp
+    unit/test_texture_sampling.cpp
     unit/test_denoising_resources.cpp
 )
 
@@ -75,6 +76,9 @@ add_executable(harmonia_component_tests
     component/test_aces_gpu.cpp
     component/test_surface_frame.cpp
     component/test_extra_maps.cpp
+    component/test_texture_coordinates.cpp
+    component/test_sampler_cache.cpp
+    component/test_texture_metadata_scene.cpp
     component/test_openpbr_input_maps.cpp
     component/test_glare_pass.cpp
     component/test_host_image_upload_dds.cpp
@@ -191,6 +195,9 @@ compile_slang_shaders(harmonia_surface_test_shaders "${CMAKE_CURRENT_BINARY_DIR}
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/surface_frame_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/extra_maps_test.slang"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/openpbr_input_maps_test.slang")
+compile_slang_shaders(harmonia_texture_coordinates_shader "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/texture_coordinates_test.slang")
+add_dependencies(harmonia_component_tests harmonia_texture_coordinates_shader)
 unset(COMPILE_SLANG_EXTRA_DEPENDS)
 unset(COMPILE_SLANG_EXTRA_INCLUDE_DIRS)
 add_dependencies(harmonia_component_tests harmonia_surface_test_shaders)

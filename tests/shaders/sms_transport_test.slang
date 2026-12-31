@@ -33,7 +33,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     mat.specularColorWeight = float4(1,1,1,1);
     mat.specularRoughAnisoIor = float4(0,0,1.5,0);
     mat.transmissionColorWeight = float4(1,1,1,1);
-    mat.textureIndices = mat.textureIndices2 = mat.textureIndices3 = mat.textureIndices4 = kNoTexture.xxxx;
+    // Every map slot unbound: a zero-initialized GpuMaterial binds texture 0 in the slots 16-40,
+    // and any bound slot makes a caster textured (smsUntexturedOpaqueCaster reads all twelve groups).
+    unbindAllTextureSlots(mat);
     mat.opacityFlagsPad = float4(1,input.modes.x == 1u ? 3.0 : 2.0,0,0);
     if (input.modes.x == 6u) {
         // Shared smooth-glass ownership boundary: settings.z is roughness around r^4=2e-10.
@@ -43,6 +45,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         const BSDFSample sampled = sampleBSDF(mat,n,n,t,b,n,t,b,false,rng);
         pc.outputs[id.x] = float4(smsSmoothGlass(mat) ? 1.0 : 0.0,
             isDeltaTransmission(mat) ? 1.0 : 0.0, sampled.isDelta ? 1.0 : 0.0, smsGlassEta(mat));
+        return;
+    }
+    if (input.modes.x == 7u) {
+        // modes.y = the map slot a texture is bound to (41 or more: none, the bind is ignored).
+        bindTextureSlot(mat, input.modes.y, 0u);
+        pc.outputs[id.x] = float4(smsUntexturedOpaqueCaster(mat) ? 1.0 : 0.0,
+            smsSmoothGlass(mat) ? 1.0 : 0.0, hasAnyTextureSlot(mat) ? 1.0 : 0.0, 0.0);
         return;
     }
     if (input.modes.x == 5u) {

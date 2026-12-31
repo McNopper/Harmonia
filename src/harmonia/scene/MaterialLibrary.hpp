@@ -4,8 +4,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "harmonia/scene/Material.hpp"
 #include "harmonia/scene/Texture.hpp"
@@ -26,11 +29,27 @@ namespace harmonia::scene {
 /// handling are all documented on `aether::MaterialLibrary`.
 class MaterialLibrary {
   public:
-    /// Reference to one texture map: file path + source color space.
+    /// Reference to one texture map: file path, source color space and sampling metadata.
     struct MaterialTextureRef {
         std::string path;
         TextureColorSpace colorSpace = TextureColorSpace::SrgbRec709Scene;
+        /// The wrap modes and the filter: select the VkSampler the map is sampled with
+        /// (Aether `<map>_wrap_u`, `_wrap_v`, `_filter`).
+        TextureSampling sampling;
+        /// The UV transform of the map (Aether `<map>_uv_scale`, `_uv_rotation` in degrees
+        /// counter-clockwise, `_uv_translation`), applied after its projection.
+        sm::float2 uvScale{1.0F, 1.0F};
+        float uvRotation = 0.0F;
+        sm::float2 uvTranslation{0.0F, 0.0F};
+        /// Where the map's texture coordinates come from (Aether `<map>_projection`).
+        TextureProjection projection = TextureProjection::UV;
+
         [[nodiscard]] bool empty() const noexcept { return path.empty(); }
+        /// True when the map's transform and projection are the identity lookup.
+        [[nodiscard]] bool identityLookup() const noexcept {
+            return uvScale == sm::float2{1.0F, 1.0F} && uvRotation == 0.0F && uvTranslation == sm::float2{0.0F, 0.0F} &&
+                   projection == TextureProjection::UV;
+        }
     };
 
     /// All texture references for one material (one entry per bindless map slot, TextureSlot).
@@ -86,6 +105,12 @@ class MaterialLibrary {
         MaterialTextureRef thin_film_ior;
     };
 
+    /// One entry per bindless map slot, in slot order (TextureSlot): the member of MaterialTextureRefs
+    /// that holds the map. The one place the slot-to-reference mapping lives; SceneLoader binds the
+    /// textures through it and the library builds its texture-metadata rows in that order.
+    using TextureRefSlot = std::pair<std::uint32_t, MaterialTextureRef MaterialTextureRefs::*>;
+    [[nodiscard]] static std::span<const TextureRefSlot> textureRefSlots() noexcept;
+
     /// Load material definitions from a .materials.toml file, converting color
     /// values into @p workingSpace. Returns false only if the file cannot be opened.
     bool load(const std::filesystem::path& path,
@@ -107,12 +132,20 @@ class MaterialLibrary {
     /// subsequent getOrDefault() calls return the correct bindless index.
     void patchTextureIndex(const std::string& name, std::uint32_t slot, std::uint32_t idx);
 
+    /// The texture-metadata table of every material loaded so far: rows of
+    /// `kMaterialTextureSlots` GpuTextureMeta, one per material with a map whose UV transform or
+    /// projection is not the identity, in the order the materials were loaded. A material's
+    /// `GpuMaterial::fuzzRoughPad.y` is its row plus one. Handed to the scene by SceneLoader
+    /// (ISceneBuilder::attachTextureMetadata), which uploads it as the shaders' `textureMeta`.
+    [[nodiscard]] std::span<const GpuTextureMeta> textureMetadata() const noexcept { return m_textureMetadata; }
+
     [[nodiscard]] bool empty() const noexcept { return m_materials.empty(); }
     [[nodiscard]] std::size_t size() const noexcept { return m_materials.size(); }
 
   private:
     std::unordered_map<std::string, Material> m_materials;
     std::unordered_map<std::string, MaterialTextureRefs> m_textureRefs;
+    std::vector<GpuTextureMeta> m_textureMetadata;
 };
 
 } // namespace harmonia::scene

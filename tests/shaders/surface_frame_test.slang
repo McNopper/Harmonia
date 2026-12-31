@@ -5,7 +5,7 @@ import surface;
 /// A texture set of constant colours: slot i returns colors[i].
 struct ConstantTextures : ISurfaceTextureSampler {
     float4 colors[8];
-    float4 sampleTex(uint idx, float2 uv) { return colors[idx]; }
+    float4 sampleTex(GpuMaterial mat, uint slot, TextureCoordinates c) { return colors[materialTextureSlot(mat, slot)]; }
 };
 
 struct FramePush { float4* outputs; };
@@ -40,7 +40,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (mode==6u) { mat.textureIndices2.x=0u; tex.colors[0]=float4(.5,1,1,1); tangent=float3(0,1,0); }
     if (mode==7u) { mat.textureIndices2.y=0u; tex.colors[0]=float4(.5,1,0,1); }
     if (mode==8u || mode==9u) mat.emissionColorLum=float4(1,1,1,2);
-    SurfaceFrame f=applyOpenPbrTextureMaps(mat,tex,n,n,n,tangent,float2(.5,.5));
+    SurfaceFrame f=applyOpenPbrTextureMaps(mat,tex,n,n,n,tangent,textureCoordinatesWithoutObjectSpace(float2(.5,.5)));
     pc.outputs[mode*6u+0u]=float4(f.normal,0);
     if (mode>=8u) {
         float3 wo=mode==9u ? -n : n;

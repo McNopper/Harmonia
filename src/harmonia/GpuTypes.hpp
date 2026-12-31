@@ -61,6 +61,11 @@ struct GpuMaterial {
     sm::float4 coatColorWeight;
     sm::float4 coatRoughAnisoIorDark;
     sm::float4 fuzzColorWeight;
+    /// x = fuzz_roughness; y = the material's row in the texture-metadata table (`textureMeta`)
+    /// plus one, as a float-encoded integer — 0, the zero-initialized value, means the material has
+    /// no metadata and every map is looked up with the identity; z = 1 when any map of the material
+    /// uses a projection other than `uv` (such a material needs object-space coordinates wherever
+    /// it is sampled); w = unused.
     sm::float4 fuzzRoughPad;
     sm::float4
         emissionColorLum; ///< xyz = emission_color (linear Rec.2020), w = emission_luminance in cd/m² (OpenPBR spec)
@@ -103,6 +108,35 @@ struct GpuMaterial {
 
 // GpuInstance is renderer-specific (path-tracer index layout vs rasterizer meshlet
 // layout) and is defined by each renderer alongside its own Scene.
+
+/// How one map slot of a material is looked up: the per-map texture metadata of the Aether format
+/// (`<map>_uv_scale`, `_uv_rotation`, `_uv_translation`, `_projection`), as the shaders apply it
+/// (`textureCoordinates` in gpu_types.slang). The wrap modes and the filter of a map live in the
+/// VkSampler bound for it (scene::SamplerCache), not here.
+///
+/// std430, 32 bytes. Rows of `kMaterialTextureSlots` entries, one per material that has any
+/// metadata, make up the scene's texture-metadata table; `GpuMaterial::fuzzRoughPad.y` is the
+/// material's row plus one (0 = no row).
+struct GpuTextureMeta {
+    /// x, y = uv_scale; z, w = cos and sin of uv_rotation (degrees counter-clockwise in UV space,
+    /// converted once on the host).
+    sm::float4 uvScaleRotation{1.0F, 1.0F, 1.0F, 0.0F};
+    /// x, y = uv_translation; z = the projection, a TextureProjection value as a float; w = unused.
+    sm::float4 uvTranslationProjection{0.0F, 0.0F, 0.0F, 0.0F};
+
+    [[nodiscard]] constexpr bool isIdentity() const noexcept { return *this == GpuTextureMeta{}; }
+    [[nodiscard]] constexpr bool operator==(const GpuTextureMeta&) const noexcept = default;
+};
+
+/// The projection of a map (`<map>_projection` in Aether): where its texture coordinates come
+/// from. The values are the ones the shaders compare `uvTranslationProjection.z` against
+/// (`kTextureProjection*` in gpu_types.slang).
+enum class TextureProjection : std::uint32_t {
+    UV = 0,
+    Box = 1,
+    Sphere = 2,
+    Tube = 3,
+};
 
 /// Emissive light kind discriminator (matches the kEmissive* shader constants in
 /// gpu_types.slang). Carried in GpuEmissiveTriangle::kind_pad.x so one buffer can hold
@@ -254,7 +288,20 @@ template <typename MaterialRef>
     }
 }
 
+/// True when any of the `kMaterialTextureSlots` map slots of @p material holds a texture index:
+/// the one host-side predicate over "is this material textured". A const material is fine.
+template <typename MaterialRef> [[nodiscard]] bool hasAnyTextureSlot(MaterialRef&& material) noexcept {
+    for (std::uint32_t slot = 0; slot < kMaterialTextureSlots; ++slot) {
+        if (const auto* group = textureSlotGroup(material, slot);
+            group != nullptr && (*group)[static_cast<std::int32_t>(slot & 3U)] != kNoTexture) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static_assert(std::is_trivially_copyable_v<GpuMaterial>);
+static_assert(std::is_trivially_copyable_v<GpuTextureMeta>);
 static_assert(std::is_trivially_copyable_v<GpuLight>);
 static_assert(std::is_trivially_copyable_v<GpuEmissiveTriangle>);
 static_assert(std::is_trivially_copyable_v<CameraData>);
@@ -262,6 +309,7 @@ static_assert(std::is_trivially_copyable_v<PushConstants>);
 
 static_assert(sizeof(GpuVertex) == 48);
 static_assert(sizeof(GpuMaterial) == 496);
+static_assert(sizeof(GpuTextureMeta) == 32);
 static_assert(sizeof(GpuLight) == 64);
 static_assert(sizeof(GpuEmissiveTriangle) == 80);
 static_assert(sizeof(CameraData) == 176);

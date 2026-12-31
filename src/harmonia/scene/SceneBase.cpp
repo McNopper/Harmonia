@@ -463,6 +463,11 @@ VkResult SceneBase::build(const DeviceContext& ctx, const core::CommandPool& poo
     if (const VkResult deformResult = buildDeformBuffers(ctx, pool); deformResult != VK_SUCCESS) {
         return deformResult;
     }
+    // The texture-metadata table (per-map UV transform and projection) before the renderer-side
+    // buffers: nothing references it earlier, and buildSceneBuffers may bind it with the materials.
+    if (const VkResult textureMetaResult = buildTextureMetadataBuffer(ctx, pool); textureMetaResult != VK_SUCCESS) {
+        return textureMetaResult;
+    }
     if (const VkResult result = buildSceneBuffers(ctx, pool); result != VK_SUCCESS) {
         return result;
     }
@@ -479,6 +484,32 @@ std::uint32_t SceneBase::instanceMask(std::size_t /*instanceIndex*/) const {
     return kInstanceMaskAll;
 }
 
+bool SceneBase::attachTextureMetadata(std::vector<GpuTextureMeta>&& rows) {
+    m_textureMetadata = std::move(rows);
+    return true;
+}
+
+VkResult SceneBase::buildTextureMetadataBuffer(const DeviceContext& ctx, const core::CommandPool& pool) {
+    m_textureMetadataBuffer = core::Buffer{};
+    if (m_textureMetadata.empty()) {
+        return VK_SUCCESS; // every material's fuzzRoughPad.y is 0: the shaders never read the table
+    }
+    // The descriptor-buffer writer binds buffers by device address, so the table needs the
+    // device-address usage like every other scene buffer (the shaders only read it as storage).
+    auto buffer = uploadStorageBuffer(
+        ctx,
+        pool,
+        std::as_bytes(std::span<const GpuTextureMeta>(m_textureMetadata.data(), m_textureMetadata.size())),
+        "scene.textureMetadata",
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+    if (!buffer) {
+        core::Logger::error("SceneBase::build: failed to upload the texture-metadata table ({} rows)",
+                            m_textureMetadata.size() / kMaterialTextureSlots);
+        return buffer.error();
+    }
+    m_textureMetadataBuffer = std::move(*buffer);
+    return VK_SUCCESS;
+}
 std::expected<core::Buffer, VkResult> SceneBase::uploadStorageBuffer(const DeviceContext& ctx,
                                                                      const core::CommandPool& pool,
                                                                      std::span<const std::byte> data,

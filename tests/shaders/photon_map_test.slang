@@ -19,7 +19,7 @@ struct PhotonTestPush { PhotonTestBlock* blocks; };
 
 struct PhotonTestTextures : ISurfaceTextureSampler {
     float4 colors[8];
-    float4 sampleTex(uint idx, float2 uv) { return colors[idx]; }
+    float4 sampleTex(GpuMaterial mat, uint slot, TextureCoordinates c) { return colors[materialTextureSlot(mat, slot)]; }
 };
 
 
@@ -221,8 +221,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         tex.colors[0] = float4(.5, .25, 1.0, 1.0);
         tex.colors[1] = float4(.4, 0, 0, 1.0);
         tex.colors[2] = float4(0, 0, 0, .5);
-        float alpha = evalGeometryOpacity(mat, tex, float2(.25, .75));
-        block->result = float4(evalOpenPbrEmission(mat, tex, float2(.25, .75)) * alpha, 1.0);
+        float alpha = evalGeometryOpacity(mat, tex, textureCoordinatesWithoutObjectSpace(float2(.25, .75)));
+        block->result = float4(evalOpenPbrEmission(mat, tex, textureCoordinatesWithoutObjectSpace(float2(.25, .75))) * alpha, 1.0);
         return;
     }
     if (mode >= 22u) {

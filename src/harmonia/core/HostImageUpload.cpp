@@ -13,6 +13,9 @@ namespace harmonia::core {
 namespace {
 
 std::expected<HostImageUpload, VkResult> createSampler(const DeviceContext& ctx, const HostImageUploadDesc& desc) {
+    if (!desc.createSampler) {
+        return HostImageUpload{.image = Image{}, .sampler = UniqueSampler{}};
+    }
     const VkSamplerCreateInfo samplerInfo = makeSamplerCreateInfo(desc.sampler);
     VkSampler sampler = VK_NULL_HANDLE;
     if (const VkResult result = vkCreateSampler(ctx.device, &samplerInfo, nullptr, &sampler); result != VK_SUCCESS) {

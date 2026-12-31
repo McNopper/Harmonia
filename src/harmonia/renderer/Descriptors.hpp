@@ -31,7 +31,9 @@ class Descriptors {
     /// scene textures. Scene-type-agnostic so each renderer can build its own Scene and
     /// still reuse Harmonia's shared descriptor layout. core::Buffer bindings: 0=instances,
     /// 1=materials, 2=vertices, 3=indices, 5=lights, 7=emissive triangles,
-    /// 10=emissive power CDF; binding 4 = bindless texture array.
+    /// 10=emissive power CDF, 11=the texture-metadata table (`textureMeta`, the per-map UV
+    /// transform and projection; an empty buffer writes a null descriptor, which a scene without
+    /// texture metadata never reads); binding 4 = bindless texture array.
     VkResult updateSceneSet(const DeviceContext& ctx,
                             const core::Buffer& instanceBuffer,
                             const core::Buffer& materialBuffer,
@@ -40,7 +42,8 @@ class Descriptors {
                             const core::Buffer& lightBuffer,
                             const core::Buffer& emissiveTriangleBuffer,
                             const core::Buffer& emissiveCdfBuffer,
-                            std::span<const scene::Texture> textures);
+                            std::span<const scene::Texture> textures,
+                            const core::Buffer& textureMetadata = {});
     VkResult updateEnvMap(const DeviceContext& ctx, VkImageView view, VkSampler sampler);
     VkResult
     updateEnvImportance(const DeviceContext& ctx, const core::Buffer& marginalCdf, const core::Buffer& conditionalCdf);

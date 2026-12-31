@@ -1056,6 +1056,37 @@ TEST_F(SmsFixture, SmsTransportDomainMatchesSamplerBoundariesAndProposalMass) {
     EXPECT_EQ(outputs[20].x, 1.0F);
 }
 
+/// smsUntexturedOpaqueCaster reads every map slot: a smooth-glass caster with a texture bound in
+/// any of the twelve groups — in particular the groups 5–11 (slots 16–40) the predicate used to
+/// miss — is textured, so it is neither an untextured opaque caster nor an SMS glass caster; the
+/// caster and emitter predicates classify it conservatively (PT-owned) instead of treating its
+/// per-texel metalness, roughness or weights as constants.
+TEST_F(SmsFixture, SmsTransport_AnyTextureSlotMakesACasterTextured) {
+    struct Probe {
+        sm::float4 settings;
+        sm::uint4 modes;
+    };
+    static_assert(sizeof(Probe) == 32);
+    std::vector<Probe> inputs;
+    for (std::uint32_t slot = 0U; slot <= harmonia::kMaterialTextureSlots; ++slot) {
+        inputs.push_back(Probe{{1, 1, 0, 0}, {7U, slot, 0U, 0U}});
+    }
+    std::vector<sm::float4> outputs;
+    ASSERT_NO_FATAL_FAILURE((runCompute<Probe, sm::float4>(inputs, outputs, "sms_transport_test.spv")));
+    ASSERT_EQ(outputs.size(), inputs.size());
+    for (std::uint32_t slot = 0U; slot < harmonia::kMaterialTextureSlots; ++slot) {
+        SCOPED_TRACE("slot " + std::to_string(slot));
+        const sm::float4 out = outputs[slot];
+        EXPECT_EQ(out.z, 1.0F) << "a texture is bound";
+        EXPECT_EQ(out.x, 0.0F) << "not an untextured opaque caster";
+        EXPECT_EQ(out.y, 0.0F) << "not an SMS glass caster";
+    }
+    // The same caster without any texture: the bind of an out-of-range slot is ignored.
+    EXPECT_EQ(outputs[harmonia::kMaterialTextureSlots].z, 0.0F);
+    EXPECT_EQ(outputs[harmonia::kMaterialTextureSlots].x, 1.0F);
+    EXPECT_EQ(outputs[harmonia::kMaterialTextureSlots].y, 1.0F);
+}
+
 TEST_F(SmsFixture, SmsPartitionConditionalSeedsAndReciprocalNormalization) {
     struct Input {
         sm::uint4 grid;

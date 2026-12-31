@@ -5,7 +5,7 @@ import surface;
 /// Bindless index i returns colors[i]: a constant colour per texture.
 struct ConstantTextures : ISurfaceTextureSampler {
     float4 colors[64];
-    float4 sampleTex(uint idx, float2 uv) { return colors[idx]; }
+    float4 sampleTex(GpuMaterial mat, uint slot, TextureCoordinates c) { return colors[materialTextureSlot(mat, slot)]; }
 };
 
 struct InputMapsPush { float4* outputs; };
@@ -127,7 +127,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     float3 n = float3(0.0, 0.0, 1.0);
     float3 tangent = float3(1.0, 0.0, 0.0);
-    applyOpenPbrTextureMaps(mat, tex, n, n, n, tangent, float2(0.5, 0.5));
+    applyOpenPbrTextureMaps(mat, tex, n, n, n, tangent, textureCoordinatesWithoutObjectSpace(float2(0.5, 0.5)));
     uint o = mode * 16u;
     pc.outputs[o + 0u] = mat.baseColorWeight;
     pc.outputs[o + 1u] = mat.baseMetalnessDiffRough;

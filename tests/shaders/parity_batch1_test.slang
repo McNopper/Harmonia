@@ -70,7 +70,7 @@ GpuMaterial diffuseProbe() {
     mat.subsurfaceColorWeight = float4(1, 1, 1, 0);
     mat.coatColorWeight = float4(1, 1, 1, 0);
     mat.fuzzColorWeight = float4(1, 1, 1, 0);
-    mat.textureIndices = mat.textureIndices2 = mat.textureIndices3 = mat.textureIndices4 = kNoTexture.xxxx;
+    unbindAllTextureSlots(mat); // every slot, 0-40: the groups 5-11 are slots too
     mat.opacityFlagsPad = float4(1, 0, 0, 0);
     return mat;
 }

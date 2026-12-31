@@ -104,9 +104,11 @@ bool contribution(SmsWorkRecord work, SmsManifoldVertex root[2], uint count, out
     GpuMaterial receiverMat = SMS_MATERIALS[work.words[0].w];
     SMS_TEXTURE_SAMPLER tex;
     float3 wo = asfloat(work.words[4].xyz);
+    // The record carries the mesh UV and no object-space data: a receiver with a projected map
+    // is never captured (smsCapturePathReceiver), so the coordinates below resolve every map it has.
     SurfaceFrame f = applyOpenPbrTextureMaps(receiverMat, tex, wo, asfloat(work.words[1].xyz),
         asfloat(work.words[2].xyz), asfloat(work.words[3].xyz),
-        float2(asfloat(work.words[2].w), asfloat(work.words[3].w)));
+        textureCoordinatesWithoutObjectSpace(float2(asfloat(work.words[2].w), asfloat(work.words[3].w))));
     float3 wi = normalize(root[0].position - receiver);
     // Receiver NEE uses the same per-lobe effective BSDF as path tracing (no outer Chiang factor).
     float3 base = evalBSDF(receiverMat, wo, wi, f.normal, f.T, f.B, f.coatN, f.coatT, f.coatB, f.backface,

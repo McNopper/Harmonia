@@ -1,7 +1,10 @@
 #include "harmonia/scene/MaterialLibrary.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
+#include <utility>
 
 #include "aether/format/MaterialLibrary.hpp"
 #include "aether/types/MaterialDesc.hpp"
@@ -29,6 +32,41 @@ namespace {
     }
     return TextureColorSpace::Data;
 }
+
+/// Map Aether's wrap and filter tokens to Harmonia's samplers.
+[[nodiscard]] TextureAddressMode toHarmonia(aether::TextureWrap wrap) noexcept {
+    switch (wrap) {
+    case aether::TextureWrap::Repeat:
+        return TextureAddressMode::Repeat;
+    case aether::TextureWrap::Clamp:
+        return TextureAddressMode::Clamp;
+    case aether::TextureWrap::Border:
+        return TextureAddressMode::Border;
+    case aether::TextureWrap::Mirror:
+        return TextureAddressMode::Mirror;
+    }
+    return TextureAddressMode::Repeat;
+}
+
+[[nodiscard]] TextureFilter toHarmonia(aether::TextureFilter filter) noexcept {
+    return filter == aether::TextureFilter::Nearest ? TextureFilter::Nearest : TextureFilter::Linear;
+}
+
+[[nodiscard]] TextureProjection toHarmonia(aether::TextureProjection projection) noexcept {
+    switch (projection) {
+    case aether::TextureProjection::UV:
+        return TextureProjection::UV;
+    case aether::TextureProjection::Box:
+        return TextureProjection::Box;
+    case aether::TextureProjection::Sphere:
+        return TextureProjection::Sphere;
+    case aether::TextureProjection::Tube:
+        return TextureProjection::Tube;
+    }
+    return TextureProjection::UV;
+}
+
+constexpr float kDegreesToRadians = 0.017453292519943295F;
 
 // ── Build a GpuMaterial from a parsed OpenPBR MaterialDesc ─────────────────
 // Color values are converted from the material's declared (linear) input color
@@ -106,7 +144,8 @@ namespace {
     g.coatRoughAnisoIorDark = sm::float4{
         p.coat_roughness, p.coat_roughness_anisotropy, std::max(p.coat_ior, 1.0f), sm::saturate(p.coat_darkening)};
 
-    // Fuzz / sheen
+    // Fuzz / sheen. The other lanes of fuzzRoughPad are the texture-metadata row and the
+    // projection flag; withTextureMetadata sets them once the maps are known.
     g.fuzzColorWeight = sm::float4(cc(p.fuzz_color), p.fuzz_weight);
     g.fuzzRoughPad = sm::float4{sm::saturate(p.fuzz_roughness), 0.0f, 0.0f, 0.0f};
 
@@ -140,12 +179,107 @@ namespace {
             texturePath = local;
         }
     }
-    return MaterialLibrary::MaterialTextureRef{texturePath.string(), toHarmonia(r.colorSpace)};
+    MaterialLibrary::MaterialTextureRef ref;
+    ref.path = texturePath.string();
+    ref.colorSpace = toHarmonia(r.colorSpace);
+    ref.sampling = TextureSampling{
+        .addressU = toHarmonia(r.wrapU), .addressV = toHarmonia(r.wrapV), .filter = toHarmonia(r.filter)};
+    ref.uvScale = r.uvScale;
+    ref.uvRotation = r.uvRotation;
+    ref.uvTranslation = r.uvTranslation;
+    ref.projection = toHarmonia(r.projection);
+    return ref;
 }
+
+/// The texture-metadata row of a material's maps, in slot order (MaterialLibrary::textureRefSlots):
+/// one GpuTextureMeta per bound map from its UV transform and projection; the identity for an
+/// unbound map or one with the identity lookup. Appends the row to @p textureMetadata when any
+/// entry differs from the identity, and returns the material addressing it: fuzzRoughPad.y is the
+/// row plus one, fuzzRoughPad.z is 1 when any map projects (box, sphere, tube).
+[[nodiscard]] Material withTextureMetadata(Material&& material,
+                                           const MaterialLibrary::MaterialTextureRefs& refs,
+                                           std::vector<GpuTextureMeta>& textureMetadata) {
+    std::array<GpuTextureMeta, kMaterialTextureSlots> row;
+    bool anyMetadata = false;
+    bool anyProjection = false;
+    for (const auto& [slot, refMember] : MaterialLibrary::textureRefSlots()) {
+        const MaterialLibrary::MaterialTextureRef& ref = refs.*refMember;
+        if (ref.empty()) {
+            continue;
+        }
+        GpuTextureMeta& meta = row[slot];
+        const float radians = ref.uvRotation * kDegreesToRadians;
+        meta.uvScaleRotation = sm::float4{ref.uvScale.x, ref.uvScale.y, std::cos(radians), std::sin(radians)};
+        meta.uvTranslationProjection =
+            sm::float4{ref.uvTranslation.x, ref.uvTranslation.y, static_cast<float>(ref.projection), 0.0f};
+        anyMetadata = anyMetadata || !meta.isIdentity();
+        anyProjection = anyProjection || ref.projection != TextureProjection::UV;
+    }
+    if (!anyMetadata) {
+        return std::move(material); // no row: fuzzRoughPad.y stays 0, the identity lookup everywhere
+    }
+    GpuMaterial gpu = material.gpu();
+    gpu.fuzzRoughPad.y = static_cast<float>(textureMetadata.size() / kMaterialTextureSlots) + 1.0f;
+    gpu.fuzzRoughPad.z = anyProjection ? 1.0f : 0.0f;
+    textureMetadata.insert(textureMetadata.end(), row.begin(), row.end());
+    return Material::fromGpu(gpu, material.hasConstantRadiance());
+}
+
+/// One entry per bindless map slot, in slot order (TextureSlot): the member of MaterialTextureRefs
+/// that holds the map. The one place the slot-to-reference mapping lives.
+constexpr std::array<MaterialLibrary::TextureRefSlot, kMaterialTextureSlots> kTextureRefSlots{{
+    {0U, &MaterialLibrary::MaterialTextureRefs::base_color},
+    {1U, &MaterialLibrary::MaterialTextureRefs::normal},
+    {2U, &MaterialLibrary::MaterialTextureRefs::orm},
+    {3U, &MaterialLibrary::MaterialTextureRefs::emission},
+    {4U, &MaterialLibrary::MaterialTextureRefs::coat_normal},
+    {5U, &MaterialLibrary::MaterialTextureRefs::tangent},
+    {6U, &MaterialLibrary::MaterialTextureRefs::coat_tangent},
+    {7U, &MaterialLibrary::MaterialTextureRefs::opacity},
+    {8U, &MaterialLibrary::MaterialTextureRefs::coat_weight},
+    {9U, &MaterialLibrary::MaterialTextureRefs::transmission_weight},
+    {10U, &MaterialLibrary::MaterialTextureRefs::subsurface_color},
+    {11U, &MaterialLibrary::MaterialTextureRefs::subsurface_weight},
+    {12U, &MaterialLibrary::MaterialTextureRefs::transmission_color},
+    {13U, &MaterialLibrary::MaterialTextureRefs::transmission_scatter},
+    {14U, &MaterialLibrary::MaterialTextureRefs::emission_luminance},
+    {15U, &MaterialLibrary::MaterialTextureRefs::fuzz_weight},
+    {16U, &MaterialLibrary::MaterialTextureRefs::specular_roughness},
+    {17U, &MaterialLibrary::MaterialTextureRefs::base_metalness},
+    {18U, &MaterialLibrary::MaterialTextureRefs::base_weight},
+    {19U, &MaterialLibrary::MaterialTextureRefs::base_diffuse_roughness},
+    {20U, &MaterialLibrary::MaterialTextureRefs::specular_weight},
+    {21U, &MaterialLibrary::MaterialTextureRefs::specular_color},
+    {22U, &MaterialLibrary::MaterialTextureRefs::specular_roughness_anisotropy},
+    {23U, &MaterialLibrary::MaterialTextureRefs::specular_ior},
+    {24U, &MaterialLibrary::MaterialTextureRefs::transmission_depth},
+    {25U, &MaterialLibrary::MaterialTextureRefs::transmission_scatter_anisotropy},
+    {26U, &MaterialLibrary::MaterialTextureRefs::transmission_dispersion_scale},
+    {27U, &MaterialLibrary::MaterialTextureRefs::transmission_dispersion_abbe_number},
+    {28U, &MaterialLibrary::MaterialTextureRefs::subsurface_radius},
+    {29U, &MaterialLibrary::MaterialTextureRefs::subsurface_radius_scale},
+    {30U, &MaterialLibrary::MaterialTextureRefs::subsurface_scatter_anisotropy},
+    {31U, &MaterialLibrary::MaterialTextureRefs::coat_color},
+    {32U, &MaterialLibrary::MaterialTextureRefs::coat_roughness},
+    {33U, &MaterialLibrary::MaterialTextureRefs::coat_roughness_anisotropy},
+    {34U, &MaterialLibrary::MaterialTextureRefs::coat_ior},
+    {35U, &MaterialLibrary::MaterialTextureRefs::coat_darkening},
+    {36U, &MaterialLibrary::MaterialTextureRefs::fuzz_color},
+    {37U, &MaterialLibrary::MaterialTextureRefs::fuzz_roughness},
+    {38U, &MaterialLibrary::MaterialTextureRefs::thin_film_weight},
+    {39U, &MaterialLibrary::MaterialTextureRefs::thin_film_thickness},
+    {40U, &MaterialLibrary::MaterialTextureRefs::thin_film_ior},
+}};
+static_assert(kTextureRefSlots.size() == kMaterialTextureSlots);
+static_assert(kTextureRefSlots.back().first == kMaterialTextureSlots - 1U);
 
 } // namespace
 
 // ── MaterialLibrary ───────────────────────────────────────────────────────
+
+std::span<const MaterialLibrary::TextureRefSlot> MaterialLibrary::textureRefSlots() noexcept {
+    return kTextureRefSlots;
+}
 
 bool MaterialLibrary::load(const std::filesystem::path& path,
                            harmonia::utils::ColorSpace::WorkingColorSpace workingSpace) {
@@ -157,8 +291,6 @@ bool MaterialLibrary::load(const std::filesystem::path& path,
 
     const std::filesystem::path libraryDir = std::filesystem::absolute(path).lexically_normal().parent_path();
     for (const auto& [name, desc] : parsed.materials()) {
-        m_materials.insert_or_assign(name, buildMaterial(desc, workingSpace));
-
         MaterialTextureRefs refs;
         refs.base_color = toRef(desc.map_base_color, libraryDir);
         refs.normal = toRef(desc.map_geometry_normal, libraryDir);
@@ -204,6 +336,11 @@ bool MaterialLibrary::load(const std::filesystem::path& path,
         refs.thin_film_weight = toRef(desc.map_thin_film_weight, libraryDir);
         refs.thin_film_thickness = toRef(desc.map_thin_film_thickness, libraryDir);
         refs.thin_film_ior = toRef(desc.map_thin_film_ior, libraryDir);
+
+        // The material's texture-metadata row (the per-map UV transform and projection) while the
+        // references are at hand: the material addresses the row the loader hands to the scene.
+        Material material = withTextureMetadata(buildMaterial(desc, workingSpace), refs, m_textureMetadata);
+        m_materials.insert_or_assign(name, std::move(material));
         m_textureRefs.insert_or_assign(name, std::move(refs));
     }
 

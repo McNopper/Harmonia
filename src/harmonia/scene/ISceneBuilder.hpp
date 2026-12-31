@@ -125,6 +125,19 @@ class ISceneBuilder {
         static_cast<void>(subVertexOffset);
         static_cast<void>(subVertexCount);
     }
+
+    /// The scene's sampler cache: one VkSampler per distinct TextureSampling (wrap modes and
+    /// filter of a map), lent to the loader's textures. A builder that owns none returns null,
+    /// and a texture then creates and owns its sampler.
+    [[nodiscard]] virtual SamplerCache* samplerCache() noexcept { return nullptr; }
+
+    /// The scene's texture-metadata table (`textureMeta` of the shaders): rows of
+    /// `kMaterialTextureSlots` GpuTextureMeta, one per material whose maps carry a UV transform
+    /// or a projection; `GpuMaterial::fuzzRoughPad.y` addresses a material's row. Returns false
+    /// when the builder cannot hold the table and @p rows is not empty — the loader then fails the
+    /// load instead of handing the renderer materials that address a table which does not exist.
+    /// SceneBase stores the rows and uploads them in build().
+    virtual bool attachTextureMetadata(std::vector<GpuTextureMeta>&& rows) { return rows.empty(); }
 };
 
 } // namespace harmonia::scene

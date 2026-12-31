@@ -5,6 +5,7 @@
 #include <OpenImageIO/half.h>
 #include <OpenImageIO/imageio.h>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -31,18 +32,35 @@ constexpr VkPipelineStageFlags2 kSamplingStages = VK_PIPELINE_STAGE_2_FRAGMENT_S
                                                   VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
 constexpr VkAccessFlags2 kSamplingAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 
-/// The scene sampler shared by every texture: REPEAT x3 with anisotropy.
-[[nodiscard]] core::SamplerSpec sceneSamplerSpec(const DeviceContext& ctx) noexcept {
+/// The scene's anisotropy: the device limit, capped at 16 (every linear sampler of a scene).
+[[nodiscard]] float sceneMaxAnisotropy(const DeviceContext& ctx) noexcept {
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(ctx.physicalDevice, &props);
-    return core::SamplerSpec{
-        .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-        .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-        .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-        .anisotropyEnable = VK_TRUE,
-        .maxAnisotropy = std::min(16.0f, props.limits.maxSamplerAnisotropy),
-        .borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
-    };
+    return std::min(16.0f, props.limits.maxSamplerAnisotropy);
+}
+
+/// The sampler of a map: borrowed from @p samplers when the caller has a cache (one VkSampler per
+/// distinct sampling), else created and owned by the upload. Returns the spec every path needs for
+/// the format check, whether a sampler is created, and the borrowed handle.
+struct SamplerChoice {
+    core::SamplerSpec spec{};
+    bool create{};
+    VkSampler borrowed{VK_NULL_HANDLE};
+};
+
+[[nodiscard]] std::expected<SamplerChoice, VkResult> chooseSampler(const DeviceContext& ctx,
+                                                                   std::string_view name,
+                                                                   const TextureSampling& sampling,
+                                                                   SamplerCache* samplers) {
+    SamplerChoice choice{.spec = samplerSpec(sampling, sceneMaxAnisotropy(ctx)), .create = samplers == nullptr};
+    if (samplers != nullptr) {
+        auto borrowed = samplers->get(ctx, sampling, name);
+        if (!borrowed) {
+            return std::unexpected(borrowed.error());
+        }
+        choice.borrowed = *borrowed;
+    }
+    return choice;
 }
 
 /// Colour data whose primaries equal the working space needs no primaries conversion.
@@ -89,17 +107,56 @@ toWorkingColor(sm::float3 color, TextureColorSpace colorSpace, WorkingColorSpace
 
 } // namespace
 
-/// Adopts an uploaded image as a Texture and names the sampler.
-Texture Texture::adoptUpload(core::HostImageUpload&& uploaded, const DeviceContext& ctx, const std::string& name) {
+std::size_t SamplerCache::size() const noexcept {
+    std::size_t count = 0;
+    for (const core::UniqueSampler& sampler : m_samplers) {
+        count += sampler.get() != VK_NULL_HANDLE ? 1U : 0U;
+    }
+    return count;
+}
+
+std::expected<VkSampler, VkResult>
+SamplerCache::get(const DeviceContext& ctx, const TextureSampling& sampling, std::string_view debugName) {
+    core::UniqueSampler& entry = m_samplers[sampling.cacheIndex()];
+    if (entry.get() == VK_NULL_HANDLE) {
+        const VkSamplerCreateInfo info = core::makeSamplerCreateInfo(samplerSpec(sampling, sceneMaxAnisotropy(ctx)));
+        VkSampler sampler = VK_NULL_HANDLE;
+        if (const VkResult result = vkCreateSampler(ctx.device, &info, nullptr, &sampler); result != VK_SUCCESS) {
+            return std::unexpected(result);
+        }
+        entry = core::UniqueSampler{ctx.device, sampler};
+        if (!debugName.empty()) {
+            static constexpr std::array<const char*, 4> kModes{"repeat", "clamp", "border", "mirror"};
+            const std::string name = std::string(debugName) + ".sampler." +
+                                     kModes[static_cast<std::size_t>(sampling.addressU)] + "." +
+                                     kModes[static_cast<std::size_t>(sampling.addressV)] +
+                                     (sampling.filter == TextureFilter::Linear ? ".linear" : ".nearest");
+            ctx.setDebugName(VK_OBJECT_TYPE_SAMPLER, sampler, name.c_str());
+        }
+    }
+    return entry.get();
+}
+
+/// Adopts an uploaded image as a Texture and names the sampler it owns.
+Texture Texture::adoptUpload(core::HostImageUpload&& uploaded,
+                             const DeviceContext& ctx,
+                             const std::string& name,
+                             const TextureSampling& sampling,
+                             VkSampler borrowed) {
     Texture texture;
     texture.m_image = std::move(uploaded.image);
     texture.m_width = texture.m_image.extent().width;
     texture.m_height = texture.m_image.extent().height;
     texture.m_mipLevels = texture.m_image.mipLevels(); // PERF8: full chain when blit-capable
-    texture.m_sampler = std::move(uploaded.sampler);
-
-    if (!name.empty()) {
-        ctx.setDebugName(VK_OBJECT_TYPE_SAMPLER, texture.m_sampler.get(), std::string(name).append(".sampler").c_str());
+    texture.m_sampling = sampling;
+    if (borrowed != VK_NULL_HANDLE) {
+        texture.m_borrowedSampler = borrowed; // the cache names its samplers
+    } else {
+        texture.m_ownedSampler = std::move(uploaded.sampler);
+        if (!name.empty()) {
+            ctx.setDebugName(
+                VK_OBJECT_TYPE_SAMPLER, texture.m_ownedSampler.get(), std::string(name).append(".sampler").c_str());
+        }
     }
     return texture;
 }
@@ -110,14 +167,17 @@ namespace {
 /// and never decoded. Nothing can be converted afterwards, so every colour conversion the
 /// PNG/TIFF path does on the CPU is rejected instead. The one conversion that a compressed
 /// format can represent is the sRGB decode, done by the hardware through the *_SRGB
-/// variant of the format, and only when the scene asks for it.
+/// variant of the format, and only when the scene asks for it. `sampler` is the map's sampler
+/// spec (the format check reads its filtering); `createSampler` says whether the upload creates it.
 [[nodiscard]] std::expected<core::HostImageUpload, VkResult> loadDds(const DeviceContext& ctx,
                                                                      const core::CommandPool& cmdPool,
                                                                      const std::filesystem::path& path,
                                                                      const std::string& pathStr,
                                                                      const std::string& name,
                                                                      TextureColorSpace colorSpace,
-                                                                     WorkingColorSpace workingSpace) {
+                                                                     WorkingColorSpace workingSpace,
+                                                                     const core::SamplerSpec& sampler,
+                                                                     bool createSampler) {
     auto dds = core::DdsImage::loadFromFile(path);
     if (!dds) {
         core::Logger::error(
@@ -172,7 +232,8 @@ namespace {
                                               .finalStages = kSamplingStages,
                                               .finalAccess = kSamplingAccess,
                                               .name = name,
-                                              .sampler = sceneSamplerSpec(ctx),
+                                              .sampler = sampler,
+                                              .createSampler = createSampler,
                                               .mips = mips,
                                           });
     if (!uploaded) {
@@ -193,7 +254,16 @@ std::expected<Texture, VkResult> Texture::create(const DeviceContext& ctx,
                                                  std::uint32_t height,
                                                  std::string_view name,
                                                  bool generateMipChain) {
-    return createWithFormat(ctx, cmdPool, pixels, width, height, VK_FORMAT_R8G8B8A8_UNORM, name, generateMipChain);
+    return createWithFormat(ctx,
+                            cmdPool,
+                            pixels,
+                            width,
+                            height,
+                            VK_FORMAT_R8G8B8A8_UNORM,
+                            name,
+                            generateMipChain,
+                            TextureSampling{},
+                            nullptr);
 }
 
 std::expected<Texture, VkResult> Texture::createWithFormat(const DeviceContext& ctx,
@@ -203,7 +273,9 @@ std::expected<Texture, VkResult> Texture::createWithFormat(const DeviceContext& 
                                                            std::uint32_t height,
                                                            VkFormat format,
                                                            std::string_view name,
-                                                           bool generateMipChain) {
+                                                           bool generateMipChain,
+                                                           const TextureSampling& sampling,
+                                                           SamplerCache* samplers) {
     if (width == 0 || height == 0 || pixels.empty()) {
         return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
     }
@@ -211,7 +283,12 @@ std::expected<Texture, VkResult> Texture::createWithFormat(const DeviceContext& 
     // Vulkan 1.4 hostImageCopy: stream host pixels straight into the (optimal-tiling) image
     // with vkCopyMemoryToImage - no staging buffer, no device-side copy (shared helper).
     // Layout path: UNDEFINED -> GENERAL (queue), host copy into GENERAL,
-    // GENERAL -> SHADER_READ_ONLY (queue). Sampler is REPEAT x3 with anisotropy.
+    // GENERAL -> SHADER_READ_ONLY (queue). The sampler follows the map's sampling: borrowed from
+    // the caller's cache, or the upload's own.
+    auto choice = chooseSampler(ctx, name, sampling, samplers);
+    if (!choice) {
+        return std::unexpected(choice.error());
+    }
     auto uploaded = core::uploadHostImage(ctx,
                                           cmdPool,
                                           core::HostImageUploadDesc{
@@ -221,14 +298,15 @@ std::expected<Texture, VkResult> Texture::createWithFormat(const DeviceContext& 
                                               .finalStages = kSamplingStages,
                                               .finalAccess = kSamplingAccess,
                                               .name = name,
-                                              .sampler = sceneSamplerSpec(ctx),
+                                              .sampler = choice->spec,
+                                              .createSampler = choice->create,
                                               .generateMips = generateMipChain,
                                           });
     if (!uploaded) {
         return std::unexpected(uploaded.error());
     }
 
-    return Texture::adoptUpload(std::move(*uploaded), ctx, std::string(name));
+    return Texture::adoptUpload(std::move(*uploaded), ctx, std::string(name), sampling, choice->borrowed);
 }
 
 std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
@@ -237,17 +315,24 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
                                                        TextureColorSpace colorSpace,
                                                        harmonia::utils::ColorSpace::WorkingColorSpace workingSpace,
                                                        std::string_view name,
-                                                       bool generateMipChain) {
+                                                       bool generateMipChain,
+                                                       const TextureSampling& sampling,
+                                                       SamplerCache* samplers) {
     const std::string pathStr = path.string();
     const std::string textureName = name.empty() ? path.filename().string() : std::string(name);
 
     // DDS is block-compressed: its blocks are uploaded undecoded (no OIIO).
     if (isDdsPath(path)) {
-        auto uploaded = loadDds(ctx, cmdPool, path, pathStr, textureName, colorSpace, workingSpace);
+        auto choice = chooseSampler(ctx, textureName, sampling, samplers);
+        if (!choice) {
+            return std::unexpected(choice.error());
+        }
+        auto uploaded =
+            loadDds(ctx, cmdPool, path, pathStr, textureName, colorSpace, workingSpace, choice->spec, choice->create);
         if (!uploaded) {
             return std::unexpected(uploaded.error());
         }
-        return Texture::adoptUpload(std::move(*uploaded), ctx, textureName);
+        return Texture::adoptUpload(std::move(*uploaded), ctx, textureName, sampling, choice->borrowed);
     }
 
     // Disable OIIO automatic color management — Harmonia handles all color
@@ -300,7 +385,9 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
                                 static_cast<std::uint32_t>(h),
                                 VK_FORMAT_R16G16B16A16_UNORM,
                                 textureName,
-                                generateMipChain);
+                                generateMipChain,
+                                sampling,
+                                samplers);
     }
 
     // Half/float sources, and 16-bit colors that need a transfer-function or primaries
@@ -342,7 +429,9 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
                                 static_cast<std::uint32_t>(h),
                                 VK_FORMAT_R16G16B16A16_SFLOAT,
                                 textureName,
-                                generateMipChain);
+                                generateMipChain,
+                                sampling,
+                                samplers);
     }
 
     // Pre-fill with 0xFF so any missing channels default to opaque/white.
@@ -379,13 +468,16 @@ std::expected<Texture, VkResult> Texture::loadFromFile(const DeviceContext& ctx,
     }
 
     const auto bytes = std::as_bytes(std::span<const std::uint8_t>(converted));
-    return create(ctx,
-                  cmdPool,
-                  bytes,
-                  static_cast<std::uint32_t>(w),
-                  static_cast<std::uint32_t>(h),
-                  textureName,
-                  generateMipChain);
+    return createWithFormat(ctx,
+                            cmdPool,
+                            bytes,
+                            static_cast<std::uint32_t>(w),
+                            static_cast<std::uint32_t>(h),
+                            VK_FORMAT_R8G8B8A8_UNORM,
+                            textureName,
+                            generateMipChain,
+                            sampling,
+                            samplers);
 }
 
 } // namespace harmonia::scene

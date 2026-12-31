@@ -237,6 +237,13 @@ class SceneBase : public ISceneBuilder {
     // ── Accessors (read-only) ────────────────────────────────────────────────
 
     [[nodiscard]] const std::vector<Texture>& textures() const noexcept { return m_textures; }
+    /// The scene's sampler cache: one VkSampler per distinct TextureSampling, shared by the
+    /// scene's textures. Lives as long as the scene; outlives every texture that borrowed from it.
+    [[nodiscard]] const SamplerCache& samplers() const noexcept { return m_samplerCache; }
+    /// The texture-metadata table on the GPU (binding `textureMeta` of the shaders): empty when no
+    /// material of the scene has texture metadata, a null descriptor then.
+    [[nodiscard]] const core::Buffer& textureMetadataBuffer() const noexcept { return m_textureMetadataBuffer; }
+    [[nodiscard]] std::span<const GpuTextureMeta> textureMetadata() const noexcept { return m_textureMetadata; }
     [[nodiscard]] const std::vector<std::unique_ptr<Geometry>>& meshes() const noexcept { return m_meshes; }
     [[nodiscard]] const std::vector<InstanceRecord>& instances() const noexcept { return m_instances; }
 
@@ -264,6 +271,16 @@ class SceneBase : public ISceneBuilder {
 
     /// ANI2 seam (ISceneBuilder): stores the parsed animated-scene source.
     void attachAnimation(aether::SceneDesc&& desc, const std::vector<std::uint32_t>& instanceToDesc) override;
+
+    /// The scene's sampler cache (ISceneBuilder seam): the loader's textures borrow their
+    /// samplers from it.
+    [[nodiscard]] SamplerCache* samplerCache() noexcept override { return &m_samplerCache; }
+
+    /// Stores the texture-metadata table the loader built (ISceneBuilder seam); build() uploads it.
+    bool attachTextureMetadata(std::vector<GpuTextureMeta>&& rows) override;
+
+    /// Uploads the texture-metadata table (called by build). No-op without rows.
+    [[nodiscard]] VkResult buildTextureMetadataBuffer(const DeviceContext& ctx, const core::CommandPool& pool);
 
     /// ANI4 seam (ISceneBuilder): marks mesh @p meshIndex per-frame deformed so
     /// its BLAS builds with ALLOW_UPDATE (the loader calls this per covered
@@ -303,6 +320,12 @@ class SceneBase : public ISceneBuilder {
     std::vector<InstanceRecord> m_instances;         ///< placements referencing m_meshes
     std::vector<std::unique_ptr<Light>> m_lights;
     std::vector<Texture> m_textures;
+    /// One VkSampler per distinct TextureSampling of the scene's textures; outlives them all.
+    SamplerCache m_samplerCache;
+    /// The texture-metadata table: rows of kMaterialTextureSlots GpuTextureMeta, uploaded by
+    /// build() into m_textureMetadataBuffer (empty when no material has texture metadata).
+    std::vector<GpuTextureMeta> m_textureMetadata;
+    core::Buffer m_textureMetadataBuffer{};
     /// Parsed OMM assets. A deque, not a vector: `addOpacityMicromap` hands out
     /// references into these and meshes keep `OpacityMicromapGroup*` pointers
     /// into them until `buildBlas`, so the storage must never reallocate.

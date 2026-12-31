@@ -8,9 +8,9 @@ import medium_walk;
 __exported import sms_solver;
 
 bool smsUntexturedOpaqueCaster(GpuMaterial mat) {
-    return mat.opacityFlagsPad.x == 1.0 && all(mat.textureIndices == kNoTexture.xxxx) &&
-        all(mat.textureIndices2 == kNoTexture.xxxx) && all(mat.textureIndices3 == kNoTexture.xxxx) &&
-        all(mat.textureIndices4 == kNoTexture.xxxx);
+    // Every map slot (all twelve textureIndices groups): a caster whose metalness, roughness,
+    // weight or any other input varies per texel has no constant delta response.
+    return mat.opacityFlagsPad.x == 1.0 && !hasAnyTextureSlot(mat);
 }
 
 bool smsNonEmissive(GpuMaterial mat) {

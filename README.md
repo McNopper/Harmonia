@@ -503,6 +503,16 @@ The tests and their fixtures are described in `tests/assets/dds/README.md`.
 
 - Loads the material libraries and converts their colors into the scene's working color
   space.
+- Binds the sampler of every map from the scene's sampler cache (`SamplerCache` in
+  `src/harmonia/scene/Texture.hpp`): one `VkSampler` per distinct wrap modes and filter — at
+  most 4 × 4 × 2 of them — created on first use and shared by every map with that sampling
+  ([Aether README, Texture metadata](https://github.com/McNopper/Aether/blob/main/README.md#texture-metadata)). A texture is bound once per image, color space and
+  sampling, so the same image under two wrap modes is two textures sharing one image file.
+- Collects the per-map UV transform and projection of every material into the scene's
+  texture-metadata table (rows of `GpuTextureMeta`, uploaded by `SceneBase::build` as the
+  shaders' `textureMeta`) and hands it to the scene through
+  `ISceneBuilder::attachTextureMetadata`; a builder that cannot hold it refuses a scene that
+  uses it, before any material reaches it.
 - Reads the working color space from `[render] working_color_space`.
   `lin_rec2020_scene` (the default), `lin_rec709_scene`, and `lin_ap1_scene`
   (ACEScg) are accepted; any other value stops the scene load.
@@ -692,6 +702,58 @@ tier, which picks a level from the ray footprint, is on in the interactive windo
 is the first row of an image file and nothing flips the image; the bitangent of the normal-map
 frame is N × T, so the +Y of a normal map points toward the last row of the file. A vertex
 without texture coordinates samples at (0, 0).
+
+**Texture metadata.** Every map carries its lookup metadata from the Aether format
+(`map_X_uv_scale`, `_uv_rotation`, `_uv_translation`, `_wrap_u`, `_wrap_v`, `_filter`,
+`_projection`; Aether README, Texture metadata), and every renderer resolves it the same way:
+
+- *Sampler.* The wrap modes and the filter select the `VkSampler` the map is sampled with. The
+  scene's `SamplerCache` holds one per distinct (`wrap_u`, `wrap_v`, `filter`) — created once,
+  lent to every texture of that sampling, owned by the scene (`SceneBase::samplers()`), outliving
+  the textures. The default (`repeat`, `repeat`, `linear`) is exactly the sampler every texture
+  had before: REPEAT on both axes, bilinear magnification and minification, linear mipmaps,
+  anisotropy `min(16, maxSamplerAnisotropy)`, so a scene without metadata renders byte-identically.
+  `clamp` is `CLAMP_TO_EDGE`, `border` is `CLAMP_TO_BORDER` with a transparent black border,
+  `mirror` is `MIRRORED_REPEAT`. `nearest` is one texel: nearest magnification, minification and
+  mip level, no anisotropy. The sampler rides in the bindless combined image sampler each
+  renderer already binds, so no sampler index is carried in the material.
+- *Texture coordinates.* `textureCoordinates` (`shaders/gpu_types.slang`) evaluates, in this
+  order, the projection of the hit — `uv` is the mesh texture coordinate; `box`, `sphere` and
+  `tube` build the coordinates from the hit's position and geometric normal in the object space
+  of the instance, with the formulas of the Aether README — then the UV transform
+  `p' = translation + Rot(rotation) · (scale · p)`, rotation counter-clockwise in UV space by
+  `uv_rotation` degrees (the host stores cos and sin). The identity returns the projected
+  coordinates untouched, bit for bit. Every consumer of the shared texture-map population passes
+  a `TextureCoordinates` (mesh UV, object-space position, object-space normal): Hyperion's
+  closest hit, photon closest hit, shadow any-hit and photon sources, Theia's GI pass and its
+  shadow-traversal opacity; `reconstructTriangleObjectGeometry` (`shaders/surface.slang`) derives
+  the object-space half from the object-space vertices, so both renderers agree.
+- *Layout.* `GpuMaterial` has no room for 41 maps of seven values, so the transform and the
+  projection live in a separate table: `GpuTextureMeta`, 32 bytes per (material, slot)
+  (`uvScaleRotation` = scale, cos, sin | `uvTranslationProjection` = translation, projection), one
+  row of `kMaterialTextureSlots` entries per material that has any non-identity entry, appended
+  as the library loads the materials. `GpuMaterial::fuzzRoughPad.y` holds the material's row plus
+  one (0, the zero-initialized value: no row, every map uses the identity and no table read
+  happens); `fuzzRoughPad.z` is 1 when any map projects. A scene without metadata has no table
+  (a null descriptor). Bindings: Hyperion set 1 binding 11 (`Hyperion/shaders/common.slang`, written by
+  `Descriptors::updateSceneSet`); Theia GI set 0 binding 22, the layout's reserved slot
+  (`Theia/shaders/gi.comp.slang` and the SMS scene
+  adapter, written by `GiPass`). `sizeof(GpuMaterial)` stays 496 in C++ and Slang.
+- *Paths without object-space data.* The SMS work record carries none: a receiver whose maps
+  project (fuzzRoughPad.z) is not captured by `smsCapturePathReceiver` and stays PT-owned, and
+  the compute pass passes `textureCoordinatesWithoutObjectSpace`, which makes any projection but
+  `uv` NaN — never the untransformed mesh coordinates. Theia's ReSTIR reconnection shifts rebuild
+  a vertex from a record without object-space data and fall back to the full replay for such a
+  material. Hyperion's photon sources refuse a sphere emitter whose material projects (the sphere
+  record has no object-space frame). Theia's forward pass reads the samplers (wrap and filter)
+  but ignores the transform and the projection until the forward-pass package wires them.
+- *Tests.* `tests/component/test_texture_coordinates.cpp` runs the shipped shader function on
+  the cases of `tests/fixtures/texture_coordinates_oracle.inc`, generated by
+  `tools/texture_coordinates_oracle.py` — an independent Python reference written from Cycles'
+  Blender-space formulas, which proves the Blender → Aether axis conversion and is itself a
+  ctest (`test_texture_coordinates_oracle`). `tests/component/test_sampler_cache.cpp` pins the cache (one sampler
+  per sampling, reuse, the default spec), `tests/component/test_texture_metadata_scene.cpp` loads a material with
+  every metadata key and checks its textures, samplers and table row.
 
 Textured emissive materials are the one special case of light sampling: no constant radiance
 stands for a texture, so they are excluded from constant-radiance NEE and their textured

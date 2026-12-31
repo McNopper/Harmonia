@@ -14,15 +14,60 @@
 //
 // Texture sampling is abstracted behind ISurfaceTextureSampler because the renderers bind
 // bindless textures differently (Hyperion: combined-image-sampler arrays in RT stages; Theia:
-// Sampler2D arrays in compute). Position / shadowPos / mat / wo stay renderer-supplied (the
-// caller maps the returned SurfaceFrame onto its SurfaceHit).
+// Sampler2D arrays in compute). A sample is taken per map slot of the material, at a
+// TextureCoordinates: the implementation resolves the slot's bindless index and its per-map
+// texture metadata (the UV transform and the projection, gpu_types.slang) and samples there, so
+// every renderer applies the Aether `<map>_uv_*` / `<map>_projection` keys the same way.
+// Position / shadowPos / mat / wo stay renderer-supplied (the caller maps the returned
+// SurfaceFrame onto its SurfaceHit).
 
-import common;       // GpuMaterial, kNoTexture
+import common;       // GpuMaterial, kNoTexture, GpuTextureMeta, TextureCoordinates, textureCoordinates
 import math;         // buildTBN
 
-/// Bindless-texture fetch abstraction (mip 0; secondary/GI hits carry no pixel footprint).
+/// Map-slot texture fetch abstraction (mip 0; secondary/GI hits carry no pixel footprint).
+/// Samples map slot `slot` of `mat` at the texture coordinates `c`: the slot's bindless index
+/// (`materialTextureSlot`), the slot's metadata (`materialTextureMeta`), the lookup coordinates
+/// (`textureCoordinates`), then the fetch.
 interface ISurfaceTextureSampler {
-    float4 sampleTex(uint idx, float2 uv);
+    float4 sampleTex(GpuMaterial mat, uint slot, TextureCoordinates c);
+}
+
+/// The texture coordinates of a site that has no object-space data (the SMS work record). The uv
+/// projection needs none and is unaffected; any other projection then yields NaN coordinates — a
+/// material with such a map is never handed a site like this (smsCapturePathReceiver keeps it
+/// PT-owned) — never its mesh coordinates untransformed.
+TextureCoordinates textureCoordinatesWithoutObjectSpace(float2 uv) {
+    TextureCoordinates c;
+    c.uv = uv;
+    c.objectPosition = asfloat(0x7FC00000u).xxx; // quiet NaN
+    c.objectNormal = asfloat(0x7FC00000u).xxx;
+    return c;
+}
+
+/// Triangle geometry in the object space of the instance, shared by both renderers' hit shaders:
+/// the hit position and the outward geometric normal, from the object-space triangle positions
+/// and the barycentric weights. The box, sphere and tube projections read these.
+struct TriangleObjectGeometry {
+    float3 position;
+    float3 normal;
+};
+
+TriangleObjectGeometry reconstructTriangleObjectGeometry(float3 p0, float3 p1, float3 p2, float3 bary)
+{
+    TriangleObjectGeometry g;
+    g.position = p0 * bary.x + p1 * bary.y + p2 * bary.z;
+    g.normal = normalize(cross(p1 - p0, p2 - p0));
+    return g;
+}
+
+/// The texture coordinates of a triangle hit from its object-space geometry and its mesh UV.
+TextureCoordinates triangleTextureCoordinates(TriangleObjectGeometry object, float2 uv)
+{
+    TextureCoordinates c;
+    c.uv = uv;
+    c.objectPosition = object.position;
+    c.objectNormal = object.normal;
+    return c;
 }
 
 /// Triangle-geometry reconstruction shared by both renderers' hit shaders. Given the
@@ -102,31 +147,31 @@ bool hasPositiveFrontFaceEmission(GpuMaterial mat, float3 wo, float3 geoNormal)
 /// the rasterizer's alpha cutout. An opacity micromap only lets traversal skip
 /// re-deriving it where the answer is provably uniform over a microtriangle —
 /// it never replaces this function.
-float evalGeometryOpacity(GpuMaterial mat, ISurfaceTextureSampler tex, float2 uv)
+float evalGeometryOpacity(GpuMaterial mat, ISurfaceTextureSampler tex, TextureCoordinates c)
 {
     float alpha = saturate(mat.opacityFlagsPad.x);
     if (mat.textureIndices2.w != kNoTexture) {
-        alpha *= saturate(tex.sampleTex(mat.textureIndices2.w, uv).a);
+        alpha *= saturate(tex.sampleTex(mat, kSlotGeometryOpacity, c).a);
     }
     return alpha;
 }
 
 /// Apply the two OpenPBR emission maps in place. Shared by camera hits and photon source points.
-void applyOpenPbrEmissionMaps(inout GpuMaterial mat, ISurfaceTextureSampler tex, float2 uv)
+void applyOpenPbrEmissionMaps(inout GpuMaterial mat, ISurfaceTextureSampler tex, TextureCoordinates c)
 {
     if (mat.textureIndices.w != kNoTexture) {
-        mat.emissionColorLum.xyz *= tex.sampleTex(mat.textureIndices.w, uv).rgb;
+        mat.emissionColorLum.xyz *= tex.sampleTex(mat, kSlotEmissionColor, c).rgb;
     }
     if (mat.textureIndices4.z != kNoTexture) {
-        mat.emissionColorLum.w *= max(tex.sampleTex(mat.textureIndices4.z, uv).r, 0.0);
+        mat.emissionColorLum.w *= max(tex.sampleTex(mat, kSlotEmissionLuminance, c).r, 0.0);
     }
 }
 
 /// Resolve the OpenPBR emission distribution at a texture coordinate without requiring a surface
 /// hit. Photon source sampling uses this for both constant and textured geometry.
-float3 evalOpenPbrEmission(GpuMaterial mat, ISurfaceTextureSampler tex, float2 uv)
+float3 evalOpenPbrEmission(GpuMaterial mat, ISurfaceTextureSampler tex, TextureCoordinates c)
 {
-    applyOpenPbrEmissionMaps(mat, tex, uv);
+    applyOpenPbrEmissionMaps(mat, tex, c);
     return max(mat.emissionColorLum.xyz, 0.0.xxx) * max(mat.emissionColorLum.w, 0.0);
 }
 
@@ -261,26 +306,24 @@ void applyOpenPbrFloatMap(inout GpuMaterial mat, uint slot, float v)
 /// map_base_metalness (slots 16, 17) still replace the ORM channel they name when both are bound.
 /// The emission maps are a product and stay in applyOpenPbrEmissionMaps (shared with the photon
 /// sources); the frame maps and the opacity mask are resolved by applyOpenPbrTextureMaps.
-void applyOpenPbrValueMaps(inout GpuMaterial mat, ISurfaceTextureSampler tex, float2 uv)
+void applyOpenPbrValueMaps(inout GpuMaterial mat, ISurfaceTextureSampler tex, TextureCoordinates c)
 {
     for (uint i = 0u; i < kColorMapCount; ++i) {
         uint slot = kColorMapSlots[i];
-        uint idx = materialTextureSlot(mat, slot);
-        if (idx != kNoTexture) {
-            applyOpenPbrColorMap(mat, slot, tex.sampleTex(idx, uv).rgb);
+        if (materialTextureSlot(mat, slot) != kNoTexture) {
+            applyOpenPbrColorMap(mat, slot, tex.sampleTex(mat, slot, c).rgb);
         }
     }
     // [2] ORM: G = specular_roughness, B = base_metalness.
     if (mat.textureIndices.z != kNoTexture) {
-        float3 orm = tex.sampleTex(mat.textureIndices.z, uv).rgb;
+        float3 orm = tex.sampleTex(mat, kSlotOrm, c).rgb;
         mat.specularRoughAnisoIor.x = orm.g;   // specular_roughness
         mat.baseMetalnessDiffRough.x = orm.b;  // base_metalness
     }
     for (uint i = 0u; i < kFloatMapCount; ++i) {
         uint slot = kFloatMapSlots[i];
-        uint idx = materialTextureSlot(mat, slot);
-        if (idx != kNoTexture) {
-            applyOpenPbrFloatMap(mat, slot, openPbrMapScalar(tex.sampleTex(idx, uv).r, kFloatMapRanges[i], kFloatMapScales[i]));
+        if (materialTextureSlot(mat, slot) != kNoTexture) {
+            applyOpenPbrFloatMap(mat, slot, openPbrMapScalar(tex.sampleTex(mat, slot, c).r, kFloatMapRanges[i], kFloatMapScales[i]));
         }
     }
 }
@@ -288,21 +331,22 @@ void applyOpenPbrValueMaps(inout GpuMaterial mat, ISurfaceTextureSampler tex, fl
 /// Apply the OpenPBR texture maps to @p mat and the raw hit normals/tangent, returning the
 /// resolved shading frame. `wo` is the outgoing direction (toward the camera/previous vertex);
 /// `rawShadingNormal` / `rawGeoNormal` are the pre-flip hit normals; `tangent` is the UV-aligned
-/// surface tangent. The material is mutated in place (every value map, emission, opacity).
+/// surface tangent; `c` the texture coordinates of the hit (mesh UV and object-space data). The
+/// material is mutated in place (every value map, emission, opacity).
 SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
                                      ISurfaceTextureSampler tex,
                                      float3 wo,
                                      float3 rawShadingNormal,
                                      float3 rawGeoNormal,
                                      float3 tangent,
-                                     float2 uv)
+                                     TextureCoordinates c)
 {
-    applyOpenPbrValueMaps(mat, tex, uv);
-    applyOpenPbrEmissionMaps(mat, tex, uv);
+    applyOpenPbrValueMaps(mat, tex, c);
+    applyOpenPbrEmissionMaps(mat, tex, c);
     // [7] map_geometry_opacity — fold the textured mask into the material's presence
     // weight so every downstream reader of opacityFlagsPad.x (the estimator's
     // pass-through gate) sees the resolved α.
-    mat.opacityFlagsPad.x = evalGeometryOpacity(mat, tex, uv);
+    mat.opacityFlagsPad.x = evalGeometryOpacity(mat, tex, c);
 
     // OpenPBR's geometry_normal (world space) replaces the shading normal when it is authored; the
     // zero vector is the specification's default, the unperturbed normal. Like the mesh normal, an
@@ -316,7 +360,7 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
 
     // [1] normal map — perturb the shading normal in a UV-aligned tangent frame.
     if (mat.textureIndices.y != kNoTexture) {
-        float3 nTex = tex.sampleTex(mat.textureIndices.y, uv).xyz * 2.0 - 1.0;
+        float3 nTex = tex.sampleTex(mat, kSlotGeometryNormal, c).xyz * 2.0 - 1.0;
         float3 Tt = tangent - N * dot(N, tangent);
         if (dot(Tt, Tt) > 1.0e-12) {
             Tt = normalize(Tt);
@@ -337,7 +381,7 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
     // [5] geometry_tangent — reorient the anisotropy frame. The map stores a tangent
     // direction (xy) in the UV-aligned tangent plane; rotate T/B accordingly.
     if (mat.textureIndices2.y != kNoTexture) {
-        float2 tDir = tex.sampleTex(mat.textureIndices2.y, uv).xy * 2.0 - 1.0;
+        float2 tDir = tex.sampleTex(mat, kSlotGeometryTangent, c).xy * 2.0 - 1.0;
         float3 Tuv = tangent - N * dot(N, tangent);
         if (dot(Tuv, Tuv) > 1.0e-12 && dot(tDir, tDir) > 1.0e-12) {
             Tuv = normalize(Tuv);
@@ -362,7 +406,7 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
         coatN = -coatN;
     }
     if (mat.textureIndices2.x != kNoTexture) {
-        float3 nTex = tex.sampleTex(mat.textureIndices2.x, uv).xyz * 2.0 - 1.0;
+        float3 nTex = tex.sampleTex(mat, kSlotGeometryCoatNormal, c).xyz * 2.0 - 1.0;
         float3 Tt = tangent - N * dot(N, tangent);
         if (dot(Tt, Tt) > 1.0e-12) {
             Tt = normalize(Tt);
@@ -376,7 +420,7 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
     const bool authoredCoatTangent = dot(mat.geometryCoatTangent.xyz, mat.geometryCoatTangent.xyz) > 0.0;
     buildAnisotropyFrame(coatN, authoredCoatTangent ? mat.geometryCoatTangent.xyz : tangent, coatT, coatB);
     if (mat.textureIndices2.z != kNoTexture) {
-        float2 tDir = tex.sampleTex(mat.textureIndices2.z, uv).xy * 2.0 - 1.0;
+        float2 tDir = tex.sampleTex(mat, kSlotGeometryCoatTangent, c).xy * 2.0 - 1.0;
         float3 Tuv = tangent - coatN * dot(coatN, tangent);
         if (dot(Tuv, Tuv) > 1.0e-12 && dot(tDir, tDir) > 1.0e-12) {
             Tuv = normalize(Tuv);

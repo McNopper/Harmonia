@@ -44,6 +44,7 @@ std::expected<Descriptors, VkResult> Descriptors::create(const DeviceContext& ct
         VkDescriptorSetLayoutBinding{8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
         VkDescriptorSetLayoutBinding{9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
         VkDescriptorSetLayoutBinding{10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
+        VkDescriptorSetLayoutBinding{11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
     };
     constexpr std::array bindingFlags{
         VkDescriptorBindingFlags{},
@@ -57,6 +58,7 @@ std::expected<Descriptors, VkResult> Descriptors::create(const DeviceContext& ct
         VkDescriptorBindingFlags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT), // env marginal CDF
         VkDescriptorBindingFlags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT), // env conditional CDF
         VkDescriptorBindingFlags{},                                          // emissive power CDF
+        VkDescriptorBindingFlags{},                                          // texture-metadata table
     };
     const VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
@@ -91,9 +93,15 @@ std::expected<Descriptors, VkResult> Descriptors::create(const DeviceContext& ct
         descriptors.m_set1Layout = harmonia::core::UniqueDescriptorSetLayout{ctx.device, set1Layout};
     }
 
-    // MOD1: descriptor buffers replace the pool + sets.
-    if (!descriptors.m_frameWriter.init(ctx, descriptors.m_set0Layout.get(), 7, "harmonia.set0.frame.descBuf") ||
-        !descriptors.m_sceneWriter.init(ctx, descriptors.m_set1Layout.get(), 11, "harmonia.set1.scene.descBuf")) {
+    // MOD1: descriptor buffers replace the pool + sets. One slot per binding of each layout.
+    if (!descriptors.m_frameWriter.init(ctx,
+                                        descriptors.m_set0Layout.get(),
+                                        static_cast<std::uint32_t>(set0Bindings.size()),
+                                        "harmonia.set0.frame.descBuf") ||
+        !descriptors.m_sceneWriter.init(ctx,
+                                        descriptors.m_set1Layout.get(),
+                                        static_cast<std::uint32_t>(set1Bindings.size()),
+                                        "harmonia.set1.scene.descBuf")) {
         return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
     }
 
@@ -136,7 +144,8 @@ VkResult Descriptors::updateSceneSet(const DeviceContext& ctx,
                                      const core::Buffer& lightBuffer,
                                      const core::Buffer& emissiveTriangleBuffer,
                                      const core::Buffer& emissiveCdfBuffer,
-                                     std::span<const scene::Texture> textures) {
+                                     std::span<const scene::Texture> textures,
+                                     const core::Buffer& textureMetadata) {
     // MOD1: typed descriptor buffer writes.
     m_sceneWriter.writeStorageBufferHandle(ctx, 0, instanceBuffer);
     m_sceneWriter.writeStorageBufferHandle(ctx, 1, materialBuffer);
@@ -145,6 +154,8 @@ VkResult Descriptors::updateSceneSet(const DeviceContext& ctx,
     m_sceneWriter.writeStorageBufferHandle(ctx, 5, lightBuffer);
     m_sceneWriter.writeStorageBufferHandle(ctx, 7, emissiveTriangleBuffer);
     m_sceneWriter.writeStorageBufferHandle(ctx, 10, emissiveCdfBuffer);
+    // The per-map texture metadata (rows of GpuTextureMeta); null when the scene has none.
+    m_sceneWriter.writeStorageBufferHandle(ctx, 11, textureMetadata);
 
     // Bind each scene texture to binding 4 (bindless combined image sampler array).
     for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(textures.size()); ++i) {

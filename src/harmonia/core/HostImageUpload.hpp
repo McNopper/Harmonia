@@ -70,8 +70,13 @@ struct HostImageUploadDesc {
     VkAccessFlags2 finalAccess = 0;
     /// Image debug name.
     std::string_view name;
-    /// Sampler configuration for the created sampler.
+    /// How the image is sampled. A precomputed chain (`mips`) must support it on the device
+    /// (linear filtering); `createSampler` decides whether the upload creates a sampler for it.
     SamplerSpec sampler{};
+    /// false: no sampler is created and `HostImageUpload::sampler` stays empty. The caller binds
+    /// one it already owns — a scene::SamplerCache entry — and keeps it alive for the image's
+    /// lifetime; `sampler` still declares the sampling for the format check.
+    bool createSampler = true;
     /// Precomputed mip chain, one entry per level starting at level 0 (level i covers
     /// max(1, extent >> i)). Non-empty: the image gets exactly mips.size() levels, every
     /// level is written with its own vkCopyMemoryToImage region, nothing is generated (no

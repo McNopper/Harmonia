@@ -19,7 +19,12 @@ SmsPathState makeSmsPathState(uint kind,uint2 casterKey,bool prefixSpecular) {
 SmsPathState beginSmsPath() { return makeSmsPathState(1u,uint2(0,0),true); }
 
 bool smsCapturePathReceiver(inout SmsPathState path,GpuMaterial material,uint remainingDepth) {
-    if (!path.prefixSpecular || remainingDepth<3u || !smsOpaqueReceiver(material)) return false;
+    // A receiver whose maps use a projection other than uv needs object-space coordinates where
+    // its maps are sampled; the work record carries none (textureCoordinatesWithoutObjectSpace),
+    // so such a receiver stays PT-owned. The UV transform alone needs none and is applied in
+    // the compute pass from the material's texture-metadata row.
+    if (!path.prefixSpecular || remainingDepth<3u || !smsOpaqueReceiver(material) ||
+        material.fuzzRoughPad.z != 0.0) return false;
     path.kind=2u;
     return true;
 }

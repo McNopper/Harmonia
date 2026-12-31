@@ -625,6 +625,13 @@ if(PROJECT_IS_TOP_LEVEL)
         add_test(NAME test_compare_sequences
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/test_compare_sequences.py)
         set_tests_properties(test_compare_sequences PROPERTIES LABELS analysis RUN_SERIAL TRUE)
+        # T1/T5 receipt (CPU-only, no GPU): the independent Python reference of the per-map texture
+        # coordinates (UV transform, box/sphere/tube projections in Aether axes, with the Blender ->
+        # Aether axis conversion checked) must equal the committed oracle header the GPU test
+        # tests/component/test_texture_coordinates.cpp runs the shipped shader function against.
+        add_test(NAME test_texture_coordinates_oracle
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/texture_coordinates_oracle.py --check)
+        set_tests_properties(test_texture_coordinates_oracle PROPERTIES LABELS analysis RUN_SERIAL TRUE)
     endif()
 endif()
 

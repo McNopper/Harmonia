@@ -27,7 +27,10 @@ class ShaderDispatchFixture : public VulkanFixture {
     /// One dispatch of @p shaderName from the test shader directory: enough 64-thread
     /// workgroups for @p outputCount, one thread per mode. The outputs are read back; where the
     /// shader wrote nothing, a float4 is still the 0xCD pattern the buffer was filled with.
-    [[nodiscard]] std::vector<sm::float4> runShader(const char* shaderName, std::size_t outputCount) {
+    /// @p extraPush follows the output address in the push constants (a shader that takes
+    /// case data after the address: the address is the first sizeof(VkDeviceAddress) bytes).
+    [[nodiscard]] std::vector<sm::float4>
+    runShader(const char* shaderName, std::size_t outputCount, std::span<const std::byte> extraPush = {}) {
         const auto& ctx = deviceCtx();
         struct Output {
             VmaAllocator allocator{};
@@ -57,7 +60,8 @@ class ShaderDispatchFixture : public VulkanFixture {
         output.mapped = mapped.pMappedData;
         std::memset(output.mapped, 0xCD, static_cast<std::size_t>(info.size));
         EXPECT_EQ(vmaFlushAllocation(ctx.allocator, output.allocation, 0, VK_WHOLE_SIZE), VK_SUCCESS);
-        const VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(VkDeviceAddress)};
+        const VkPushConstantRange range{
+            VK_SHADER_STAGE_COMPUTE_BIT, 0, static_cast<std::uint32_t>(sizeof(VkDeviceAddress) + extraPush.size())};
         VkPipelineLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         layoutInfo.pushConstantRangeCount = 1;
@@ -93,6 +97,14 @@ class ShaderDispatchFixture : public VulkanFixture {
         }
         vkCmdBindPipeline(*cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdPushConstants(*cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(address), &address);
+        if (!extraPush.empty()) {
+            vkCmdPushConstants(*cmd,
+                               layout,
+                               VK_SHADER_STAGE_COMPUTE_BIT,
+                               sizeof(address),
+                               static_cast<std::uint32_t>(extraPush.size()),
+                               extraPush.data());
+        }
         const auto groupCount = static_cast<std::uint32_t>((outputCount + 63U) / 64U);
         vkCmdDispatch(*cmd, groupCount, 1, 1);
         VkMemoryBarrier2 memory{};

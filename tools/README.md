@@ -22,6 +22,7 @@ produce reference values for two test areas. The table says which one to reach f
 | List the driver's KHR/EXT extensions and compare them with the docs | `check_vk_extensions.py` | no |
 | Probe which shader-model extensions the Slang compiler emits | `check_slang_ngsm.py` | no |
 | Regenerate the curved-glass reference for the SMS tests | `sms_curved_oracle.py` | no |
+| Regenerate the texture-coordinate oracle for the per-map UV transform and projections | `texture_coordinates_oracle.py` | no |
 | Evaluate the denoiser convergence test against its acceptance limits | `dn3m4_receipt.py` | no |
 
 `ARCHITECTURE.md` is at the repository root, the other files are in this directory.
@@ -46,7 +47,7 @@ render, test suite or comparison, wait for it, then start the next.
 All comparison tools assume the same inputs:
 
 - The reference is a Hyperion EXR and the candidate is a Theia EXR, both written by
-  `--output` (scene-referred linear values, not tone mapped, denoiser disabled). A PNG
+  `--output` (scene-referred linear values, not tone-mapped, denoiser disabled). A PNG
   is never compared.
 - Both images have the same resolution and were rendered in the same working color
   space (same `[render]` preset).
@@ -323,7 +324,10 @@ of `--capture-every-ms`, so the playback duration equals the captured time range
 frames every 100 ms give a 1.0 s video at 10 fps). `--crf` (default 18) sets the
 quality. Odd dimensions are padded to even ones.
 
-## Checking the source
+## Repository checks
+
+The five scripts of this section are the repository checks that every repository of the family
+carries.
 
 ### check_arch.py
 
@@ -490,6 +494,24 @@ python tools/sms_curved_oracle.py [output.json]
 ```
 
 Without an argument the script overwrites `curved_oracle.json` in this directory.
+
+### texture_coordinates_oracle.py
+
+The independent Python reference of the per-map texture coordinates that the shipped shader
+function `textureCoordinates` (`shaders/gpu_types.slang`) evaluates: the UV transform and the
+`box`, `sphere` and `tube` projections of the Aether format. It is written from Cycles'
+Blender-space kernel formulas, proves the Blender to Aether axis conversion (Blender `(x, y, z)` is Aether
+`(x, z, -y)`) on every case and a grid of points, and emits the cases for
+`tests/component/test_texture_coordinates.cpp` into `tests/fixtures/texture_coordinates_oracle.inc`.
+
+```text
+python tools/texture_coordinates_oracle.py [--check]
+```
+
+Without `--check` the script rewrites the header. With `--check` it compares the header with
+the reference and fails when they differ (ctest `test_texture_coordinates_oracle`, label
+`analysis`), so the committed oracle cannot drift. Exit codes: 0 written or up to date,
+1 a failed axis conversion or a differing header.
 
 ### dn3m4_receipt.py
 

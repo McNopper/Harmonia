@@ -305,53 +305,9 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
         return {};
     }
 
-    // One entry per bindless map slot (MaterialLibrary::MaterialTextureRefs, TextureSlot), in
-    // slot order; a slot whose map is absent is skipped below.
-    using MaterialTextureRefs = MaterialLibrary::MaterialTextureRefs;
-    using Slot = MaterialLibrary::MaterialTextureRef MaterialTextureRefs::*;
-    const std::array<std::pair<std::uint32_t, Slot>, kMaterialTextureSlots> slots{{
-        {0u, &MaterialTextureRefs::base_color},
-        {1u, &MaterialTextureRefs::normal},
-        {2u, &MaterialTextureRefs::orm},
-        {3u, &MaterialTextureRefs::emission},
-        {4u, &MaterialTextureRefs::coat_normal},
-        {5u, &MaterialTextureRefs::tangent},
-        {6u, &MaterialTextureRefs::coat_tangent},
-        {7u, &MaterialTextureRefs::opacity},
-        {8u, &MaterialTextureRefs::coat_weight},
-        {9u, &MaterialTextureRefs::transmission_weight},
-        {10u, &MaterialTextureRefs::subsurface_color},
-        {11u, &MaterialTextureRefs::subsurface_weight},
-        {12u, &MaterialTextureRefs::transmission_color},
-        {13u, &MaterialTextureRefs::transmission_scatter},
-        {14u, &MaterialTextureRefs::emission_luminance},
-        {15u, &MaterialTextureRefs::fuzz_weight},
-        {16u, &MaterialTextureRefs::specular_roughness},
-        {17u, &MaterialTextureRefs::base_metalness},
-        {18u, &MaterialTextureRefs::base_weight},
-        {19u, &MaterialTextureRefs::base_diffuse_roughness},
-        {20u, &MaterialTextureRefs::specular_weight},
-        {21u, &MaterialTextureRefs::specular_color},
-        {22u, &MaterialTextureRefs::specular_roughness_anisotropy},
-        {23u, &MaterialTextureRefs::specular_ior},
-        {24u, &MaterialTextureRefs::transmission_depth},
-        {25u, &MaterialTextureRefs::transmission_scatter_anisotropy},
-        {26u, &MaterialTextureRefs::transmission_dispersion_scale},
-        {27u, &MaterialTextureRefs::transmission_dispersion_abbe_number},
-        {28u, &MaterialTextureRefs::subsurface_radius},
-        {29u, &MaterialTextureRefs::subsurface_radius_scale},
-        {30u, &MaterialTextureRefs::subsurface_scatter_anisotropy},
-        {31u, &MaterialTextureRefs::coat_color},
-        {32u, &MaterialTextureRefs::coat_roughness},
-        {33u, &MaterialTextureRefs::coat_roughness_anisotropy},
-        {34u, &MaterialTextureRefs::coat_ior},
-        {35u, &MaterialTextureRefs::coat_darkening},
-        {36u, &MaterialTextureRefs::fuzz_color},
-        {37u, &MaterialTextureRefs::fuzz_roughness},
-        {38u, &MaterialTextureRefs::thin_film_weight},
-        {39u, &MaterialTextureRefs::thin_film_thickness},
-        {40u, &MaterialTextureRefs::thin_film_ior},
-    }};
+    // One entry per bindless map slot (MaterialLibrary::textureRefSlots, TextureSlot), in slot order;
+    // a slot whose map is absent is skipped below.
+    const std::span<const MaterialLibrary::TextureRefSlot> slots = MaterialLibrary::textureRefSlots();
 
     for (const auto& [slot, refMember] : slots) {
         const MaterialLibrary::MaterialTextureRef* ref = &((*refs).*refMember);
@@ -361,17 +317,30 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
 
         const std::string& relPath = ref->path;
         const std::filesystem::path resolved = resolveAsset(c, relPath).lexically_normal();
-        // The same resolved image can be declared as color and data. Those are different GPU
-        // textures; equal relative names in different libraries are different textures as well.
-        const std::string cacheKey =
-            resolved.generic_string() + "#colorspace=" + std::to_string(static_cast<unsigned>(ref->colorSpace));
+        // The same resolved image can be declared as color and data, and sampled with different
+        // wrap modes or filters (each sampling has its own VkSampler, shared through the scene's
+        // cache). Those are different GPU textures; equal relative names in different libraries
+        // are different textures as well. The UV transform and the projection are per map slot
+        // of a material (the texture-metadata table), so they do not split the texture.
+        const std::string cacheKey = resolved.generic_string() +
+                                     "#colorspace=" + std::to_string(static_cast<unsigned>(ref->colorSpace)) +
+                                     "#address=" + std::to_string(static_cast<unsigned>(ref->sampling.addressU)) + "." +
+                                     std::to_string(static_cast<unsigned>(ref->sampling.addressV)) +
+                                     "#filter=" + std::to_string(static_cast<unsigned>(ref->sampling.filter));
         if (const auto it = c.texCache.find(cacheKey); it != c.texCache.end()) {
             c.lib.patchTextureIndex(matName, slot, it->second);
             continue;
         }
 
-        auto result = Texture::loadFromFile(
-            c.ctx, c.pool, resolved, ref->colorSpace, c.cfg.workingColorSpace, matName, c.materialMipChain);
+        auto result = Texture::loadFromFile(c.ctx,
+                                            c.pool,
+                                            resolved,
+                                            ref->colorSpace,
+                                            c.cfg.workingColorSpace,
+                                            matName,
+                                            c.materialMipChain,
+                                            ref->sampling,
+                                            c.scene.samplerCache());
         if (!result) {
             core::Logger::error("SceneLoader: failed to load declared texture '{}' (resolved '{}') for material '{}'",
                                 relPath,
@@ -760,6 +729,20 @@ std::expected<SceneLoader::SceneConfig, VkResult> SceneLoader::load(const std::f
     }
     if (auto materials = loadMaterialLibraries(*desc, sceneFile.parent_path(), assetsDir, cfg, c.lib); !materials) {
         return std::unexpected(materials.error());
+    }
+    // The per-map texture metadata (UV transform, projection) of every loaded material: the scene
+    // holds the table and uploads it in build(). A builder that cannot hold it refuses a scene
+    // that uses it here, before anything is rendered with a table that does not exist.
+    if (const std::span<const GpuTextureMeta> rows = c.lib.textureMetadata(); !rows.empty()) {
+        std::vector<GpuTextureMeta> ownedRows{rows.begin(), rows.end()};
+        if (!scene.attachTextureMetadata(std::move(ownedRows))) {
+            core::Logger::error(
+                "SceneLoader: scene '{}' uses per-map texture metadata ({} material(s) with a UV "
+                "transform or a projection) but the scene builder cannot hold the texture-metadata table",
+                sceneFile.string(),
+                rows.size() / kMaterialTextureSlots);
+            return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
+        }
     }
     applyRenderSettings(*desc, cfg);
     applyCamera(desc->camera, cfg);
