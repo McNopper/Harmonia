@@ -1104,6 +1104,38 @@ The rules are stated in [README: Conventions](README.md#conventions) and in
 - A reference with few samples is noisy. Environment-lit scenes are compared against a
   Hyperion reference with enough samples.
 
+### Documentation conventions
+
+The same names for the same things in every repository (owner decision 2026-12-31; Harmonia's
+`ARCHITECTURE.md`, "How to read this document", holds the diagram rules).
+
+- **Spelling.** American English in prose, as the code and the standards spell it: color,
+  behavior, center, meter (centimeter, micrometer), normalize, labeled. Identifiers and quoted
+  program output are never changed.
+- **Terms.** "the family" is the five repositories, "the engine" what they build; "shared Vulkan
+  library" (Harmonia), "file-format library" (Aether), "header-only math library" (slang-math),
+  "offline path tracer, the reference renderer" (Hyperion), "real-time renderer" (Theia); "tone
+  mapper", "tone mapping", "tone-mapped"; "swapchain"; "frame slot"; "scene-referred"; "bindless";
+  "GPU-driven"; "OpenPBR Surface 1.1.2" spelled out at first mention; the family is C++23 and
+  slang-math's library contract is C++20.
+- **One role per document.** `README.md` is the reference for people, `AGENTS.md` the orientation
+  for coding agents, `ARCHITECTURE.md` the detailed design and the module contract, `PLAN.md` the
+  open work, the known limitations and the release history (Harmonia's also holds the family
+  roadmap), `tools/README.md` every tool.
+- **Section names.** README: The repository family, What `<repo>` is (or How it works),
+  Repository layout, Building, Testing, Running (renderers), Scenes (renderers), Conventions,
+  Known limitations, Where to read more, Dependencies, References. AGENTS: What this repository
+  is, Build and test, Gotchas. ARCHITECTURE: The machine contract, The modules, The frame in
+  `<repo>`, The GPU scene, The host wiring, Running the check, Changing the contract. tools/README:
+  Repository checks with one sub-section per script.
+- **Diagrams.** Mermaid v13, one type per kind of view: `architecture` for the system context,
+  `block` for layer stacks, `classDiagram` for inheritance and interface structures, `flowchart`
+  with the grid layout for passes, data and decisions, `sequenceDiagram` for interactions over
+  time, `stateDiagram` for lifecycles. The `-beta` keywords stay until GitHub renders v13. An
+  arrow in a dependency diagram points from the provider to the consumer; a flowchart follows the
+  frame or the data; a class diagram follows UML. Every diagram is parsed and rendered before it
+  is committed (A19 puts the harness into `tools/`).
+
 ### Releases
 
 - Commit in each repository separately. Push only when asked.
