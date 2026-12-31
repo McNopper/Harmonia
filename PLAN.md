@@ -210,7 +210,7 @@ every commit that touches a diagram.
 can fix this in a structured way:
 
 1. **Enforce the contract in the build, fix the two likely bugs:** A1, then A9 and A12, then A7.
-2. **One style for links, one home per statement:** the single-source pass A18
+2. **One style for links, one home per statement:** the one-number-one-file rule (A18, adopted; audit is a release step)
    (the audit can be registered as a release gate now that the engines are shared), which
    closes the B rows.
 3. **Hygiene sweep, one family-wide change:** A14, A17, A21 (parser warning), A23, C2, C3 (A3, A5, A6, A8, A10, A11, A15, A22 done).
@@ -231,7 +231,6 @@ slang-math, Aether, Harmonia, Hyperion and Theia; a `GIT_TAG` pin moves only in 
 | A13 | Theia | Two files sit at the 1000-line gate: `src/demo/Application.cpp` (986) and `src/theia/pipelines/ForwardRendererPipelines.cpp` (992) | Split along a responsibility before the next feature lands there | independent; before the next feature in these files |
 | A14 | slang-math | No `static_assert` enforces the documented sizes although `sm::uint3`/`sm::uint4` are embedded in GPU structs (Harmonia `GpuTypes.hpp`, Hyperion `PhotonSources.hpp`) | Add the asserts for every documented size and layout (the caches and the unused `.yamllint` are gone, `26ac4f0`) | independent |
 | A17 | all five | Stale code comments that the documentation echoed: Aether `SceneParser.hpp:23-26,42,156`, `MaterialLibrary.hpp:32,52-57`, `OpacityMicromap.hpp:70`, `omm_bake.py:2,1168`; Theia `ForwardRenderer.hpp:148`, `Application.hpp:216`, `GiPass.hpp:161-162`, `forward_render.frag.slang:3`, `gi.comp.slang:20`; Harmonia `SceneLoader.hpp:44,50`; Hyperion `CMakeLists.txt:229`; slang-math `CMakeLists.txt:17-19,217`, `build.yml:141-145,170-171`; Harmonia `build.yml:75` (mojibake) | Fix the comments with the next change to each file | independent |
-| A18 | all five | Of about 45 drifted claims verified during the consolidation, nearly all were numbers copied by hand into two or more files and updated in one (test counts, the parity limits, the bindless cap, the manifest scene count, timeouts, flag counts). Nothing prevents the next copy | Adopt the rule "a measured number lives in exactly one file; everywhere else links to it"; add the cross-repository documentation audit of this consolidation (every checkable claim compared with the code) as a release-gate step over the B table | A3, A16 |
 | A21 | Aether | The 109 tracked `probe_*` scenes carried the misspelled key `tonomapper`, which `SceneParser.cpp` ignores silently; fixed 2026-12-31 (Aether commit "Select ACES …": key corrected in the generator and in exactly the 109 scenes, one line each). **Open remainder:** the parser accepts unknown keys in `[tonemap]` without a warning; add one (a typo in a settings key must not be silent) | Parser warning for unknown keys in `[tonemap]` with a test | — | none |
 | A23 | Harmonia | Since package G no shader of any renderer reads `GpuVertex::tangentX/Y/Z` or `bitangentSign` (`SceneLoader` still writes zeros/1 into every vertex, 16 bytes per vertex); the tangent is derived per hit from position and UV | Remove the four fields from `GpuVertex` (`GpuTypes.hpp`, `gpu_types.slang`, the 48-byte assert) and their writers, or document why they stay; measure the vertex-buffer saving on a large scene | G | none (dead data) |
 
@@ -1158,6 +1157,10 @@ The same names for the same things in every repository (owner decision 2026-12-3
   confirm hosted `Build` is green on that commit, then publish the GitHub prerelease.
 - A renderer rebuild must recompile the shader binaries when a shared Harmonia shader
   changed: the entry shaders depend on the modules listed in the compile rule.
+- **Documentation audit before a release.** Every checkable claim of the five repositories' current
+  documents (counts, caps, flags, defaults, paths, limits) is compared with the code by a
+  read-only audit, as on 2026-12-30 (about 45 drifted claims found) and 2026-12-31 (all fixed,
+  table B empty); a drift found is fixed in the document with the code verified first (A18).
 - Evidence and assets are exported from the working tree, never with `git show HEAD:<path>`:
   for a Git LFS asset that command returns the pointer blob, not the file (C2).
 - This is a living document: finished work is removed from the work lists. When the last
