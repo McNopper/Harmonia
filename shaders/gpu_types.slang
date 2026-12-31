@@ -22,7 +22,7 @@ struct GpuMaterial {
     float4 specularColorWeight;
     float4 specularRoughAnisoIor;
     float4 transmissionColorWeight;
-    float4 transmissionParams;     ///< x = transmission_depth, z = dispersion_scale, w = dispersion_abbe_number
+    float4 transmissionParams;     ///< x = transmission_depth, y = unused (no shader reads it), z = dispersion_scale, w = dispersion_abbe_number
     float4 transmissionScatter;    ///< xyz = transmission_scatter albedo, w = transmission_scatter_anisotropy (g)
     float4 subsurfaceColorWeight;
     float4 subsurfaceRadiusScale; ///< xyz = subsurface_radius_scale, w = subsurface_radius (metres)
@@ -37,7 +37,13 @@ struct GpuMaterial {
     uint4  textureIndices2;  ///< bindless indices: [geometry_coat_normal, geometry_tangent, geometry_coat_tangent, opacity]; ~0u = none
     uint4  textureIndices3;  ///< [coat_weight, transmission_weight, subsurface_color, subsurface_weight]
     uint4  textureIndices4;  ///< [transmission_color, transmission_scatter, emission_luminance, fuzz_weight]
-    uint4  textureIndices5;  ///< [specular_roughness, base_metalness, unused, unused]
+    uint4  textureIndices5;  ///< [specular_roughness, base_metalness, base_weight, base_diffuse_roughness]
+    uint4  textureIndices6;  ///< [specular_weight, specular_color, specular_roughness_anisotropy, specular_ior]
+    uint4  textureIndices7;  ///< [transmission_depth, transmission_scatter_anisotropy, transmission_dispersion_scale, transmission_dispersion_abbe_number]
+    uint4  textureIndices8;  ///< [subsurface_radius, subsurface_radius_scale, subsurface_scatter_anisotropy, coat_color]
+    uint4  textureIndices9;  ///< [coat_roughness, coat_roughness_anisotropy, coat_ior, coat_darkening]
+    uint4  textureIndices10; ///< [fuzz_color, fuzz_roughness, thin_film_weight, thin_film_thickness]
+    uint4  textureIndices11; ///< [thin_film_ior, unused, unused, unused]
     // OpenPBR's vector3 inputs, world space: geometry_normal, geometry_tangent, geometry_coat_normal,
     // geometry_coat_tangent. The zero vector is OpenPBR's default, the unperturbed normal / tangent.
     float4 geometryNormal;
@@ -45,7 +51,122 @@ struct GpuMaterial {
     float4 geometryCoatNormal;
     float4 geometryCoatTangent;
 };
-typedef float GpuMaterialSizeCheck[(sizeof(GpuMaterial) == 400) ? 1 : -1]; ///< pinned to the CPU assert in harmonia/GpuTypes.hpp
+typedef float GpuMaterialSizeCheck[(sizeof(GpuMaterial) == 496) ? 1 : -1]; ///< pinned to the CPU assert in harmonia/GpuTypes.hpp
+
+/// The bindless map slots of a GpuMaterial: one per `map_*` key of the Aether material format,
+/// four per textureIndices* group. Slots 0-17 are the original eighteen; 18-40 are the maps of
+/// the inputs that had none, in the order of OpenPBR's parameter reference (TextureSlot in
+/// scene/Material.hpp). A shader that builds a GpuMaterial on the stack must set every group to
+/// kNoTexture itself: the struct carries no defaults here.
+static const uint kMaterialTextureSlots = 41u;
+static const uint kSlotBaseColor = 0u;
+static const uint kSlotGeometryNormal = 1u;
+static const uint kSlotOrm = 2u;
+static const uint kSlotEmissionColor = 3u;
+static const uint kSlotGeometryCoatNormal = 4u;
+static const uint kSlotGeometryTangent = 5u;
+static const uint kSlotGeometryCoatTangent = 6u;
+static const uint kSlotGeometryOpacity = 7u;
+static const uint kSlotCoatWeight = 8u;
+static const uint kSlotTransmissionWeight = 9u;
+static const uint kSlotSubsurfaceColor = 10u;
+static const uint kSlotSubsurfaceWeight = 11u;
+static const uint kSlotTransmissionColor = 12u;
+static const uint kSlotTransmissionScatter = 13u;
+static const uint kSlotEmissionLuminance = 14u;
+static const uint kSlotFuzzWeight = 15u;
+static const uint kSlotSpecularRoughness = 16u;
+static const uint kSlotBaseMetalness = 17u;
+static const uint kSlotBaseWeight = 18u;
+static const uint kSlotBaseDiffuseRoughness = 19u;
+static const uint kSlotSpecularWeight = 20u;
+static const uint kSlotSpecularColor = 21u;
+static const uint kSlotSpecularRoughnessAnisotropy = 22u;
+static const uint kSlotSpecularIor = 23u;
+static const uint kSlotTransmissionDepth = 24u;
+static const uint kSlotTransmissionScatterAnisotropy = 25u;
+static const uint kSlotTransmissionDispersionScale = 26u;
+static const uint kSlotTransmissionDispersionAbbeNumber = 27u;
+static const uint kSlotSubsurfaceRadius = 28u;
+static const uint kSlotSubsurfaceRadiusScale = 29u;
+static const uint kSlotSubsurfaceScatterAnisotropy = 30u;
+static const uint kSlotCoatColor = 31u;
+static const uint kSlotCoatRoughness = 32u;
+static const uint kSlotCoatRoughnessAnisotropy = 33u;
+static const uint kSlotCoatIor = 34u;
+static const uint kSlotCoatDarkening = 35u;
+static const uint kSlotFuzzColor = 36u;
+static const uint kSlotFuzzRoughness = 37u;
+static const uint kSlotThinFilmWeight = 38u;
+static const uint kSlotThinFilmThickness = 39u;
+static const uint kSlotThinFilmIor = 40u;
+
+/// The group of bindless indices holding slots 4*group .. 4*group+3 (textureIndices, textureIndices2, ...).
+uint4 materialTextureSlots(GpuMaterial mat, uint group) {
+    switch (group) {
+    case 0u: return mat.textureIndices;
+    case 1u: return mat.textureIndices2;
+    case 2u: return mat.textureIndices3;
+    case 3u: return mat.textureIndices4;
+    case 4u: return mat.textureIndices5;
+    case 5u: return mat.textureIndices6;
+    case 6u: return mat.textureIndices7;
+    case 7u: return mat.textureIndices8;
+    case 8u: return mat.textureIndices9;
+    case 9u: return mat.textureIndices10;
+    case 10u: return mat.textureIndices11;
+    default: return kNoTexture.xxxx;
+    }
+}
+
+/// The bindless index bound to map slot `slot` (kMaterialTextureSlots of them), kNoTexture when none.
+uint materialTextureSlot(GpuMaterial mat, uint slot) {
+    if (slot >= kMaterialTextureSlots) return kNoTexture;
+    uint4 group = materialTextureSlots(mat, slot >> 2u);
+    uint lane = slot & 3u;
+    return lane == 0u ? group.x : lane == 1u ? group.y : lane == 2u ? group.z : group.w;
+}
+
+void setTextureSlotLane(inout uint4 group, uint lane, uint idx) {
+    if (lane == 0u) group.x = idx;
+    else if (lane == 1u) group.y = idx;
+    else if (lane == 2u) group.z = idx;
+    else group.w = idx;
+}
+
+/// Bind bindless index `idx` to map slot `slot` (kMaterialTextureSlots of them); a slot out of range
+/// is ignored. The shader-side twin of harmonia::scene::Material::setTextureIndex.
+void bindTextureSlot(inout GpuMaterial mat, uint slot, uint idx) {
+    if (slot >= kMaterialTextureSlots) return;
+    switch (slot >> 2u) {
+    case 0u: setTextureSlotLane(mat.textureIndices, slot & 3u, idx); return;
+    case 1u: setTextureSlotLane(mat.textureIndices2, slot & 3u, idx); return;
+    case 2u: setTextureSlotLane(mat.textureIndices3, slot & 3u, idx); return;
+    case 3u: setTextureSlotLane(mat.textureIndices4, slot & 3u, idx); return;
+    case 4u: setTextureSlotLane(mat.textureIndices5, slot & 3u, idx); return;
+    case 5u: setTextureSlotLane(mat.textureIndices6, slot & 3u, idx); return;
+    case 6u: setTextureSlotLane(mat.textureIndices7, slot & 3u, idx); return;
+    case 7u: setTextureSlotLane(mat.textureIndices8, slot & 3u, idx); return;
+    case 8u: setTextureSlotLane(mat.textureIndices9, slot & 3u, idx); return;
+    case 9u: setTextureSlotLane(mat.textureIndices10, slot & 3u, idx); return;
+    case 10u: setTextureSlotLane(mat.textureIndices11, slot & 3u, idx); return;
+    }
+}
+
+/// Set every map slot of a material built on the stack to "no texture".
+void unbindAllTextureSlots(inout GpuMaterial mat) {
+    mat.textureIndices = kNoTexture.xxxx;
+    mat.textureIndices2 = kNoTexture.xxxx;
+    mat.textureIndices3 = kNoTexture.xxxx;
+    mat.textureIndices4 = kNoTexture.xxxx;
+    mat.textureIndices5 = kNoTexture.xxxx;
+    mat.textureIndices6 = kNoTexture.xxxx;
+    mat.textureIndices7 = kNoTexture.xxxx;
+    mat.textureIndices8 = kNoTexture.xxxx;
+    mat.textureIndices9 = kNoTexture.xxxx;
+    mat.textureIndices10 = kNoTexture.xxxx;
+    mat.textureIndices11 = kNoTexture.xxxx;
+}
 
 /// Tagged-union emissive descriptor for NEE direct sampling (std430, 80 bytes = 5×float4).
 /// Edge vectors and emission components share float4 w-channels to avoid padding.

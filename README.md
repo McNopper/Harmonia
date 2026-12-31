@@ -659,18 +659,34 @@ the BSDF.
 `transmission_depth` and `subsurface_radius` in centimetres, `thin_film_thickness` in
 micrometres. The loader (`scene/MaterialLibrary.cpp`) converts them once into the working units of
 the shaders, metres and nanometres, through `aether::kMetresPerOpenPbrLength` and
-`aether::kNanometresPerOpenPbrThickness`; no shader knows the OpenPBR units. The vector inputs
+`aether::kNanometresPerOpenPbrThickness`; the maps of the three lengths are converted by the same
+factors in `shaders/surface.slang`, so a texel is in the OpenPBR unit like the scalar. The vector inputs
 `geometry_normal`, `geometry_tangent`, `geometry_coat_normal` and `geometry_coat_tangent` are
 material values in world space. Their default, the zero vector, leaves the geometry's own normal
 and the texture-coordinate tangent; an authored normal replaces the shading normal and an authored
 tangent is the start of the anisotropy frame. Every emitter is a light source: OpenPBR defines no
 switch that makes emission visible only, and no material key of a renderer exists.
 
-**Texture maps** are applied by the same `shaders/surface.slang`: `map_base_color` replaces the
-base colour, the G and B of `map_orm` replace roughness and metalness (its R channel is not
-read), and a map of one of those two inputs itself (`map_specular_roughness`,
-`map_base_metalness`) replaces that value after the ORM map; `map_emission_color` multiplies the
-emission colour. Every map is sampled at mip level 0:
+**Texture maps** are applied by the same `shaders/surface.slang`, from one table
+(`applyOpenPbrValueMaps`). Every `map_*` key of the Aether format has a bindless slot: 41 slots in
+twelve `GpuMaterial::textureIndices*` groups, four per group, slots 0–17 at their historical
+positions and 18–40 the maps of the inputs that had none, in the order of the specification
+(`TextureSlot` in `scene/Material.hpp`, the `kSlot*` constants in `shaders/gpu_types.slang`;
+`SceneLoader` binds them through `MaterialLibrary::MaterialTextureRefs`). A float input reads the
+red channel of its map, a color3 input RGB; a map replaces the value of its input at the hit,
+before `evalBSDF`/`sampleBSDF`. The conventions, table-driven in `shaders/surface.slang`:
+`map_base_color` replaces the base colour; the G and B of `map_orm` replace roughness and
+metalness (its R channel is not read), and a map of one of those two inputs itself
+(`map_specular_roughness`, `map_base_metalness`) replaces that value after the ORM map, as read;
+`map_emission_color` multiplies the emission colour and `map_emission_luminance` the luminance;
+the weight maps are saturated; a length map stores the input's OpenPBR unit and is converted like
+the scalar (`map_transmission_depth`, `map_subsurface_radius` in centimetres,
+`map_thin_film_thickness` in micrometres); and a texel outside the range of its input gets the
+treatment the loader gives that scalar (saturate for the [0, 1] inputs, raised to 0 for
+`specular_weight` and `transmission_dispersion_scale`, clamped to [-1, 1] for the two scatter
+anisotropies, raised to 1 for the three IORs and the Abbe number; the BSDF ranges the rest
+itself). `map_geometry_opacity` resolves the presence weight and the four geometry maps the
+frames, as before. Every map is sampled at mip level 0:
 Hyperion always; Theia on a camera ray and everywhere in a capture, because its material-LOD
 tier, which picks a level from the ray footprint, is on in the interactive window only. `v = 0`
 is the first row of an image file and nothing flips the image; the bitangent of the normal-map

@@ -624,7 +624,6 @@ void part02(uint3 id : SV_DispatchThreadID) {
             // This control must be smooth apart from dispersion; roughness .2
             // would make glassMode false without exercising the dispersion gate.
             probe.specularRoughAnisoIor.x=0;
-            probe.transmissionParams.y=0;
             float diffuseWeight,subsurfaceWeight,specularWeight,metalWeight,transmissionWeight,coatWeight,fuzzWeight,diffuseTransWeight;
             bool mirrorMode,glassMode;
             computeLobeWeights(probe,diffuseWeight,subsurfaceWeight,specularWeight,metalWeight,transmissionWeight,coatWeight,fuzzWeight,diffuseTransWeight,mirrorMode,glassMode);
@@ -972,7 +971,6 @@ void part03(uint3 id : SV_DispatchThreadID) {
         reference.specularRoughAnisoIor.z=1.5;
         // Give the reference the same transmission alpha, isolating absorption from roughness.
         reference.specularRoughAnisoIor.x=openpbrEffectiveSpecularRoughness(.2,.1,1);
-        reference.transmissionParams.y=reference.specularRoughAnisoIor.x;
         const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
         const float3 wo=float3(.5,0,-sqrt(.75));
         float3 ns,ts,bs;
@@ -1031,7 +1029,6 @@ void part04(uint3 id : SV_DispatchThreadID) {
         // Match the reference transmission alpha so only coat absorption differs.
         uncoated.specularRoughAnisoIor.x=openpbrEffectiveSpecularRoughness(0,.1,1);
         uncoated.specularRoughAnisoIor.z=1.5;
-        uncoated.transmissionParams.y=uncoated.specularRoughAnisoIor.x;
         const float3 n=float3(0,0,-1),t=float3(1,0,0),b=cross(n,t);
         const float3 wo=float3(.5,0,-sqrt(.75));
         uint directionMismatch=0u,pairs=0u;
@@ -1055,7 +1052,6 @@ void part04(uint3 id : SV_DispatchThreadID) {
     if (mode==97u) {
         GpuMaterial coated=makeSolidInteriorProbe();
         coated.specularRoughAnisoIor.x=0;
-        coated.transmissionParams.y=0;
         coated.transmissionColorWeight.w=0; // reflection-only identity; transmission is tested below
         coated.fuzzColorWeight.w=0;
         GpuMaterial uncoated=coated;

@@ -6,9 +6,11 @@
 // it cannot drift — it already did: Theia was missing the base `geometry_tangent` [5]
 // anisotropy-frame reorientation that Hyperion applies.
 //
-// Texture slot convention (matches the host MaterialLibrary / GpuMaterial::textureIndices[2]):
+// Texture slot convention (matches the host MaterialLibrary / GpuMaterial::textureIndices*): the
+// kSlot* constants in gpu_types.slang, one bindless slot per `map_*` key of the Aether format.
 //   [0] base_color   [1] normal            [2] ORM (G=roughness, B=metalness)   [3] emission
 //   [4] coat_normal  [5] geometry_tangent  [6] coat_tangent                     [7] map_geometry_opacity
+//   [8..40] the value maps of the remaining inputs (applyOpenPbrValueMaps).
 //
 // Texture sampling is abstracted behind ISurfaceTextureSampler because the renderers bind
 // bindless textures differently (Hyperion: combined-image-sampler arrays in RT stages; Theia:
@@ -141,10 +143,152 @@ void buildAnisotropyFrame(float3 N, float3 uvTangent, out float3 T, out float3 B
     B = cross(N, T);
 }
 
+// ── Value maps: one table-driven code path ─────────────────────────────────
+// A value map replaces its input's value at the hit: RGB for a color3 input, the red channel for
+// a float input, sampled with the hit UV. Data maps are not decoded; a colour map is decoded from
+// its declared colour space by the sampler, like every other texture. The tables list the slot of
+// every value map (kSlot*, gpu_types.slang): a new value map is a slot in a table and one line in
+// the apply switch, nothing else. The first eighteen slots keep their maths.
+
+/// How the red channel of a float map reaches its input: the treatment the scalar of the same
+/// input gets from the format parser and the loader (MaterialKwTables.hpp, scene/MaterialLibrary.cpp),
+/// applied after the unit conversion.
+enum MapRange : uint {
+    MapVerbatim = 0, ///< as read; the BSDF applies the input's OpenPBR range itself
+    MapUnit,          ///< saturate: the inputs of the OpenPBR range [0, 1]
+    MapNonNegative,   ///< max(0): specular_weight and transmission_dispersion_scale, range [0, inf)
+    MapPhase,         ///< clamp to [-1, 1]: the two scatter anisotropies
+    MapAtLeastOne     ///< max(1): the three IORs and the Abbe number, the loader's floor
+};
+
+/// The loader's unit conversions of OpenPBR's lengths (aether::kMetresPerOpenPbrLength and
+/// aether::kNanometresPerOpenPbrThickness): a length map stores the texel in the input's OpenPBR unit.
+static const float kMetresPerCentimetre = 0.01;
+static const float kNanometresPerMicrometre = 1000.0;
+
+static const uint kColorMapCount = 8u;
+static const uint kColorMapSlots[kColorMapCount] = {
+    kSlotBaseColor, kSlotSubsurfaceColor, kSlotTransmissionColor, kSlotTransmissionScatter,
+    kSlotSpecularColor, kSlotSubsurfaceRadiusScale, kSlotCoatColor, kSlotFuzzColor};
+
+static const uint kFloatMapCount = 25u;
+/// In slot order. The two legacy roughness/metalness maps are read verbatim, as they always were
+/// (the ORM convention); the weights are saturated, as they always were.
+static const uint kFloatMapSlots[kFloatMapCount] = {
+    kSlotCoatWeight, kSlotTransmissionWeight, kSlotSubsurfaceWeight, kSlotFuzzWeight,
+    kSlotSpecularRoughness, kSlotBaseMetalness,
+    kSlotBaseWeight, kSlotBaseDiffuseRoughness, kSlotSpecularWeight, kSlotSpecularRoughnessAnisotropy,
+    kSlotSpecularIor, kSlotTransmissionDepth, kSlotTransmissionScatterAnisotropy, kSlotTransmissionDispersionScale,
+    kSlotTransmissionDispersionAbbeNumber, kSlotSubsurfaceRadius, kSlotSubsurfaceScatterAnisotropy,
+    kSlotCoatRoughness, kSlotCoatRoughnessAnisotropy, kSlotCoatIor, kSlotCoatDarkening,
+    kSlotFuzzRoughness, kSlotThinFilmWeight, kSlotThinFilmThickness, kSlotThinFilmIor};
+static const uint kFloatMapRanges[kFloatMapCount] = {
+    MapRange.MapUnit, MapRange.MapUnit, MapRange.MapUnit, MapRange.MapUnit,
+    MapRange.MapVerbatim, MapRange.MapVerbatim,
+    MapRange.MapUnit, MapRange.MapVerbatim, MapRange.MapNonNegative, MapRange.MapUnit,
+    MapRange.MapAtLeastOne, MapRange.MapVerbatim, MapRange.MapPhase, MapRange.MapNonNegative,
+    MapRange.MapAtLeastOne, MapRange.MapVerbatim, MapRange.MapPhase,
+    MapRange.MapUnit, MapRange.MapUnit, MapRange.MapAtLeastOne, MapRange.MapUnit,
+    MapRange.MapUnit, MapRange.MapUnit, MapRange.MapNonNegative, MapRange.MapAtLeastOne};
+static const float kFloatMapScales[kFloatMapCount] = {
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0,
+    1.0, kMetresPerCentimetre, 1.0, 1.0,
+    1.0, kMetresPerCentimetre, 1.0,
+    1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, kNanometresPerMicrometre, 1.0};
+
+/// Replace the value of the color3 input a colour map is bound to.
+void applyOpenPbrColorMap(inout GpuMaterial mat, uint slot, float3 rgb)
+{
+    switch (slot) {
+    case kSlotBaseColor:             mat.baseColorWeight.xyz = rgb; return;
+    case kSlotSubsurfaceColor:       mat.subsurfaceColorWeight.xyz = rgb; return;
+    case kSlotTransmissionColor:     mat.transmissionColorWeight.xyz = rgb; return;
+    case kSlotTransmissionScatter:   mat.transmissionScatter.xyz = rgb; return;
+    case kSlotSpecularColor:         mat.specularColorWeight.xyz = rgb; return;
+    case kSlotSubsurfaceRadiusScale: mat.subsurfaceRadiusScale.xyz = rgb; return;
+    case kSlotCoatColor:             mat.coatColorWeight.xyz = rgb; return;
+    case kSlotFuzzColor:             mat.fuzzColorWeight.xyz = rgb; return;
+    }
+}
+
+/// The red channel of a float map after its unit conversion and range treatment.
+float openPbrMapScalar(float red, uint range, float scale)
+{
+    float v = red * scale;
+    if (range == MapRange.MapUnit) return saturate(v);
+    if (range == MapRange.MapNonNegative) return max(v, 0.0);
+    if (range == MapRange.MapPhase) return clamp(v, -1.0, 1.0);
+    if (range == MapRange.MapAtLeastOne) return max(v, 1.0);
+    return v;
+}
+
+/// Replace the value of the float input a map is bound to.
+void applyOpenPbrFloatMap(inout GpuMaterial mat, uint slot, float v)
+{
+    switch (slot) {
+    case kSlotCoatWeight:                    mat.coatColorWeight.w = v; return;
+    case kSlotTransmissionWeight:            mat.transmissionColorWeight.w = v; return;
+    case kSlotSubsurfaceWeight:              mat.subsurfaceColorWeight.w = v; return;
+    case kSlotFuzzWeight:                    mat.fuzzColorWeight.w = v; return;
+    case kSlotSpecularRoughness:             mat.specularRoughAnisoIor.x = v; return;
+    case kSlotBaseMetalness:                 mat.baseMetalnessDiffRough.x = v; return;
+    case kSlotBaseWeight:                    mat.baseColorWeight.w = v; return;
+    case kSlotBaseDiffuseRoughness:          mat.baseMetalnessDiffRough.y = v; return;
+    case kSlotSpecularWeight:                mat.specularColorWeight.w = v; return;
+    case kSlotSpecularRoughnessAnisotropy:   mat.specularRoughAnisoIor.y = v; return;
+    case kSlotSpecularIor:                   mat.specularRoughAnisoIor.z = v; return;
+    case kSlotTransmissionDepth:             mat.transmissionParams.x = v; return;
+    case kSlotTransmissionScatterAnisotropy: mat.transmissionScatter.w = v; return;
+    case kSlotTransmissionDispersionScale:   mat.transmissionParams.z = v; return;
+    case kSlotTransmissionDispersionAbbeNumber: mat.transmissionParams.w = v; return;
+    case kSlotSubsurfaceRadius:              mat.subsurfaceRadiusScale.w = v; return;
+    case kSlotSubsurfaceScatterAnisotropy:   mat.opacityFlagsPad.z = v; return;
+    case kSlotCoatRoughness:                 mat.coatRoughAnisoIorDark.x = v; return;
+    case kSlotCoatRoughnessAnisotropy:       mat.coatRoughAnisoIorDark.y = v; return;
+    case kSlotCoatIor:                       mat.coatRoughAnisoIorDark.z = v; return;
+    case kSlotCoatDarkening:                 mat.coatRoughAnisoIorDark.w = v; return;
+    case kSlotFuzzRoughness:                 mat.fuzzRoughPad.x = v; return;
+    case kSlotThinFilmWeight:                mat.thinFilmParams.z = v; return;
+    case kSlotThinFilmThickness:             mat.thinFilmParams.x = v; return;
+    case kSlotThinFilmIor:                   mat.thinFilmParams.y = v; return;
+    }
+}
+
+/// Apply every colour map and float map bound to the material. The colour maps go first, then the
+/// packed ORM map, then the float maps in slot order, so map_specular_roughness and
+/// map_base_metalness (slots 16, 17) still replace the ORM channel they name when both are bound.
+/// The emission maps are a product and stay in applyOpenPbrEmissionMaps (shared with the photon
+/// sources); the frame maps and the opacity mask are resolved by applyOpenPbrTextureMaps.
+void applyOpenPbrValueMaps(inout GpuMaterial mat, ISurfaceTextureSampler tex, float2 uv)
+{
+    for (uint i = 0u; i < kColorMapCount; ++i) {
+        uint slot = kColorMapSlots[i];
+        uint idx = materialTextureSlot(mat, slot);
+        if (idx != kNoTexture) {
+            applyOpenPbrColorMap(mat, slot, tex.sampleTex(idx, uv).rgb);
+        }
+    }
+    // [2] ORM: G = specular_roughness, B = base_metalness.
+    if (mat.textureIndices.z != kNoTexture) {
+        float3 orm = tex.sampleTex(mat.textureIndices.z, uv).rgb;
+        mat.specularRoughAnisoIor.x = orm.g;   // specular_roughness
+        mat.baseMetalnessDiffRough.x = orm.b;  // base_metalness
+    }
+    for (uint i = 0u; i < kFloatMapCount; ++i) {
+        uint slot = kFloatMapSlots[i];
+        uint idx = materialTextureSlot(mat, slot);
+        if (idx != kNoTexture) {
+            applyOpenPbrFloatMap(mat, slot, openPbrMapScalar(tex.sampleTex(idx, uv).r, kFloatMapRanges[i], kFloatMapScales[i]));
+        }
+    }
+}
+
 /// Apply the OpenPBR texture maps to @p mat and the raw hit normals/tangent, returning the
 /// resolved shading frame. `wo` is the outgoing direction (toward the camera/previous vertex);
 /// `rawShadingNormal` / `rawGeoNormal` are the pre-flip hit normals; `tangent` is the UV-aligned
-/// surface tangent. The material is mutated in place (base/ORM/emission/roughness/metalness).
+/// surface tangent. The material is mutated in place (every value map, emission, opacity).
 SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
                                      ISurfaceTextureSampler tex,
                                      float3 wo,
@@ -153,47 +297,8 @@ SurfaceFrame applyOpenPbrTextureMaps(inout GpuMaterial mat,
                                      float3 tangent,
                                      float2 uv)
 {
-    // [0] base_color, [2] ORM, [3] emission.
-    if (mat.textureIndices.x != kNoTexture) {
-        mat.baseColorWeight.xyz = tex.sampleTex(mat.textureIndices.x, uv).rgb;
-    }
-    if (mat.textureIndices.z != kNoTexture) {
-        float3 orm = tex.sampleTex(mat.textureIndices.z, uv).rgb;
-        mat.specularRoughAnisoIor.x = orm.g;   // specular_roughness
-        mat.baseMetalnessDiffRough.x = orm.b;  // base_metalness
-    }
-    // A map of the input itself (map_specular_roughness, map_base_metalness) replaces that input's
-    // value; bound together with map_orm, it replaces the ORM channel it names.
-    if (mat.textureIndices5.x != kNoTexture) {
-        mat.specularRoughAnisoIor.x = tex.sampleTex(mat.textureIndices5.x, uv).r;   // specular_roughness
-    }
-    if (mat.textureIndices5.y != kNoTexture) {
-        mat.baseMetalnessDiffRough.x = tex.sampleTex(mat.textureIndices5.y, uv).r;  // base_metalness
-    }
+    applyOpenPbrValueMaps(mat, tex, uv);
     applyOpenPbrEmissionMaps(mat, tex, uv);
-    // Connected MaterialX images replace the corresponding scalar/color inputs.
-    // These slots were previously dropped by the converter and renderer.
-    if (mat.textureIndices3.x != kNoTexture) {
-        mat.coatColorWeight.w = saturate(tex.sampleTex(mat.textureIndices3.x, uv).r);
-    }
-    if (mat.textureIndices3.y != kNoTexture) {
-        mat.transmissionColorWeight.w = saturate(tex.sampleTex(mat.textureIndices3.y, uv).r);
-    }
-    if (mat.textureIndices3.z != kNoTexture) {
-        mat.subsurfaceColorWeight.xyz = tex.sampleTex(mat.textureIndices3.z, uv).rgb;
-    }
-    if (mat.textureIndices3.w != kNoTexture) {
-        mat.subsurfaceColorWeight.w = saturate(tex.sampleTex(mat.textureIndices3.w, uv).r);
-    }
-    if (mat.textureIndices4.x != kNoTexture) {
-        mat.transmissionColorWeight.xyz = tex.sampleTex(mat.textureIndices4.x, uv).rgb;
-    }
-    if (mat.textureIndices4.y != kNoTexture) {
-        mat.transmissionScatter.xyz = tex.sampleTex(mat.textureIndices4.y, uv).rgb;
-    }
-    if (mat.textureIndices4.w != kNoTexture) {
-        mat.fuzzColorWeight.w = saturate(tex.sampleTex(mat.textureIndices4.w, uv).r);
-    }
     // [7] map_geometry_opacity — fold the textured mask into the material's presence
     // weight so every downstream reader of opacityFlagsPad.x (the estimator's
     // pass-through gate) sees the resolved α.

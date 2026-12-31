@@ -33,13 +33,15 @@ class MaterialLibrary {
         [[nodiscard]] bool empty() const noexcept { return path.empty(); }
     };
 
-    /// All texture references for one material (one entry per bindless map slot).
+    /// All texture references for one material (one entry per bindless map slot, TextureSlot).
     /// Slot order matches GpuMaterial::textureIndices: [0] base_color, [1] normal,
     /// [2] ORM (occlusion/roughness/metalness), [3] emission; textureIndices2:
     /// [4] coat_normal, [5] tangent, [6] coat_tangent, [7] opacity;
     /// textureIndices3: [8] coat_weight, [9] transmission_weight, [10] subsurface_color,
     /// [11] subsurface_weight; textureIndices4: [12] transmission_color, [13] transmission_scatter,
-    /// [14] emission_luminance, [15] fuzz_weight.
+    /// [14] emission_luminance, [15] fuzz_weight; textureIndices5: [16] specular_roughness,
+    /// [17] base_metalness, [18] base_weight, [19] base_diffuse_roughness; then one member named
+    /// after its OpenPBR input for each of the slots 20–40, in slot order.
     struct MaterialTextureRefs {
         MaterialTextureRef base_color;
         MaterialTextureRef normal; ///< geometry_normal
@@ -59,6 +61,29 @@ class MaterialLibrary {
         MaterialTextureRef fuzz_weight;
         MaterialTextureRef specular_roughness; ///< the input's own map; replaces the ORM roughness when bound
         MaterialTextureRef base_metalness;     ///< the input's own map; replaces the ORM metalness when bound
+        MaterialTextureRef base_weight;
+        MaterialTextureRef base_diffuse_roughness;
+        MaterialTextureRef specular_weight;
+        MaterialTextureRef specular_color;
+        MaterialTextureRef specular_roughness_anisotropy;
+        MaterialTextureRef specular_ior;
+        MaterialTextureRef transmission_depth;
+        MaterialTextureRef transmission_scatter_anisotropy;
+        MaterialTextureRef transmission_dispersion_scale;
+        MaterialTextureRef transmission_dispersion_abbe_number;
+        MaterialTextureRef subsurface_radius;
+        MaterialTextureRef subsurface_radius_scale;
+        MaterialTextureRef subsurface_scatter_anisotropy;
+        MaterialTextureRef coat_color;
+        MaterialTextureRef coat_roughness;
+        MaterialTextureRef coat_roughness_anisotropy;
+        MaterialTextureRef coat_ior;
+        MaterialTextureRef coat_darkening;
+        MaterialTextureRef fuzz_color;
+        MaterialTextureRef fuzz_roughness;
+        MaterialTextureRef thin_film_weight;
+        MaterialTextureRef thin_film_thickness;
+        MaterialTextureRef thin_film_ior;
     };
 
     /// Load material definitions from a .materials.toml file, converting color

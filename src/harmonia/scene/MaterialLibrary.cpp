@@ -68,10 +68,11 @@ namespace {
     g.specularRoughAnisoIor =
         sm::float4{p.specular_roughness, p.specular_roughness_anisotropy, std::max(p.specular_ior, 1.0f), 0.0f};
 
-    // Transmission. OpenPBR stores its lengths in centimetres; the shaders work in metres.
+    // Transmission. OpenPBR stores its lengths in centimetres; the shaders work in metres. The y
+    // lane is unused: no shader reads it, so nothing is stored there.
     g.transmissionColorWeight = sm::float4(cc(p.transmission_color), p.transmission_weight);
     g.transmissionParams = sm::float4{p.transmission_depth * aether::kMetresPerOpenPbrLength,
-                                      p.specular_roughness,
+                                      0.0f,
                                       p.transmission_dispersion_scale,
                                       std::max(p.transmission_dispersion_abbe_number, 1.0f)};
     g.transmissionScatter = sm::float4(p.transmission_scatter, p.transmission_scatter_anisotropy);
@@ -179,6 +180,30 @@ bool MaterialLibrary::load(const std::filesystem::path& path,
         // ORM channel (surface.slang reads them after the ORM map).
         refs.specular_roughness = toRef(desc.map_specular_roughness, libraryDir);
         refs.base_metalness = toRef(desc.map_base_metalness, libraryDir);
+        // The maps of the inputs that had none (slots 18-40), in slot order.
+        refs.base_weight = toRef(desc.map_base_weight, libraryDir);
+        refs.base_diffuse_roughness = toRef(desc.map_base_diffuse_roughness, libraryDir);
+        refs.specular_weight = toRef(desc.map_specular_weight, libraryDir);
+        refs.specular_color = toRef(desc.map_specular_color, libraryDir);
+        refs.specular_roughness_anisotropy = toRef(desc.map_specular_roughness_anisotropy, libraryDir);
+        refs.specular_ior = toRef(desc.map_specular_ior, libraryDir);
+        refs.transmission_depth = toRef(desc.map_transmission_depth, libraryDir);
+        refs.transmission_scatter_anisotropy = toRef(desc.map_transmission_scatter_anisotropy, libraryDir);
+        refs.transmission_dispersion_scale = toRef(desc.map_transmission_dispersion_scale, libraryDir);
+        refs.transmission_dispersion_abbe_number = toRef(desc.map_transmission_dispersion_abbe_number, libraryDir);
+        refs.subsurface_radius = toRef(desc.map_subsurface_radius, libraryDir);
+        refs.subsurface_radius_scale = toRef(desc.map_subsurface_radius_scale, libraryDir);
+        refs.subsurface_scatter_anisotropy = toRef(desc.map_subsurface_scatter_anisotropy, libraryDir);
+        refs.coat_color = toRef(desc.map_coat_color, libraryDir);
+        refs.coat_roughness = toRef(desc.map_coat_roughness, libraryDir);
+        refs.coat_roughness_anisotropy = toRef(desc.map_coat_roughness_anisotropy, libraryDir);
+        refs.coat_ior = toRef(desc.map_coat_ior, libraryDir);
+        refs.coat_darkening = toRef(desc.map_coat_darkening, libraryDir);
+        refs.fuzz_color = toRef(desc.map_fuzz_color, libraryDir);
+        refs.fuzz_roughness = toRef(desc.map_fuzz_roughness, libraryDir);
+        refs.thin_film_weight = toRef(desc.map_thin_film_weight, libraryDir);
+        refs.thin_film_thickness = toRef(desc.map_thin_film_thickness, libraryDir);
+        refs.thin_film_ior = toRef(desc.map_thin_film_ior, libraryDir);
         m_textureRefs.insert_or_assign(name, std::move(refs));
     }
 

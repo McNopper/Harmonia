@@ -305,28 +305,56 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
         return {};
     }
 
-    const std::array<std::pair<std::uint32_t, const MaterialLibrary::MaterialTextureRef*>, 18> slots{{
-        {0u, &refs->base_color},
-        {1u, &refs->normal},
-        {2u, &refs->orm},
-        {3u, &refs->emission},
-        {4u, &refs->coat_normal},
-        {5u, &refs->tangent},
-        {6u, &refs->coat_tangent},
-        {7u, &refs->opacity},
-        {8u, &refs->coat_weight},
-        {9u, &refs->transmission_weight},
-        {10u, &refs->subsurface_color},
-        {11u, &refs->subsurface_weight},
-        {12u, &refs->transmission_color},
-        {13u, &refs->transmission_scatter},
-        {14u, &refs->emission_luminance},
-        {15u, &refs->fuzz_weight},
-        {16u, &refs->specular_roughness},
-        {17u, &refs->base_metalness},
+    // One entry per bindless map slot (MaterialLibrary::MaterialTextureRefs, TextureSlot), in
+    // slot order; a slot whose map is absent is skipped below.
+    using MaterialTextureRefs = MaterialLibrary::MaterialTextureRefs;
+    using Slot = MaterialLibrary::MaterialTextureRef MaterialTextureRefs::*;
+    const std::array<std::pair<std::uint32_t, Slot>, kMaterialTextureSlots> slots{{
+        {0u, &MaterialTextureRefs::base_color},
+        {1u, &MaterialTextureRefs::normal},
+        {2u, &MaterialTextureRefs::orm},
+        {3u, &MaterialTextureRefs::emission},
+        {4u, &MaterialTextureRefs::coat_normal},
+        {5u, &MaterialTextureRefs::tangent},
+        {6u, &MaterialTextureRefs::coat_tangent},
+        {7u, &MaterialTextureRefs::opacity},
+        {8u, &MaterialTextureRefs::coat_weight},
+        {9u, &MaterialTextureRefs::transmission_weight},
+        {10u, &MaterialTextureRefs::subsurface_color},
+        {11u, &MaterialTextureRefs::subsurface_weight},
+        {12u, &MaterialTextureRefs::transmission_color},
+        {13u, &MaterialTextureRefs::transmission_scatter},
+        {14u, &MaterialTextureRefs::emission_luminance},
+        {15u, &MaterialTextureRefs::fuzz_weight},
+        {16u, &MaterialTextureRefs::specular_roughness},
+        {17u, &MaterialTextureRefs::base_metalness},
+        {18u, &MaterialTextureRefs::base_weight},
+        {19u, &MaterialTextureRefs::base_diffuse_roughness},
+        {20u, &MaterialTextureRefs::specular_weight},
+        {21u, &MaterialTextureRefs::specular_color},
+        {22u, &MaterialTextureRefs::specular_roughness_anisotropy},
+        {23u, &MaterialTextureRefs::specular_ior},
+        {24u, &MaterialTextureRefs::transmission_depth},
+        {25u, &MaterialTextureRefs::transmission_scatter_anisotropy},
+        {26u, &MaterialTextureRefs::transmission_dispersion_scale},
+        {27u, &MaterialTextureRefs::transmission_dispersion_abbe_number},
+        {28u, &MaterialTextureRefs::subsurface_radius},
+        {29u, &MaterialTextureRefs::subsurface_radius_scale},
+        {30u, &MaterialTextureRefs::subsurface_scatter_anisotropy},
+        {31u, &MaterialTextureRefs::coat_color},
+        {32u, &MaterialTextureRefs::coat_roughness},
+        {33u, &MaterialTextureRefs::coat_roughness_anisotropy},
+        {34u, &MaterialTextureRefs::coat_ior},
+        {35u, &MaterialTextureRefs::coat_darkening},
+        {36u, &MaterialTextureRefs::fuzz_color},
+        {37u, &MaterialTextureRefs::fuzz_roughness},
+        {38u, &MaterialTextureRefs::thin_film_weight},
+        {39u, &MaterialTextureRefs::thin_film_thickness},
+        {40u, &MaterialTextureRefs::thin_film_ior},
     }};
 
-    for (const auto& [slot, ref] : slots) {
+    for (const auto& [slot, refMember] : slots) {
+        const MaterialLibrary::MaterialTextureRef* ref = &((*refs).*refMember);
         if (ref->empty()) {
             continue;
         }

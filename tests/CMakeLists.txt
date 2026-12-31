@@ -75,6 +75,7 @@ add_executable(harmonia_component_tests
     component/test_aces_gpu.cpp
     component/test_surface_frame.cpp
     component/test_extra_maps.cpp
+    component/test_openpbr_input_maps.cpp
     component/test_glare_pass.cpp
     component/test_host_image_upload_dds.cpp
     component/test_nrd_vulkan_adapter.cpp
@@ -188,7 +189,8 @@ set(COMPILE_SLANG_EXTRA_DEPENDS "${PROJECT_SOURCE_DIR}/shaders/surface.slang"
     "${PROJECT_SOURCE_DIR}/shaders/gpu_types.slang" "${PROJECT_SOURCE_DIR}/shaders/rng.slang")
 compile_slang_shaders(harmonia_surface_test_shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/surface_frame_test.slang"
-    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/extra_maps_test.slang")
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/extra_maps_test.slang"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/openpbr_input_maps_test.slang")
 unset(COMPILE_SLANG_EXTRA_DEPENDS)
 unset(COMPILE_SLANG_EXTRA_INCLUDE_DIRS)
 add_dependencies(harmonia_component_tests harmonia_surface_test_shaders)

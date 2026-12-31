@@ -48,8 +48,8 @@ struct GpuMaterial {
     sm::float4 specularRoughAnisoIor;
     sm::float4 transmissionColorWeight;
     sm::float4 transmissionParams;  ///< x = transmission_depth in metres (OpenPBR stores centimetres; the
-                                    ///< loader converts), y = (spec_roughness dup), z = dispersion_scale, w =
-                                    ///< dispersion_abbe_number
+                                    ///< loader converts), y = unused (no shader reads it), z =
+                                    ///< dispersion_scale, w = dispersion_abbe_number
     sm::float4 transmissionScatter; ///< xyz = transmission_scatter (single-scatter albedo), w =
                                     ///< transmission_scatter_anisotropy (g)
     sm::float4 subsurfaceColorWeight;
@@ -76,7 +76,22 @@ struct GpuMaterial {
                               ~0u,
                               ~0u,
                               ~0u}; ///< [transmission_color, transmission_scatter, emission_luminance, fuzz_weight]
-    sm::uint4 textureIndices5{~0u, ~0u, ~0u, ~0u}; ///< [specular_roughness, base_metalness, unused, unused]
+    sm::uint4 textureIndices5{~0u, ~0u, ~0u, ~0u}; ///< [specular_roughness, base_metalness, base_weight,
+                                                   ///< base_diffuse_roughness]
+    sm::uint4 textureIndices6{~0u, ~0u, ~0u, ~0u}; ///< [specular_weight, specular_color,
+                                                   ///< specular_roughness_anisotropy, specular_ior]
+    sm::uint4 textureIndices7{~0u,
+                              ~0u,
+                              ~0u,
+                              ~0u}; ///< [transmission_depth, transmission_scatter_anisotropy,
+                                    ///< transmission_dispersion_scale, transmission_dispersion_abbe_number]
+    sm::uint4 textureIndices8{~0u, ~0u, ~0u, ~0u};  ///< [subsurface_radius, subsurface_radius_scale,
+                                                    ///< subsurface_scatter_anisotropy, coat_color]
+    sm::uint4 textureIndices9{~0u, ~0u, ~0u, ~0u};  ///< [coat_roughness, coat_roughness_anisotropy, coat_ior,
+                                                    ///< coat_darkening]
+    sm::uint4 textureIndices10{~0u, ~0u, ~0u, ~0u}; ///< [fuzz_color, fuzz_roughness, thin_film_weight,
+                                                    ///< thin_film_thickness]
+    sm::uint4 textureIndices11{~0u, ~0u, ~0u, ~0u}; ///< [thin_film_ior, unused, unused, unused]
     /// OpenPBR's vector3 inputs, world space: geometry_normal, geometry_tangent,
     /// geometry_coat_normal, geometry_coat_tangent. The zero vector is OpenPBR's default, the
     /// unperturbed normal / tangent of the geometry.
@@ -193,6 +208,52 @@ static_assert(std::is_trivially_copyable_v<GpuVertex>);
 
 /// Sentinel texture index: slot holds no texture.
 static constexpr std::uint32_t kNoTexture = ~0u;
+
+/// The bindless map slots of a GpuMaterial: one per `map_*` key of the Aether material format,
+/// four per `textureIndices*` group, slots 0–3 in `textureIndices` and slots 4·g … 4·g+3 in
+/// `textureIndices(g+1)`. Slots 0–17 are the original eighteen; 18–40 are the maps of the inputs
+/// that had none, in the order of OpenPBR's parameter reference (the names are the `TextureSlot`
+/// enum of `scene/Material.hpp`). The three lanes after the last slot are unused.
+static constexpr std::uint32_t kMaterialTextureSlots = 41;
+static constexpr std::uint32_t kMaterialTextureSlotGroups = 12;
+
+/// The group of bindless indices that holds map slot @p slot, or nullptr when the slot is out of
+/// range. The one place the slot-to-field mapping lives on the host; a const material yields a
+/// const group.
+template <typename MaterialRef>
+[[nodiscard]] auto textureSlotGroup(MaterialRef&& material, std::uint32_t slot) noexcept
+    -> decltype(&material.textureIndices) {
+    if (slot >= kMaterialTextureSlots) {
+        return nullptr;
+    }
+    switch (slot >> 2) {
+    case 0:
+        return &material.textureIndices;
+    case 1:
+        return &material.textureIndices2;
+    case 2:
+        return &material.textureIndices3;
+    case 3:
+        return &material.textureIndices4;
+    case 4:
+        return &material.textureIndices5;
+    case 5:
+        return &material.textureIndices6;
+    case 6:
+        return &material.textureIndices7;
+    case 7:
+        return &material.textureIndices8;
+    case 8:
+        return &material.textureIndices9;
+    case 9:
+        return &material.textureIndices10;
+    case 10:
+        return &material.textureIndices11;
+    default:
+        return nullptr;
+    }
+}
+
 static_assert(std::is_trivially_copyable_v<GpuMaterial>);
 static_assert(std::is_trivially_copyable_v<GpuLight>);
 static_assert(std::is_trivially_copyable_v<GpuEmissiveTriangle>);
@@ -200,7 +261,7 @@ static_assert(std::is_trivially_copyable_v<CameraData>);
 static_assert(std::is_trivially_copyable_v<PushConstants>);
 
 static_assert(sizeof(GpuVertex) == 48);
-static_assert(sizeof(GpuMaterial) == 400);
+static_assert(sizeof(GpuMaterial) == 496);
 static_assert(sizeof(GpuLight) == 64);
 static_assert(sizeof(GpuEmissiveTriangle) == 80);
 static_assert(sizeof(CameraData) == 176);

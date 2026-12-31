@@ -475,7 +475,6 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         m.baseColorWeight = float4(1.0, 1.0, 1.0, 1.0);
         m.transmissionColorWeight = float4(1.0, 1.0, 1.0, tW);
         m.specularRoughAnisoIor.x = 0.2;
-        m.transmissionParams.y = 0.2;
         const float th = radians(deg);
         const float3 wo = float3(sin(th), 0, -cos(th)); // backface view direction (inside solid looking at inner wall)
         const float3 qR = evalHemisphereIntegralCoop(m, wo, true, 1.0, 1536u, lane);

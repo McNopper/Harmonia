@@ -9,6 +9,56 @@
 
 namespace harmonia::scene {
 
+/// The bindless map slots of GpuMaterial: one per `map_*` key of the Aether material format.
+/// Slots 0-17 are the original eighteen, in their historical order; 18-40 are the maps of the
+/// inputs that had none, in the order of OpenPBR's parameter reference. The slots of the format
+/// and the shader table (`shaders/surface.slang`) are the same numbers.
+enum class TextureSlot : std::uint32_t {
+    BaseColor = 0,
+    GeometryNormal,
+    Orm, ///< packed: specular_roughness (G) and base_metalness (B)
+    EmissionColor,
+    GeometryCoatNormal,
+    GeometryTangent,
+    GeometryCoatTangent,
+    GeometryOpacity,
+    CoatWeight,
+    TransmissionWeight,
+    SubsurfaceColor,
+    SubsurfaceWeight,
+    TransmissionColor,
+    TransmissionScatter,
+    EmissionLuminance,
+    FuzzWeight,
+    SpecularRoughness,
+    BaseMetalness,
+    BaseWeight,
+    BaseDiffuseRoughness,
+    SpecularWeight,
+    SpecularColor,
+    SpecularRoughnessAnisotropy,
+    SpecularIor,
+    TransmissionDepth,
+    TransmissionScatterAnisotropy,
+    TransmissionDispersionScale,
+    TransmissionDispersionAbbeNumber,
+    SubsurfaceRadius,
+    SubsurfaceRadiusScale,
+    SubsurfaceScatterAnisotropy,
+    CoatColor,
+    CoatRoughness,
+    CoatRoughnessAnisotropy,
+    CoatIor,
+    CoatDarkening,
+    FuzzColor,
+    FuzzRoughness,
+    ThinFilmWeight,
+    ThinFilmThickness,
+    ThinFilmIor,
+};
+static_assert(static_cast<std::uint32_t>(TextureSlot::ThinFilmIor) + 1 == kMaterialTextureSlots);
+static_assert(kMaterialTextureSlotGroups == 12);
+
 class Material {
   public:
     // opacityFlagsPad.y selects the delta-mode of the surface; the values must
@@ -57,7 +107,7 @@ class Material {
         material.m_gpu.specularColorWeight = sm::float4{1.0f, 1.0f, 1.0f, 1.0f};
         material.m_gpu.specularRoughAnisoIor = sm::float4{sm::saturate(roughness), 0.0f, std::max(ior, 1.0f), 0.0f};
         material.m_gpu.transmissionColorWeight = sm::float4{1.0f, 1.0f, 1.0f, 1.0f};
-        material.m_gpu.transmissionParams = sm::float4{0.0f, sm::saturate(roughness), 0.0f, 0.0f};
+        material.m_gpu.transmissionParams = sm::float4{0.0f, 0.0f, 0.0f, 0.0f};
         material.m_gpu.opacityFlagsPad = sm::float4{1.0f, kDeltaModeGlass, 0.0f, 0.0f}; // opacity=1, delta transmission
         return material;
     }
@@ -110,22 +160,20 @@ class Material {
         return *this;
     }
 
-    /// Set a bindless texture index for a given map slot. Each slot is the texture of one OpenPBR
-    /// input: 0 base_color, 1 geometry_normal, 2 orm, 3 emission_color, 4 geometry_coat_normal,
-    /// 5 geometry_tangent, 6 geometry_coat_tangent, 7 geometry_opacity, 8 coat_weight,
-    /// 9 transmission_weight, 10 subsurface_color, 11 subsurface_weight, 12 transmission_color,
-    /// 13 transmission_scatter, 14 emission_luminance, 15 fuzz_weight, 16 specular_roughness,
-    /// 17 base_metalness. Out-of-range slots are ignored (no write).
+    /// Set a bindless texture index for a map slot (TextureSlot, 0–40). The mapping from a slot
+    /// to its `textureIndices*` group and lane is `harmonia::textureSlotGroup`. A slot out of
+    /// range is ignored (no write).
     void setTextureIndex(std::uint32_t slot, std::uint32_t idx) noexcept {
-        if (slot > 17U) {
-            return;
+        if (sm::uint4* group = textureSlotGroup(m_gpu, slot)) {
+            (*group)[static_cast<std::int32_t>(slot & 3U)] = idx;
         }
-        sm::uint4& slots = slot < 4U    ? m_gpu.textureIndices
-                           : slot < 8U  ? m_gpu.textureIndices2
-                           : slot < 12U ? m_gpu.textureIndices3
-                           : slot < 16U ? m_gpu.textureIndices4
-                                        : m_gpu.textureIndices5;
-        slots[static_cast<std::int32_t>(slot & 3U)] = idx;
+    }
+
+    /// The bindless texture index bound to map slot @p slot, kNoTexture when none or the slot is
+    /// out of range.
+    [[nodiscard]] std::uint32_t textureIndex(std::uint32_t slot) const noexcept {
+        const sm::uint4* group = textureSlotGroup(m_gpu, slot);
+        return group != nullptr ? (*group)[static_cast<std::int32_t>(slot & 3U)] : kNoTexture;
     }
 
     [[nodiscard]] const GpuMaterial& gpu() const noexcept { return m_gpu; }

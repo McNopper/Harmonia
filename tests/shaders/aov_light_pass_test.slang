@@ -155,7 +155,6 @@ GpuMaterial makeAovMaterial(uint matIdx) {
         m.baseColorWeight = float4(1.0, 1.0, 1.0, 1.0);
         m.specularRoughAnisoIor = float4(0.2, 0.0, 1.5, 0.0);
         m.transmissionColorWeight.w = 0.5;
-        m.transmissionParams.y = 0.2;
     } else if (matIdx == 2u) {
         m.subsurfaceColorWeight = float4(0.8, 0.4, 0.2, 1.0);
         m.opacityFlagsPad = float4(1.0, 0.0, 0.0, 1.0);
