@@ -19,7 +19,7 @@ committed. Only regenerating the fixtures needs it.
 
 `make_fixture.py` writes the TGA; the image is a pure function of the pixel position: a
 per-channel gradient that wraps around, four saturated 4x4 corner patches (red, green,
-blue, white) and a grey checker in the centre whose cells are 4x4. Every feature is
+blue, white) and a gray checker in the center whose cells are 4x4. Every feature is
 aligned to the block grid on purpose. Row 0 is the top row, as in the DDS files.
 
 ## Regenerating

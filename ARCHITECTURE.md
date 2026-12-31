@@ -99,7 +99,7 @@ architecture-beta
   harmonia:B --> T:hyperion
 ```
 
-Three kinds of neighbours surround the repositories:
+Three kinds of neighbors surround the repositories:
 
 - **People and tooling.** An author produces assets with DCC tools and the authoring tools of
   Aether (`blender_to_aether`, `usd_to_aether`, `gltf_to_aether`, `mtlx_to_aether`,
@@ -239,7 +239,7 @@ methodology](README.md#parity-methodology). The limits are never loosened to pas
 
 #### The layer stack of the engine
 
-Read from top to bottom, an include may only point downwards. The columns are the repositories,
+Read from top to bottom, an include may only point downward. The columns are the repositories,
 the rows the layers of the engine; the block diagram is the same representation the generated
 contract diagrams below use. The declared dependencies are in the module table and the
 dependency diagram under [Static view of the module stack](#static-view-of-the-module-stack).
@@ -584,7 +584,7 @@ flowchart TB
 ```
 
 Aether parses and evaluates on the CPU and never talks to the GPU: textures are paths, materials
-are values recorded verbatim in the colour space of their library, lights are validated. Harmonia
+are values recorded verbatim in the color space of their library, lights are validated. Harmonia
 turns the descriptors into GPU state through the `ISceneBuilder` callbacks, and each renderer's
 `Scene` lays the result out for its own pipeline. The format reference is
 [Aether README, File format reference][aether-format]; the loading rules (path resolution, camera

@@ -4,7 +4,7 @@ Orientation for coding agents. [README.md](README.md) is the complete reference 
 people; this file lists what needs to be known before changing code and points to the
 section that explains it.
 
-## What this repo is
+## What this repository is
 
 Harmonia is the shared Vulkan library under the two path tracers of the family.
 Hyperion is the offline path tracer whose renders are the ground truth; Theia is the
@@ -19,8 +19,8 @@ config:
 flowchart LR
     SM["slang-math<br/>math"]@{ row: 2, column: 1 }
     A["Aether<br/>file format"]@{ row: 2, column: 2 }
-    H["<b>Harmonia</b><br/>shared Vulkan lib (this repo)"]@{ row: 3, column: 3 }
-    Hy["Hyperion<br/>path tracer · ground truth"]@{ row: 2, column: 4 }
+    H["<b>Harmonia</b><br/>shared Vulkan library (this repository)"]@{ row: 3, column: 3 }
+    Hy["Hyperion<br/>offline path tracer · reference renderer"]@{ row: 2, column: 4 }
     T["Theia<br/>real-time renderer"]@{ row: 4, column: 4 }
     SM --> A
     SM --> H
@@ -237,7 +237,7 @@ The pipeline binary cache (`core::PipelineBinaryCache`) is on by default in
 pipeline key and a hash of the pipeline's debug name; a changed driver global key
 deletes every entry. Details: [README: Device layer](README.md#device-layer).
 
-## Build & test
+## Build and test
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `

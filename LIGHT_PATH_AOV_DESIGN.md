@@ -11,7 +11,7 @@ contract is gated by `SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy
 is bit-identical with the AOV on or off. **Scope boundaries (Theia, and medium-walk depth)** are
 recorded below.
 Owner scope: Harmonia (shared estimator) + Hyperion (offline output) +
-Theia (real-time output). Conventions live in each repo's `AGENTS.md`.
+Theia (real-time output). Conventions live in each repository's `AGENTS.md`.
 
 ## Why
 

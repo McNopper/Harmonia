@@ -338,6 +338,24 @@ double-sided (a path tracer shades both sides), displacement and volume graphs, 
 and refraction depth, a named UV map on an image or Normal Map node (single UV set). The
 refusals and warnings stay as the safety net for everything a package does not cover.
 
+### The two major interfaces: seam work (2026-12-31)
+
+The architecture designs two seams on purpose ([Harmonia `ARCHITECTURE.md`, The two major
+interfaces](ARCHITECTURE.md#the-two-major-interfaces)): the scene description interface (Aether
+today; OpenUSD or glTF would be another reader of the same description model) and the render
+interface (the windowed `App` today; a Hydra render delegate or an ANARI device would be another
+host on the same contracts). No standard or API is added; these items make the seams real.
+
+| # | Item | What is not clean today | Change | Depends on | Images |
+|---|------|-------------------------|--------|------------|--------|
+| S1 | Renderers include no format library | `Theia/src/demo/Application.hpp` and `Hyperion/src/demo/Application.cpp` include Aether for one call, `aether::SceneAnimator::cameraPoseFromEvaluated` | camera evaluation through the engine (`SceneBase` or `renderer::CameraAssembly`), then `forbidden: aether` in both renderer contracts | — | none (same evaluation, new owner) |
+| S2 | Reader interface at the import port | `SceneLoader` is bound to the Aether reader by name and by call | a format-neutral importer in Harmonia and the Aether reader behind a small reader interface (description at a time); a second format becomes a new module | — | none (refactor) |
+| S3 | Headless render session | the frame orchestration (`loadScene`, `renderSceneReferred`, `renderOffscreen`) lives in the window-owning `App`; nothing can drive the engine without a window | extract a render session (device, scene, renderer, stages, frame executor, output) that `App`, the capture and a future host share; `App` becomes a thin host | R1–R3, R6 (same files) | none (refactor); proven by byte-identical captures |
+| S4 | Description types only at the seam | `ISceneBuilder`/`SceneBase` signatures show `aether::` types; the decision that `aether::types` is the description model is recorded but not checked | contract lines in Harmonia's `arch` block that keep Aether's `format` layer out of `ISceneBuilder` headers (types only), once S2 names the boundary | S2 | none |
+| S5 | Later, not scheduled | — | Hydra render delegate, ANARI device, OpenUSD and glTF readers: each is a new host or a new reader on the seams above | S1–S4 | — |
+
+Order: S1 (S, now) → S2 → S4 → S3 after the robustness items; S5 only on an owner decision.
+
 **B. Documentation drift (claim → what the code does).** The rows are independent of each other
 and are closed by the single-source pass A18; where a row is already partly covered by the new
 `ARCHITECTURE.md` files, that is noted.
