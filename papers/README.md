@@ -4,15 +4,13 @@ Links to the papers and specifications behind the techniques of this library. PD
 not redistributed: download them from the official sources and keep them locally (the
 folder ignores PDF files).
 
-## Goals that decide a conflict
+## Context
 
-- **Hyperion** stands for the best OpenPBR quality and is the ground truth. OpenPBR
-  formulas and parameters are mandatory and never diverge from MaterialX.
-- **Theia** trades quality for real-time frame time. Sampling and efficiency techniques
-  are free to change; a change of the BSDF model must match Hyperion exactly.
-
-A technique that supersedes an older one replaces it; the old code is deleted. Neural
-and learned techniques are not used anywhere in the family.
+Hyperion, the offline path tracer, is the reference renderer of the family; Theia, the
+real-time renderer, is checked against it. The goals of the two renderers, the rules that
+decide a conflict between techniques (the adoption criterion, one slot per technique, what
+is excluded) and the status of every technique are in [PLAN.md](../PLAN.md), sections 1
+and 3.
 
 ## Adopted
 
@@ -28,18 +26,18 @@ described in [README.md](../README.md) and [PLAN.md](../PLAN.md).
 | Anisotropic micrograin distribution | Lucas, Ribardière & Pacanowski — *A Reflectance Model for Anisotropic Micrograin BSDF* | TOG 2024 | [doi:10.1145/3658224](https://doi.org/10.1145/3658224) · [HAL](https://hal.science/hal-04567402) | `math.slang` | The OpenPBR flake lobe |
 | Owen-scrambled Sobol' sampler | Burley — *Practical Hash-Based Owen Scrambling* | JCGT 2020 | [JCGT](https://jcgt.org/published/0009/04/01/) | `rng.slang` | Sampling only |
 | Specular manifold sampling | Zeltner, Georgiev & Jakob — *Specular Manifold Sampling for Rendering High-Frequency Caustics and Glints* | SIGGRAPH 2020 | [doi:10.1145/3386569.3392408](https://doi.org/10.1145/3386569.3392408) · [EPFL](https://rgl.epfl.ch/publications/Zeltner2020Specular) | `sms.slang`, `sms_geometry.slang`, `sms_solver.slang` | Sampling only |
-| Trust regions and priors for specular manifold sampling, with spatiotemporal resampling | Hong et al. — *Sample Space Partitioning and Spatiotemporal Resampling for Specular Manifold Sampling* | SIGGRAPH Asia 2025 | [doi:10.1145/3757377.3763927](https://doi.org/10.1145/3757377.3763927) · [NVIDIA](https://research.nvidia.com/labs/rtr/publication/hong2025partition/) | `sms_partition.slang`, `sms_prior.slang` | Sampling only; the reuse is Theia's |
-| ReSTIR path tracing, enhanced (builds on Bitterli et al. 2020 and on the generalized resampled importance sampling of Lin et al. 2022) | Lin, Kettunen & Wyman — *ReSTIR PT Enhanced* | I3D 2026 | [doi:10.1145/3804494](https://doi.org/10.1145/3804494) · [NVIDIA](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/) | Capture hooks in `path_integrator.slang` | Theia's path reservoir only |
+| Trust regions and priors for specular manifold sampling, with spatiotemporal resampling | Hong et al. — *Sample Space Partitioning and Spatiotemporal Resampling for Specular Manifold Sampling* | SIGGRAPH Asia 2025 | [doi:10.1145/3757377.3763927](https://doi.org/10.1145/3757377.3763927) · [NVIDIA](https://research.nvidia.com/labs/rtr/publication/hong2025partition/) | `sms_partition.slang`, `sms_prior.slang` | Sampling only; the spatiotemporal resampling is used by Theia's GI pass |
+| ReSTIR path tracing, enhanced (builds on Bitterli et al. 2020 and on the generalized resampled importance sampling of Lin et al. 2022) | Lin, Kettunen & Wyman — *ReSTIR PT Enhanced* | I3D 2026 | [doi:10.1145/3804494](https://doi.org/10.1145/3804494) · [NVIDIA](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/) | Capture hooks in `path_integrator.slang` | Used by the path reservoir of Theia's GI pass only; the shared estimator carries the capture hooks |
 | Converging, algorithm-agnostic denoiser blend | Denisova, Manetti, Bocchi & Iadanza — *Converging Algorithm-Agnostic Denoising for Monte Carlo Rendering* | I3D 2024 | [doi:10.1145/3675384](https://doi.org/10.1145/3675384) | Denoiser pass (`convergingMode`) | Presentation only; no effect in a capture; not enabled by the applications |
 
 ## Best-practice sources
 
 | Source | Date | Link | Used for |
 |--------|------|------|----------|
-| Manifold next-event estimation | 2015 | [Paper](https://diglib.eg.org/items/8c90eb94-3232-4136-9b24-0d7d896399de/full) | Active exact caustic-transport design for the Shader Playground; ordinary MNEE covers surface receivers, so a bulk-volume suffix needs a separate unbiased derivation |
+| Manifold next-event estimation | 2015 | [Paper](https://diglib.eg.org/items/8c90eb94-3232-4136-9b24-0d7d896399de/full) | Reference for the exact caustic-transport investigation of the Shader Playground ([PLAN.md](../PLAN.md), section 4); ordinary MNEE covers surface receivers, so a bulk-volume suffix needs a separate unbiased derivation |
 | Subdivision next-event estimation for path-traced SSS | 2016 | [Project page](https://jannovak.info/publications/SNEE/index.html) | Unbiased subsurface NEE reference for the same investigation |
-| Point-based light transport for participating media with refractive boundaries | 2016 | [Paper](https://inria.hal.science/hal-01327239/file/pbgiscattering.pdf) | Volume-caustic reference: refraction focuses illumination and volumetric scattering blurs it; candidate for the light-path alternative, not yet adopted |
-| NVIDIA — *Real-Time Path Tracing in Games* (RTXPT performance whitepaper) | June 2026 | [Repository](https://github.com/NVIDIA-RTX/Whitepapers/tree/main/pt_performance_whitepaper) · [PDF](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/pt_performance_whitepaper_en.pdf) | Source of several evaluations ([PLAN.md](../PLAN.md), section 5): material level of detail by ray class and the world-space radiance cache were adopted in Theia; world-space light grids and the NRD denoiser were not |
+| Point-based light transport for participating media with refractive boundaries | 2016 | [Paper](https://inria.hal.science/hal-01327239/file/pbgiscattering.pdf) | Volume-caustic reference: refraction focuses illumination and volumetric scattering blurs it; reference for the light-path alternative of the same investigation |
+| NVIDIA — *Real-Time Path Tracing in Games* (RTXPT performance whitepaper) | June 2026 | [Repository](https://github.com/NVIDIA-RTX/Whitepapers/tree/main/pt_performance_whitepaper) · [PDF](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/pt_performance_whitepaper_en.pdf) | Source of the material level of detail and the world-space radiance cache used by Theia's interactive window; the evaluations of the whitepaper's other techniques are in [PLAN.md](../PLAN.md), section 5 |
 | NVIDIA Vulkan ray tracing tutorial (nvpro samples) | version 2.0 | [Repository](https://github.com/nvpro-samples/vk_raytracing_tutorial) | Reference for the ray-tracing pipeline versus ray queries, the shader-binding-table layout, and the build and refit of acceleration structures with opacity micromaps |
 | *Spatiotemporal reservoir resampling* | online encyclopedia | [Article](https://en.wikipedia.org/wiki/Spatiotemporal_reservoir_resampling) | Introduction to the concepts of the ReSTIR papers: weighted reservoir sampling, confidence weights and shift mappings |
 

@@ -6,10 +6,10 @@ masked-`evalBSDF` weight evaluation `evalBSDFPassWeights`, and tagging at the em
 and light-source hits; conservation, routing, and AOV on/off bit-identity gated by
 `BsdfMeasure_AovConservationAndRouting`, `AovLightPass_*`, and `BsdfSamplerConsistency_*`. Hyperion
 writes the eight buckets to `<stem>_aov.exr` via `--aov`. Theia decomposes the shared walk through
-the `aovMain` second dispatch - §Theia - and the same capture writes the same EXR; its conservation
-contract is gated by `SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy`). The estimator
-is bit-identical with the AOV on or off. **Scope boundaries (Theia, and medium-walk depth)** are
-recorded below.
+the `aovMain` second dispatch (§Theia) and the same capture writes the same EXR; its implementation
+and tests are described in Theia's documentation (links in §Theia). The estimator
+is bit-identical with the AOV on or off. **Scope boundaries** - the Theia walk (§Theia) and the
+medium-walk depth (below) - are recorded with their implementation.
 Owner scope: Harmonia (shared estimator) + Hyperion (offline output) +
 Theia (real-time output). Conventions live in each repository's `AGENTS.md`.
 
@@ -145,39 +145,14 @@ external program record AOV_NOOK_LOCALIZATION_20261218.md, 2026-12-20).
 
 ### Theia — real-time output
 
-**Landed via the second-dispatch design.** The production megakernel's compile
-inputs are untouched (`Theia/shaders/gi.comp.slang` — its sensitivity to codegen- and
-descriptor-layout-perturbation in NVIDIA's pipeline JIT is documented in Theia's `PLAN.md`);
-the AOV walk lives in `Theia/shaders/gi_aov.comp.slang`, compiled TOGETHER WITH
-`Theia/shaders/gi.comp.slang` as one module into `gi.comp.aovMain.spv` (Theia-local custom
-command) and dispatched once per frame only when `--aov` / `GiPass::Config::aov` is set.
-The buckets live on their OWN descriptor set (`[[vk::binding(0, 1)]]`) in the layout
-Hyperion uses (8 × float4 per pixel, GPU_TO_CPU) — the production set-0 layout stays at 36
-bindings — and the shared capture (`AppOffscreen`) writes the identical `<stem>_aov.exr`
-through `saveExrAov`. **Gated:** `Theia/tests/module/test_light_path_aov.cpp` checks the source
-contracts in every non-long run (section Tests below); GPU conservation is gated by
-`SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy` (part of Theia's 15 long
-`FrameFixture` tests — **on demand only per owner policy 2026-12-19, never a release gate**).
-The AOV kernel's first pipeline JIT can take minutes on this driver; the production kernel's
-JIT stays fast.
-
-**v1 scope (Theia): the buckets decompose the AOV walk's own shared-estimator path trace.**
-`aovMain` (`Theia/shaders/gi_aov.comp.slang`) rebuilds the primary surface (skipping background
-and matte pixels) and runs its own deterministic per-vertex loop (RNG stream `0xA0`) calling
-`integrateSurface` at each surface vertex with `state.aovEnabled = 1` and analytic-light NEE
-enabled for `depth != 0` (primary analytic direct light belongs to the raster forward pass).
-Continuation misses follow Hyperion's miss rule using the loop's local `depth` counter
-(number of surfaces spawned through, pass-throughs excluded): `depth == 0` (the camera ray
-itself, after opacity pass-throughs) goes to `environment`, otherwise the hit is a
-light-source hit routed through `aovAccumLightHitW` (`depth <= 1` → direct else indirect).
-The eight buckets decompose **`aovMain`'s `state.radiance`** — not `main`'s
-`(sumIndirect + sumEnvNee)` and not the production ReSTIR-PT estimate. Conservation is checked
-per pixel per frame as `|sum(buckets) - state.radiance| <= 1e-3 * max(|state.radiance|, 1)` per
-channel, with a flag (`0` ok, `1` violated) accumulated into bucket 0's spare `.w` across
-frames. Because `aovMain` runs this walk itself, its buckets do **not** depend on ReSTIR mode
-flags (`--no-restir-pt` is not needed to populate them). Outside the v1 decomposition, for v2:
-the forward raster base (primary emission + raster direct), the ReSTIR DI/PT reservoir terms,
-buckets on reservoir/replay candidates, and any primary terms outside `integrateSurface`.
+Theia implements the output as an opt-in second dispatch of its GI pass (`aovMain` in
+`Theia/shaders/gi_aov.comp.slang`): it runs its own walk of the shared estimator, decomposes that
+walk's radiance into the same eight buckets, and the shared capture writes the identical
+`<stem>_aov.exr`. The implementation - the second dispatch and its compile command, the descriptor
+set, the push constants and the dispatch site - is in
+[Theia's ARCHITECTURE.md, The frame in Theia](https://github.com/McNopper/Theia/blob/main/ARCHITECTURE.md#the-frame-in-theia);
+the behavior of the walk, its v1 scope (what the buckets decompose and what stays outside) and its
+tests are in [Theia's README, Light-path AOV](https://github.com/McNopper/Theia/blob/main/README.md#light-path-aov).
 
 ## Tests
 
@@ -189,22 +164,11 @@ buckets on reservoir/replay candidates, and any primary terms outside `integrate
   depth-0 pass-weight invariance past depth 0 (`AovLightPass_IntegrateSurfaceIsBitIdenticalAndConserving`);
   masked `evalBSDF` partition completeness and Cycles lobe classes including diffuseTrans and
   transmission-only directions (`AovLightPass_EvalWeightsAndNeeRoutingMatchCyclesClasses`).
-- **Theia source-contract tests** (`Theia/tests/module/test_light_path_aov.cpp`, 5 tests in
-  the non-long module selection `TheiaAovBucketContract` ×3 and `TheiaAovModuleContract` ×2):
-  `AovBuckets` has the eight `float3` fields in the documented order;
-  `Theia/shaders/gi_aov.comp.slang` writes all eight into `t_aovBuckets[aovBase + 0u..7u]` with
-  no ninth write; bucket 0's `.w` carries the conservation flag against `state.radiance` while
-  buckets 1–7 write `.w = 0.0`; `Theia/shaders/gi_aov.comp.slang` declares **no**
-  `[[vk::push_constant]]` of its own (it shares `Theia/shaders/gi.comp.slang`'s block); and its walk
-  sets `state.aovEnabled`, initializes
-  `state.aov = aovEmpty()` and `state.radiance = 0.0` and never assigns `state.radiance` after
-  initialization. The earlier offset-216 push-word description was stale and is removed.
-- **GPU frame conservation (on demand)**: Theia's
-  `SmsAovFrameFixture.BucketsConserveTheWalkAndCarryItsEnergy` (in the long `FrameFixture`
-  class — on demand only per owner policy 2026-12-19, never a release gate) runs frames and
-  asserts the conservation flag is zero on every pixel and buckets are populated. Theia AOV ==
-  Hyperion AOV for the same scene/seed on a matching object set is a cross-renderer check for
-  integration drift; `aovMain` already walks the classic per-vertex shared estimator.
+- **Cross-renderer check:** Theia AOV == Hyperion AOV for the same scene/seed on a matching object
+  set is a check for integration drift; Theia's `aovMain` walks the classic per-vertex shared
+  estimator. Theia's tests - the source contracts of `Theia/tests/module/test_light_path_aov.cpp`
+  and the on-demand GPU frame-conservation fixture - are listed with its implementation
+  ([Theia's README, Light-path AOV](https://github.com/McNopper/Theia/blob/main/README.md#light-path-aov)).
 - **Parity against Cycles (open post-v1.2.3 — do not claim green)**: pre-v1.2.3 AOV comparisons
   were measured (the nook ratio above), but they predate v1.2.3's per-closure bump/terminator and
   per-channel AOV changes. The open post-bump Cycles re-sweep (`hyp4` in `PLAN.md`, section 3) has
@@ -222,13 +186,15 @@ buckets on reservoir/replay candidates, and any primary terms outside `integrate
 1. Harmonia: `AovBuckets` + per-channel pass weights (`aovPassDiffuse`/`aovPassGlossy`) + tagging in
    `integrateSurface` (gated, no estimator change). Land with the conservation unit test. — done
 2. Hyperion: multilayer-EXR writer + `--aov`. — done
-3. Theia: bucket output + `aovEnabled` (buffer + shared EXR writer; §Theia for the v1 scope).
+3. Theia: bucket output + `aovEnabled` (buffer + shared EXR writer; the v1 scope is in
+   [Theia's README, Light-path AOV](https://github.com/McNopper/Theia/blob/main/README.md#light-path-aov)).
    Landed 2026-12-18 as the `aovMain` second dispatch - the production kernel untouched.
 4. Compare against a Cycles AOV export (the original option-1 ask) to close the loop — **open
    for post-v1.2.3 transport (`hyp4`, Blender 5.4 Alpha or newer, scene-referred EXRs)**; pre-v1.2.3
    AOV comparisons are historical only.
 5. v2: carry buckets through the reservoir/replay records and tag the raster base and the
-   out-of-band primary terms (§Theia).
+   out-of-band primary terms (the terms outside the v1 scope listed in
+   [Theia's README, Light-path AOV](https://github.com/McNopper/Theia/blob/main/README.md#light-path-aov)).
 
 ## Note on Cycles AOVs (the comparison side)
 
