@@ -209,15 +209,12 @@ every commit that touches a diagram.
 `independent` means the row can start now. The resulting order of work, so that the next session
 can fix this in a structured way:
 
-1. **Commit the third gate:** A19, the Mermaid harness into `tools/`, registered like the other
-   two (GitHub renders the grid diagrams, verified 2026-12-31; the generated diagrams keep
-   `block-beta`).
-3. **Enforce the contract in the build, fix the two likely bugs:** A1, then A9 and A12, then A7.
-4. **One style for links, one home per statement:** A3, then A16, then the single-source pass A18
+2. **Enforce the contract in the build, fix the two likely bugs:** A1, then A9 and A12, then A7.
+3. **One style for links, one home per statement:** A3, then A16, then the single-source pass A18
    (the audit can be registered as a release gate now that the engines are shared), which
    closes the B rows.
-5. **Hygiene sweep, one family-wide change:** A6 (two READMEs left), A8, A11, A14, A15, A17, C2, C3 (A3, A5, A10 done).
-6. **Memory and size:** C1 after A12 (the same release point); A13 before the next feature lands
+4. **Hygiene sweep, one family-wide change:** A6 (two READMEs left), A8, A11, A14, A15, A17, C2, C3 (A3, A5, A10 done).
+5. **Memory and size:** C1 after A12 (the same release point); A13 before the next feature lands
    in the two files.
 
 Rows that change several repositories are committed per repository in the release order
@@ -240,8 +237,7 @@ slang-math, Aether, Harmonia, Hyperion and Theia; a `GIT_TAG` pin moves only in 
 | A16 | Harmonia | Documentation that belongs elsewhere after the consolidation: `LIGHT_PATH_AOV_DESIGN.md:146-180` (Theia's AOV implementation and tests), `papers/README.md:9-15,31-32,39-42` (PLAN-level statements), `tests/assets/sms/README.md:13,26` (Theia tools); the parity limits are stated three times inside Harmonia (README, AGENTS.md, `tools/README.md`) | Move the Theia parts, state the limits once and link | A3 (the moved parts need the link style) |
 | A17 | all five | Stale code comments that the documentation echoed: Aether `SceneParser.hpp:23-26,42,156`, `MaterialLibrary.hpp:32,52-57`, `OpacityMicromap.hpp:70`, `omm_bake.py:2,1168`; Theia `ForwardRenderer.hpp:148`, `Application.hpp:216`, `GiPass.hpp:161-162`, `forward_render.frag.slang:3`, `gi.comp.slang:20`; Harmonia `SceneLoader.hpp:44,50`; Hyperion `CMakeLists.txt:229`; slang-math `CMakeLists.txt:17-19,217`, `build.yml:141-145,170-171`; Harmonia `build.yml:75` (mojibake) | Fix the comments with the next change to each file | independent |
 | A18 | all five | Of about 45 drifted claims verified during the consolidation, nearly all were numbers copied by hand into two or more files and updated in one (test counts, the parity limits, the bindless cap, the manifest scene count, timeouts, flag counts). Nothing prevents the next copy | Adopt the rule "a measured number lives in exactly one file; everywhere else links to it"; add the cross-repository documentation audit of this consolidation (every checkable claim compared with the code) as a release-gate step over the B table | A3, A16 |
-| A19 | Harmonia | The Mermaid v13 harness that validated every diagram of this consolidation (extract, parse, render, screenshot through headless Edge) lives in a work directory, not in the repository | Move it to `tools/` as a documented script with a README entry; run it on every diagram change; register it like the other gates once they are shared. It is the third gate named above | independent; registration is possible since the engines are shared |
-
+| A19 | all five | The Mermaid v13 harness that validated every diagram of the consolidation lived in a work directory, not in the repository | **Done 2026-12-31**: `tools/mermaid/` in every repository (pinned `mermaid` 13.0.0, `@mermaid-js/layout-grid`, `jsdom`); `node tools/mermaid/check_mermaid.mjs ..` parses and renders every block of the tracked Markdown, 40 blocks over the five repositories, a broken block exits 1; a CI lint step runs `npm ci` and the check in every repository. Remaining with the engine package's files: a `test_mermaid` ctest entry (exit 77 without Node) and the `tools/README.md` sections | independent |
 ### Robustness under concurrent machine load (2026-12-31)
 
 Another agent works on this machine: its builds, tests and renders compete with the engine for
@@ -1155,7 +1151,7 @@ The same names for the same things in every repository (owner decision 2026-12-3
   time, `stateDiagram` for lifecycles. The `-beta` keywords stay until GitHub renders v13. An
   arrow in a dependency diagram points from the provider to the consumer; a flowchart follows the
   frame or the data; a class diagram follows UML. Every diagram is parsed and rendered before it
-  is committed (A19 puts the harness into `tools/`).
+  is committed (`tools/mermaid/check_mermaid.mjs` in every repository, A19).
 
 ### Releases
 
