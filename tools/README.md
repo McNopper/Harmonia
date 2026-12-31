@@ -15,6 +15,7 @@ produce reference values for two test areas. The table says which one to reach f
 | Check that the denoiser never reaches a capture | `test_denoiser_contract.py` | yes |
 | Encode a captured sequence as a video | `frames_to_video.py` | no (needs ffmpeg) |
 | Check the include graph against `ARCHITECTURE.md` | `check_arch.py` | no |
+| Check that every Markdown link and backticked path resolves | `check_docs_refs.py` | no |
 | Find dead code | `check_dead.py` | no |
 | Run clang-tidy over the compile database | `check_tidy.py` | no |
 | Measure test coverage | `coverage.py` | runs the test suite |
@@ -343,8 +344,29 @@ module graph; `--json` prints the summary as JSON. The code-smell indicators
 (hub, pass-through, orphan modules) are reported only; they never fail a run.
 
 Exit codes: 0 clean, 1 violations, 2 configuration or usage error, 77 skipped.
-The same check is registered as the ctest `test_arch` (label `analysis`) on machines
-where the check-arch skill is installed.
+The same check is registered as the ctest `test_arch` (label `analysis`) in every checkout
+(the engine is vendored in this directory) and runs as a step of the CI lint job.
+
+### check_docs_refs.py
+
+Checks every tracked Markdown file for references that resolve to nothing: a relative link
+whose target does not exist, and (with `--strict`) a backticked repository path that names
+no tracked file. Truth is the clean checkout (`git ls-files`), so an ignored or generated
+file does not count. The repository's settings are in `.check-docs-refs.toml` at the root:
+which extensions and path prefixes are references, which files and directories are skipped,
+which paths are generated artifacts, and which sibling repositories are trusted.
+
+```text
+python tools/check_docs_refs.py . [--strict] [--local] [--config FILE]
+python tools/check_docs_refs.py --selftest
+```
+
+`--local` resolves against the working tree instead of the clean checkout. Without
+`--strict` a dangling path is a warning; with it, a finding.
+
+Exit codes: 0 clean, 2 findings, 1 usage or I/O error, 77 selftest skipped. The same check
+is registered as the ctest `test_docs_refs` (label `analysis`) in every checkout and runs as
+a step of the CI lint job.
 
 ### check_dead.py
 
@@ -370,8 +392,9 @@ finding goes into `check_dead.exceptions` in this directory, one line per entry:
 ```
 
 Exit codes: 0 clean, 1 findings, 77 nothing scanned. The same check is registered as
-the ctest `test_dead` (label `analysis`) on machines where the check-dead skill is
-installed.
+the ctest `test_dead` (label `analysis`) where the sibling checkouts exist next to the
+repository; a checkout without siblings (a CI runner) skips the registration, because the
+family mode is what keeps a cross-repo header from being reported.
 
 ### check_tidy.py
 

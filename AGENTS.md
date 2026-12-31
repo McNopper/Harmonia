@@ -263,8 +263,9 @@ repositories and its findings stay at zero: fix the code, do not grow the ignore
 A local Windows build does not prove a Linux build.
 
 **Checks on the source.** ctest label `analysis` runs `test_tidy` (`clang-diagnostic*`,
-`clang-analyzer*`, `bugprone*` fail), `test_arch` and `test_dead` (registered only where the
-per-user check-arch / check-dead skills exist), plus `test_compare_metrics` and
+`clang-analyzer*`, `bugprone*` fail), `test_arch` and `test_docs_refs` (vendored engines in
+`tools/`, always registered; the CI lint job runs both), `test_dead` (where the sibling checkouts
+exist next to the repository), plus `test_compare_metrics` and
 `test_compare_sequences`. Never hand-edit the `arch` block or generated diagrams of
 `ARCHITECTURE.md` (regenerate diagrams with `--diagram`). Justified dead-code findings go
 in `tools/check_dead.exceptions`. Commands, coverage and sanitizers:

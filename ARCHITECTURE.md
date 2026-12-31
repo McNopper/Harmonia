@@ -977,20 +977,20 @@ The rules that shape the architecture; the full list with its consequences is in
 
 ## Architecture gates in the five repositories
 
-The same three local gates hold the architecture and the documentation in every repository. None
-of them runs in CI: the engines are installed per user, and the tests that wrap them are
-registered only where the engines exist.
+The same three gates hold the architecture and the documentation in every repository. Their
+engines are vendored in each repository (`tools/check_arch.py`, `tools/check_docs_refs.py`,
+`tools/check_dead.py`), so no gate depends on a per-user installation.
 
 | Gate | Command | Fails when | Registered as |
 |------|---------|------------|---------------|
-| Module contract | `python tools/check_arch.py` | an undeclared include, an upward edge, a cycle, an unclassified file, a header outside its namespace (Harmonia), a file of 1000 lines or more, or a diagram that drifted from the contract | ctest `test_arch` (label `analysis`), exit 77 when the engine is missing |
-| Documentation references | the check-docs-refs script with `<repo> --strict` | a relative link or a backticked repository path points to a file that is not tracked | not registered; run before a commit |
-| Dead code | `python tools/check_dead.py` | a symbol without a consumer; cross-repo consumers are rescued with `--family` | ctest `test_dead` (label `analysis`) |
+| Module contract | `python tools/check_arch.py` | an undeclared include, an upward edge, a cycle, an unclassified file, a header outside its namespace (Harmonia), a file of 1000 lines or more, or a diagram that drifted from the contract | ctest `test_arch` (label `analysis`), always; also a step of the CI lint job |
+| Documentation references | `python tools/check_docs_refs.py . --strict` | a relative link or a backticked repository path points to a file that is not tracked | ctest `test_docs_refs` (label `analysis`), always; also a step of the CI lint job |
+| Dead code | `python tools/check_dead.py --family ..` | a symbol without a consumer; cross-repo consumers are rescued with `--family` | ctest `test_dead` (label `analysis`) where the sibling checkouts exist next to the repository; a checkout without siblings (a CI runner) skips it |
 
-The vendored engine is `check_arch` 1.5.2 in Aether, Harmonia, Hyperion and Theia. CI lints
-(clang-format 22.1.3, cppcheck, ruff, bandit, actionlint, yamllint, the vcpkg advisory check) and
-builds on `windows-latest` and `ubuntu-26.04`; Aether's CI also runs its CPU tests there. The GPU
-test suites run locally, one job at a time.
+The vendored `check_arch` engine is 1.5.2 in all five repositories. CI lints (clang-format
+22.1.3, cppcheck, ruff, bandit, the architecture and documentation gates, actionlint, yamllint,
+the vcpkg advisory check) and builds on `windows-latest` and `ubuntu-26.04`; Aether's CI also runs
+its CPU tests there. The GPU test suites run locally, one job at a time.
 
 ## The machine contract
 
