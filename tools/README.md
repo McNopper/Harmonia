@@ -1,7 +1,8 @@
 # Tools
 
-Scripts in this directory compare and validate renders, check the source tree, and
-produce reference values for two test areas. The table says which one to reach for.
+Scripts in this directory compare and validate renders, check the source tree, the
+documentation and the dependency closure, and produce reference values and receipts for
+three test areas. The table says which one to reach for; every script has a section below.
 
 | Task | Tool | Runs a renderer |
 |---|---|---|
@@ -10,14 +11,19 @@ produce reference values for two test areas. The table says which one to reach f
 | Compare two directories of EXR pairs over the manifest scenes | `validate_renders.py` | no |
 | Render the manifest scenes with both renderers, then compare | `render_and_validate.py` | yes |
 | Compare two animated sequences frame by frame | `compare_sequences.py` | no |
+| CPU receipts of the metric additions of `compare_renders.py` (ctest `test_compare_metrics`) | `test_compare_metrics.py` | no |
+| CPU receipts of the sequence gate of `compare_sequences.py` (ctest `test_compare_sequences`) | `test_compare_sequences.py` | no |
 | Check that a renderer run produces no validation message and no application error | `check_vulkan_validation.py` | yes |
+| Check the scene set of the glare runs of `check_vulkan_validation.py` without rendering | `test_check_vulkan_validation.py` | no |
 | Tell noise from bias at increasing sample counts | `check_consistency.py` | yes |
 | Check that the denoiser never reaches a capture | `test_denoiser_contract.py` | yes |
 | Encode a captured sequence as a video | `frames_to_video.py` | no (needs ffmpeg) |
 | Check the include graph against `ARCHITECTURE.md` | `check_arch.py` | no |
 | Check that every Markdown link and backticked path resolves | `check_docs_refs.py` | no |
+| Parse and render every Mermaid diagram of the repository with Mermaid v13 | `mermaid/check_mermaid.mjs` | no (needs Node) |
 | Find dead code | `check_dead.py` | no |
 | Run clang-tidy over the compile database | `check_tidy.py` | no |
+| Check the pinned vcpkg dependency closure against the OSV advisory database | `check_vcpkg_advisories.py` | no (needs network) |
 | Measure test coverage | `coverage.py` | runs the test suite |
 | List the driver's KHR/EXT extensions and compare them with the docs | `check_vk_extensions.py` | no |
 | Probe which shader-model extensions the Slang compiler emits | `check_slang_ngsm.py` | no |
@@ -33,9 +39,12 @@ The comparison tools are written for the pair Hyperion (reference) and Theia
 
 - Python 3.11 or newer (the batch tools read the manifest with `tomllib`).
 - `numpy` for every comparison tool; the `OpenEXR` and `Imath` packages to read EXR
-  files; `imageio` when a heatmap or a crop is written.
+  files; `imageio` when a heatmap or a crop is written; `Pillow` for
+  `compare_native_view.py` and `test_denoiser_contract.py`.
 - Built `hyperion.exe` and `theia.exe` for every tool in the "Runs a renderer" column.
 - `ffmpeg` on `PATH` for `frames_to_video.py`.
+- Node and the pinned install of `tools/mermaid` (`npm ci` there) for
+  `check_mermaid.mjs`; network access for `check_vcpkg_advisories.py`.
 - `ctest`, `cmake` and a configured build directory for `coverage.py`, `check_tidy.py`
   and the never-compiled check of `check_dead.py`.
 
@@ -52,38 +61,36 @@ All comparison tools assume the same inputs:
 - Both images have the same resolution and were rendered in the same working color
   space (same `[render]` preset).
 - A reference rendered with few samples per pixel is noisy and inflates every
-  difference. At the manifest budget the Hyperion reference uses 256 samples per pixel.
-
-For a published display image rather than an EXR parity gate, `compare_native_view.py`
-compares two same-sized RGB images exactly as supplied. It performs no resizing, registration,
-or exposure normalization and writes JSON metrics, a side-by-side review image, and an absolute
-difference image. Resize only to make an explicitly labeled preview; a preview is not native
-acceptance evidence and this tool does not replace the scene-referred EXR parity contract.
+  difference. Budget and limits: see the README, [Budget and limits](../README.md#budget-and-limits)
+  under Parity methodology; the batch tools take them from `validation_manifest.toml` below.
 
 ### validation_manifest.toml
 
 The manifest is the single source of the compared scene set and its limits. It is
 read by `validate_renders.py`, `render_and_validate.py` and `check_vulkan_validation.py`.
+The budget and the limits it carries are stated once, in the README
+([Budget and limits](../README.md#budget-and-limits)); the table names the keys and what
+they decide.
 
-| Key | Value | Meaning |
-|---|---|---|
-| `reference_template`, `candidate_template` | `{scene}.exr` | File name pattern per scene |
-| `threshold` | 120.0 | Largest accepted `mean_diff` (in 1/255 units) |
-| `rel_mse_threshold` | 250.0 | Largest accepted Rel-MSE |
-| `rel_mse_eps` | 5e-3 | Denominator floor of Rel-MSE (squared luminance) |
-| `ssim_threshold` | 0.6 | Smallest accepted SSIM |
-| `lum_hist_threshold` | 0.8 | Smallest accepted luminance-histogram correlation |
-| `channel` | luminance | Channel compared by the scalar metrics |
-| `width`, `height` | 320, 240 | Render resolution |
-| `hyperion_spp` | 256 | Hyperion samples per pixel |
-| `theia_frames` | 256 | Theia accumulated frames |
-| `scale_aware` | not set | Scenes routed through the relaxed `scale-aware` mode |
-| `[[scene]] name` | 14 entries | The compared scenes |
+| Key | Decides |
+|---|---|
+| `reference_template`, `candidate_template` | File name pattern per scene (`{scene}.exr`) |
+| `threshold` | The `mean_diff` limit (in 1/255 units) |
+| `rel_mse_threshold` | The Rel-MSE limit |
+| `rel_mse_eps` | Denominator floor of Rel-MSE (squared luminance) |
+| `ssim_threshold` | The SSIM limit |
+| `lum_hist_threshold` | The luminance-histogram correlation limit |
+| `channel` | Channel compared by the scalar metrics |
+| `width`, `height` | The render resolution of the budget |
+| `hyperion_spp` | The Hyperion samples per pixel of the budget |
+| `theia_frames` | The Theia accumulated frames of the budget |
+| `scale_aware` | Scenes routed through the relaxed `scale-aware` mode (none today) |
+| `[[scene]] name` | The compared scenes |
 
-The 14 compared scenes are `cornell_classic`, `cornell_spheres`, `cornell_suzanne`,
+The 15 compared scenes are `cornell_classic`, `cornell_spheres`, `cornell_suzanne`,
 `cornell_textured_cube`, `dragon_teapot`, `shaderball_metal`, `openpbr_metals`,
 `openpbr_specular`, `openpbr_coat`, `shaderball_transmission`, `openpbr_dielectrics`,
-`shaderball_subsurface`, `shaderball_emission` and `bunny_shaderball`.
+`shaderball_subsurface`, `shaderball_emission`, `bunny_shaderball` and `haze`.
 
 The thresholds belong to this budget. When the resolution, the samples per pixel or
 the frame count change, measure the clean envelope and the "completely different"
@@ -98,12 +105,16 @@ Compares one pair of EXR images, prints every metric and decides whether the lim
 python tools/compare_renders.py <reference.exr> <candidate.exr> [options]
 ```
 
+The four limit options default to the parity limits of the README
+([Budget and limits](../README.md#budget-and-limits)); the batch tools pass the manifest's
+values as overrides.
+
 | Option | Default | Meaning |
 |---|---|---|
-| `--threshold` | 120.0 | `mean_diff` limit, in 1/255 units |
-| `--rel-mse-threshold` | 250.0 | Rel-MSE limit |
-| `--ssim-threshold` | 0.6 | SSIM limit |
-| `--lum-hist-threshold` | 0.8 | Luminance-histogram correlation limit |
+| `--threshold` | the parity limit | `mean_diff` limit, in 1/255 units |
+| `--rel-mse-threshold` | the parity limit | Rel-MSE limit |
+| `--ssim-threshold` | the parity limit | SSIM limit |
+| `--lum-hist-threshold` | the parity limit | Luminance-histogram correlation limit |
 | `--psnr-threshold`, `--relative-threshold` | off | Extra checks, included in the `all` mode when given |
 | `--tm-mean-threshold` | off | Tone-mapped mean-diff limit, included in the `all` mode when given |
 | `--tonemap {aces,agx}` | aces | Tone mapper for the tone-mapped metrics |
@@ -156,6 +167,23 @@ a large one, scaled by the 95th percentile. The signed heatmap is blue where the
 candidate is darker and red where it is brighter.
 
 Exit code: 0 when the limits hold, 1 when they do not or an input is missing or unreadable.
+
+### compare_native_view.py
+
+For a published display image rather than an EXR parity gate: compares two same-sized RGB
+images exactly as supplied. It performs no resizing, registration or exposure
+normalization. Resize only to make an explicitly labeled preview; a preview is not native
+acceptance evidence and this tool does not replace the scene-referred EXR parity contract.
+
+```text
+python tools/compare_native_view.py <reference> <candidate> <output_prefix>
+```
+
+Both images are converted to RGB; different sizes are a usage error. Output: the metrics
+as JSON, printed and written to `<output_prefix>.json` (SSIM on the encoded values, the
+mean absolute error in 1/255 units overall and per channel), a side-by-side review image
+(`<output_prefix>_side_by_side.jpg`) and the absolute difference as a grayscale image
+(`<output_prefix>_diff.png`). Exit code: 0 after the files are written, 2 on a usage error.
 
 ### compare_sequences.py
 
@@ -249,10 +277,11 @@ well (mode `win+glare`). `tools/test_check_vulkan_validation.py` checks the scen
 of the glare runs without rendering.
 
 A line in a renderer's output fails the run when it contains one of these patterns:
-`VUID-`, `UNASSIGNED`, `Vulkan warning`, `Vulkan error`, `][WARNING]` or `][ERROR]` (the
-logger writes lines as `[TAG][LEVEL] message`; an application warning or error fails the
-run, an information line does not). An offscreen run also fails when the renderer exits
-with an error or does not finish within 120 seconds. With `--window-seconds N` the
+`VUID-`, `UNASSIGNED`, `Vulkan warning`, `Vulkan error`, `][WARN]`, `][WARNING]` or
+`][ERROR]` (the logger writes lines as `[TAG][LEVEL] message`; an application warning or
+error fails the run, an information line does not). An offscreen run also fails when the
+renderer exits with an error or does not finish within 600 seconds (`OFFSCREEN_TIMEOUT_S`).
+With `--window-seconds N` the
 interactive window is also opened for N seconds per scene and its output is checked the
 same way.
 
@@ -326,8 +355,11 @@ quality. Odd dimensions are padded to even ones.
 
 ## Repository checks
 
-The five scripts of this section are the repository checks that every repository of the family
-carries.
+The scripts of this section are the repository checks: the module contract, the
+documentation gate, dead code, clang-tidy, coverage, the Mermaid gate and the
+dependency-advisory gate. The first six are vendored in every repository of the family;
+the advisory gate lives here, and the other repositories run it from the Harmonia
+checkout next to them.
 
 ### check_arch.py
 
@@ -378,6 +410,7 @@ Finds code that nothing uses.
 
 ```text
 python tools/check_dead.py [--repo DIR] [--family DIR] [--report]
+python tools/check_dead.py --version
 ```
 
 | Check | Finding |
@@ -398,7 +431,8 @@ finding goes into `check_dead.exceptions` in this directory, one line per entry:
 Exit codes: 0 clean, 1 findings, 77 nothing scanned. The same check is registered as
 the ctest `test_dead` (label `analysis`) where the sibling checkouts exist next to the
 repository; a checkout without siblings (a CI runner) skips the registration, because the
-family mode is what keeps a cross-repo header from being reported.
+family mode is what keeps a cross-repo header from being reported. `--version` prints the
+version of the check (`check_dead 1.1.2`).
 
 ### check_tidy.py
 
@@ -452,6 +486,30 @@ then the counts. Exit codes: 0 clean, 1 a block failed, 2 usage or an unclosed f
 job runs it as the step "Mermaid diagrams (v13)"; ctest registers it as `test_mermaid` (label
 `analysis`) where Node and the install exist.
 
+### check_vcpkg_advisories.py
+
+The dependency-vulnerability gate. It resolves the transitive closure of the
+repository's `vcpkg.json` (host tools included) to the versions the `builtin-baseline`
+pins and queries every (port, version) pair against the OSV `vcpkg` ecosystem. A pinned
+closure member with a known advisory fails the gate: a vulnerable version is upgraded or
+replaced, never shipped silently. The `vcpkg` source is sparse, so a control query
+against a data-rich ecosystem runs first; when it reports no advisory the gate fails
+instead of passing as a clean scan. The script needs network access.
+
+```text
+python tools/check_vcpkg_advisories.py [path/to/vcpkg.json] [--baseline <sha>] [--json] [--quiet]
+```
+
+Without a manifest path the `vcpkg.json` of the repository is read; `--baseline`
+overrides the `builtin-baseline` commit. Output: the manifest, the baseline and the size
+of the pinned closure, the control probe, then one `FINDING <port>@<version>` line per
+advisory (`--quiet` prints the findings only, `--json` the same as JSON).
+
+Exit codes: 0 no advisory affects the pinned closure, 1 at least one closure member has a
+known advisory, 2 environment problem (network, manifest or registry failure, or a failed
+control probe). The CI lint job runs it as the step "vcpkg advisories (OSV)"; the other
+repositories of the family run this copy against their own `vcpkg.json`.
+
 ## Driver capability checks
 
 ### check_vk_extensions.py
@@ -497,7 +555,7 @@ or `compiled+valid`), then a matrix for the record in `PLAN.md`, section 5.8.
 
 Exit code: 0 when the probe ran, whatever the individual results are.
 
-## Reference values for two tests
+## Reference values and test receipts
 
 ### sms_curved_oracle.py and curved_oracle.json
 

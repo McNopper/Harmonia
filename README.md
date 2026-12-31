@@ -2,17 +2,18 @@
 
 [![Build](https://github.com/McNopper/Harmonia/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/McNopper/Harmonia/actions/workflows/build.yml)
 
-The shared Vulkan foundation for the [Hyperion](https://github.com/McNopper/Hyperion)
-(offline path tracer) and [Theia](https://github.com/McNopper/Theia) (real-time path
-tracer) renderers. It holds everything the two renderers need except the renderer
-itself and the [Aether](https://github.com/McNopper/Aether) file format: the application
-host, scene loading, the OpenPBR material model and path-integration shaders, tone
-mapping and presentation, and the tools that compare the two renderers.
+The shared Vulkan foundation of the two renderers of the family,
+[Hyperion](https://github.com/McNopper/Hyperion) (the offline path tracer, the reference
+renderer) and [Theia](https://github.com/McNopper/Theia) (the real-time renderer). It holds
+everything the two renderers need except the renderer itself and the
+[Aether](https://github.com/McNopper/Aether) file format: the application host, scene
+loading, the OpenPBR material model and path-integration shaders, tone mapping and
+presentation, and the tools that compare the two renderers.
 
 > *[Harmonia](https://en.wikipedia.org/wiki/Harmonia) is the Greek goddess of harmony
 > and concord, who reconciles opposing forces into a unified whole.* The library unifies
 > the two renderers on one foundation: Vulkan core, GPU scene upload, color management,
-> tonemapping and SDR/HDR presentation.
+> tone mapping and SDR/HDR presentation.
 
 ```mermaid
 ---
@@ -22,8 +23,8 @@ config:
 flowchart LR
     SM["slang-math<br/>math"]@{ row: 2, column: 1 }
     A["Aether<br/>file format"]@{ row: 2, column: 2 }
-    H["<b>Harmonia</b><br/>shared Vulkan lib"]@{ row: 3, column: 3 }
-    Hy["Hyperion<br/>path tracer · ground truth"]@{ row: 2, column: 4 }
+    H["<b>Harmonia</b><br/>shared Vulkan library (this repository)"]@{ row: 3, column: 3 }
+    Hy["Hyperion<br/>offline path tracer · reference renderer"]@{ row: 2, column: 4 }
     T["Theia<br/>real-time renderer"]@{ row: 4, column: 4 }
     SM --> A
     SM --> H
@@ -67,8 +68,8 @@ renderers. The renderers never depend on each other.
 | Scene | Loader, material library, textures, procedural geometry, IBL probe, lights, per-frame vertex deformation |
 | Ray-tracing scene state | Acceleration structures, opacity micromaps, TLAS build and refit, emissive-triangle collection |
 | Render passes | Accumulation, denoiser, lens glare, specular manifold sampling (SMS), tone mapping |
-| Color management and tone mapping | Linear Rec.2020 (default) or Rec.709 working color space; ACES, AgX, Reinhard, Hable |
-| Presentation | Swapchain with SDR, Display P3, scRGB, HDR10 and HLG output |
+| Color management and tone mapping | Three linear working color spaces, Rec.2020 (default), Rec.709 and ACEScg (`lin_ap1_scene`); five tone mappers, the ACES fit of Stephen Hill, AgX, Reinhard, Hable and the full ACES 1.0 SDR Video transform |
+| Presentation | Swapchain with six outputs: SDR, linear SDR, Display P3, scRGB, HDR10 and HLG. The tone mapper is applied for the SDR and Display P3 outputs (the full ACES transform also for linear SDR); HDR10, HLG and scRGB use their own transfer functions |
 | Shared Slang modules | The OpenPBR BSDF, the path integrator, the medium walk, the distance haze, environment-map sampling, RNG and math helpers |
 | Image I/O | PNG and JPEG loading, EXR loading and saving with chromaticities (OpenImageIO) |
 | Tools | The comparison, validation and analysis scripts in `tools/` |
@@ -95,9 +96,9 @@ renderers use identically lives here.
 | `src/harmonia/presentation/` | Swapchain, tone mapper, image capture |
 | `src/harmonia/app/` | Application host, CLI parser and configuration, offscreen capture, frame synchronization, frame completion |
 | `shaders/` | Shared Slang modules and the entry shaders Harmonia compiles |
-| `tools/` | Comparison, validation and analysis tools; see [tools/README.md](tools/README.md) |
+| `tools/` | Comparison, validation and analysis tools, the repository gates (architecture contract, documentation references, Mermaid diagrams, vcpkg advisories) and the Python reference of the texture coordinates (`texture_coordinates_oracle.py`); see [tools/README.md](tools/README.md) |
 | `tests/` | Unit, component and integration tests; the SMS fixtures are in `tests/assets/sms` |
-| `cmake/` | Platform flags, Vulkan SDK discovery, the Slang compile rule |
+| `cmake/` | Platform flags, Vulkan SDK discovery, the Slang compile rule (`CompileShaders.cmake`), the cppcheck integration (`cppcheck.cmake`) |
 | `papers/` | Links to the papers behind the implemented techniques |
 
 The directories form a layer stack. An include may only point to a lower layer and only
@@ -211,9 +212,12 @@ not parse is reported as an error and the default stays unchanged.
 frames into the HDR image and saves it:
 
 - A path ending in `.png` writes only the PNG.
-- Any other path writes the scene-referred EXR (linear, 32-bit float RGB, tagged with
-  the chromaticities of the working color space) and a PNG with the same stem. The PNG
-  is 8-bit sRGB and is produced by the same GPU tone mapper the interactive window
+- A path with any other extension must name the OpenEXR writer (`.exr`): it writes the
+  scene-referred EXR (linear, 32-bit float RGB, tagged with the chromaticities of the
+  working color space) and a PNG with the same stem. A path that resolves to another
+  OpenImageIO writer (for example `.tif`) is refused: no scene-referred file is written,
+  an error is logged and the capture ends with exit code 1.
+  The PNG is 8-bit sRGB and is produced by the same GPU tone mapper the interactive window
   uses; a CPU tone map is used only when the tone-mapper stage is unavailable.
 - The denoiser is off by default for every capture, whatever the `--denoiser-*` flags say.
   `--denoise-capture` opts the **presentation outputs** into the same shared denoiser used by
@@ -237,7 +241,8 @@ frames into the HDR image and saves it:
   second dispatch's own shared-estimator walk (not the raster base or ReSTIR reservoir terms).
   Design and scope: [LIGHT_PATH_AOV_DESIGN.md](LIGHT_PATH_AOV_DESIGN.md).
 - The capture runs at below-normal CPU priority so the desktop stays usable. A warning
-  is logged when a device-local memory heap is above 90 percent of its budget.
+  is logged before the capture when a device-local memory heap is above 80 percent of
+  its budget or has less than 1.5 GiB of headroom.
 - If a frame fails, the capture stops with exit code 1; frames of a sequence that were
   already written stay on disk.
 
@@ -287,7 +292,7 @@ on, with a four-digit frame index.
 |------|---------|--------|
 | `--frames-per-flip <n>` | 1 | Accumulation frames rendered per swapchain flip. With 1 every rendered frame is presented. A higher value lets the displayed image converge faster on a still camera, at the cost of flip rate and input latency. Values below 1 become 1. Every 300 rendered frames a `pacing:` log line reports rendered frames and flips |
 | `--no-postfx` | off | Turn off every post-processing stage: the shared denoiser and the lens glare here and TAA in Theia. The window then shows the raw estimator result, the same image a capture produces |
-| `--display-overlay` | off | Draw the post-tone-mapping display renderer into the window after the tone-mapped image. The only one provided clears the window to flat green, so the flag tests the presentation path without a renderer. A scene can request it with `post_tonemap.renderer = "green_screen"` |
+| `--display-overlay` | off | Draw the `[post_tonemap]` display renderer into the window after the tone-mapped image. The only one provided clears the window to flat green, so the flag tests the presentation path without a renderer. A scene can request it with `post_tonemap.renderer = "green_screen"` |
 | `--indirect-ambient <f>` | 0.0 | Accepted by the shared parser and stored in Theia's `ForwardRenderer` (clamped to 0 or more) into push-constant `presentationParams.x`, which no Theia shader reads; it does not change the image. Hyperion ignores it |
 | `--ibl-diffuse-resolution <n>` | 256 | Stored in the configuration; no code reads it, the flag has no effect |
 
@@ -534,12 +539,14 @@ The tests and their fixtures are described in `tests/assets/dds/README.md`.
   procedural sky is used.
 - Reads the camera. A scene needs a `[camera]` placement: without both `translate` and
   a rotation the scene load stops. Neither renderer keeps a private default view.
-- Reads the distance haze of a scene with a `[haze]` section: the extinction per metre
+- Reads the distance haze of a scene with a `[haze]` section: the extinction per meter
   at height zero and the height at which it has fallen to 1/e. Both are handed to the
   renderer, which applies the haze to the radiance of every camera ray.
 - Applies the stage switches and the tone mapper of the scene. Supported tokens are
   `aces` (the Stephen Hill fit), `agx`, `reinhard`, `hable`, and
-  `aces_1_0_sdr_video` (Academy RRT 1.0.3 plus RGB-monitor ODT 1.0.3).
+  `aces_1_0_sdr_video` (Academy RRT 1.0.3 plus RGB-monitor ODT 1.0.3). All five are
+  rendered by the GPU tone mapper of the window and of the capture, and the CPU fallback
+  of a capture (`ImageCapture::savePng`) implements all five as well.
 
 ### Analytic lights
 
@@ -628,7 +635,7 @@ parameters, so both renderers derive the same values:
 | Up | The up direction of the rotation, else (0, 1, 0) |
 | Vertical field of view | `vertical_field_of_view`, else 39.1 degrees |
 | Exposure | `ev100` when the scene gives it, else the default physical camera (f/8, 1/100 s, ISO 100). Every sample's radiance is multiplied by the photographic calibration `1 / (1.2 × 2^EV100)`, evaluated once in `utils::ColorSpace::ev100ToExposure`: a luminance of 1.2 nits is the scene-referred value 1.0 at EV100 = 0. This is the conversion the OpenPBR Surface specification refers to (Lagarde 2014) and the family's single exposure convention; a tool that reproduces a render elsewhere applies the same factor instead of the renderer changing its constant |
-| Thin lens | `lens_radius` and `focus_distance` in the `[camera]` table or a camera preset: `lens_radius` in metres (default 0 = pinhole camera); `focus_distance` in metres (default camera-to-target distance). `SceneLoader` stores `cameraLensRadius`/`cameraFocusDistance` and `CameraAssembly` passes them into `Camera::Params` (`src/harmonia/renderer/CameraAssembly.cpp`); Aether validates `lens_radius >= 0` and `focus_distance > 0` |
+| Thin lens | `lens_radius` and `focus_distance` in the `[camera]` table or a camera preset: `lens_radius` in meters (default 0 = pinhole camera); `focus_distance` in meters (default camera-to-target distance). `SceneLoader` stores `cameraLensRadius`/`cameraFocusDistance` and `CameraAssembly` passes them into `Camera::Params` (`src/harmonia/renderer/CameraAssembly.cpp`); Aether validates `lens_radius >= 0` and `focus_distance > 0` |
 | Near and far plane | Derived from the distance between camera and target |
 
 A camera bound to a node (`[camera] node = "<id>"`) is placed from that node's evaluated
@@ -666,9 +673,9 @@ the frame, and `tests/component/test_bsdf_measure.cpp` measures the direction of
 the BSDF.
 
 **Lengths and vectors.** Aether stores OpenPBR's lengths in the units of the specification:
-`transmission_depth` and `subsurface_radius` in centimetres, `thin_film_thickness` in
-micrometres. The loader (`scene/MaterialLibrary.cpp`) converts them once into the working units of
-the shaders, metres and nanometres, through `aether::kMetresPerOpenPbrLength` and
+`transmission_depth` and `subsurface_radius` in centimeters, `thin_film_thickness` in
+micrometers. The loader (`scene/MaterialLibrary.cpp`) converts them once into the working units of
+the shaders, meters and nanometers, through `aether::kMetresPerOpenPbrLength` and
 `aether::kNanometresPerOpenPbrThickness`; the maps of the three lengths are converted by the same
 factors in `shaders/surface.slang`, so a texel is in the OpenPBR unit like the scalar. The vector inputs
 `geometry_normal`, `geometry_tangent`, `geometry_coat_normal` and `geometry_coat_tangent` are
@@ -685,13 +692,13 @@ positions and 18–40 the maps of the inputs that had none, in the order of the 
 `SceneLoader` binds them through `MaterialLibrary::MaterialTextureRefs`). A float input reads the
 red channel of its map, a color3 input RGB; a map replaces the value of its input at the hit,
 before `evalBSDF`/`sampleBSDF`. The conventions, table-driven in `shaders/surface.slang`:
-`map_base_color` replaces the base colour; the G and B of `map_orm` replace roughness and
+`map_base_color` replaces the base color; the G and B of `map_orm` replace roughness and
 metalness (its R channel is not read), and a map of one of those two inputs itself
 (`map_specular_roughness`, `map_base_metalness`) replaces that value after the ORM map, as read;
-`map_emission_color` multiplies the emission colour and `map_emission_luminance` the luminance;
+`map_emission_color` multiplies the emission color and `map_emission_luminance` the luminance;
 the weight maps are saturated; a length map stores the input's OpenPBR unit and is converted like
-the scalar (`map_transmission_depth`, `map_subsurface_radius` in centimetres,
-`map_thin_film_thickness` in micrometres); and a texel outside the range of its input gets the
+the scalar (`map_transmission_depth`, `map_subsurface_radius` in centimeters,
+`map_thin_film_thickness` in micrometers); and a texel outside the range of its input gets the
 treatment the loader gives that scalar (saturate for the [0, 1] inputs, raised to 0 for
 `specular_weight` and `transmission_dispersion_scale`, clamped to [-1, 1] for the two scatter
 anisotropies, raised to 1 for the three IORs and the Abbe number; the BSDF ranges the rest
@@ -869,7 +876,7 @@ transmission, coat, fuzz, diffuse transmission) are computed in `computeLobeWeig
 spectral Gaussian sensitivity. For metals it uses the true **complex-IOR conductor
 phase** (with `(n,k)` recovered from `base_color` + `specular_color` via the Gulbrandsen
 2014 artist-friendly mapping), so anodized metals show vivid, physically-correct
-interference colour; dielectric bases use the Schlick interface, and the two are blended
+interference color; dielectric bases use the Schlick interface, and the two are blended
 by `base_metalness`.
 
 **Fuzz/sheen** is the OpenPBR spec model — a faithful port of MaterialX's Zeltner et al.
@@ -891,7 +898,7 @@ equations 48 and 50): `α* = 1 − exp(−11.43 C + 15.38 C² − 13.91 C³)`, f
 `α = α* / (1 − g(1 − α*))`. A
 **hero-wavelength spectral-MIS estimator** samples one channel's mean-free-path per step
 and reweights the others, and reduces exactly to the achromatic walk when the extinction
-is grey (clear glass behaves exactly as before). The walk runs on its own bounce budget (it does
+is gray (clear glass behaves exactly as before). The walk runs on its own bounce budget (it does
 not starve surface transport). Thin-walled subsurface follows **OpenPBR 1.1.2**: it
 degenerates into a diffuse reflection/transmission sheet where `subsurface_color` is
 applied **exactly once** to each lobe, `subsurface_radius` / `subsurface_radius_scale`
@@ -968,29 +975,59 @@ comparisons and explicitly named differential diagnostics. Parameter names follo
 
 ## Shared shaders
 
-| Module | Role |
-|--------|------|
-| `gpu_types.slang` | GPU struct layouts shared by both renderers (`GpuVertex`, `GpuMaterial`, `GpuEmissiveTriangle`, constants) |
-| `common.slang` | Re-exports the GPU types. Each renderer shadows it with its own copy that adds renderer bindings |
-| `math.slang` | Sampling, GGX and micrograin helpers, tangent frames, VNDF sampling |
-| `rng.slang` | Owen-scrambled Sobol' sampler |
-| `bsdf_shared.slang` | OpenPBR layer primitives: lobe weights, Fresnel, thin film, sheen, microfacet energy compensation, unbounded Heitz VNDF pdf helper, and Cycles fd544 bump/terminator helpers (`bumpShadowTerm`, `maybeEnsureValidSpecularReflection`) |
-| `bsdf.slang` | Layer assembly: `evalBSDF`, `pdfBSDF`, `sampleBSDF` |
-| `surface.slang` | Builds the OpenPBR surface frame at a hit (texture maps, tangent frame, back-face logic) |
-| `medium_walk.slang` | Per-event math of the volumetric random walk; each renderer drives its own walk loop |
-| `path_integrator.slang` | The shared surface estimator: stochastic opacity gate (one `presenceRoll` per point and sample; pass-through consumes no bounce and evaluates nothing else), matte-holdout check, guarded emission, next-event estimation for emissive triangles/spheres, analytic point/spot/directional/rect lights (`evalAnalyticLightNEE`) and environment, MIS, BSDF continuation with per-lobe `M_c`, and Russian roulette from `kRRMinDepth` (3). Emission never terminates the path: `evalEmissionGuarded` adds it on camera rays (`depth == 0`), after delta/specular bounces, when no emissive triangles are sampled, or for textured emitters at every depth; untextured NEE-sampled emitters leave other direct hits to NEE. Parallel light-path AOV tagging runs behind `aovEnabled` without touching radiance, throughput, seed or sampling |
-| `env_sample.slang`, `env.slang` | Environment-map lookup and importance sampling through a separable CDF |
-| `accumulation.slang` | Running average of the HDR image |
-| `denoiser.slang` | The A-SVGF denoiser |
-| `glare.slang` | The lens glare: the prefilter into level 0, the downsample of a level, the upsample of a level |
-| `haze.slang` | Distance haze between the camera and the scene: optical depth, composite, transmittance. Pure math, called by both renderers on the radiance of a camera ray |
-| `tonemap.slang`, `tonemap_vert.slang` | The tone-mapping fullscreen pass |
-| `deform.comp.slang` | Morph targets followed by skinning, one dispatch per deformed sub-mesh |
-| `sms_*.slang` | Specular manifold sampling: manifold geometry and solver, trust regions, priors, the resumable work queue, path ownership |
+Every module of `shaders/`, grouped by what it serves. Each file has a header comment
+that states its part.
 
-Each `sms_*` file in `shaders/` has a header comment that states its part.
-Test-only entry shaders are also kept here: the subgroup compaction benchmark, the
-pipeline binary probe and the ray reorder probe.
+| Group | Module | Role |
+|-------|--------|------|
+| GPU types and math | `gpu_types.slang` | GPU struct layouts shared by both renderers (`GpuVertex`, `GpuMaterial`, `GpuEmissiveTriangle`, `GpuTextureMeta`, `textureCoordinates`, constants) |
+| | `common.slang` | Re-exports the GPU types. Each renderer shadows it with its own copy that adds renderer bindings |
+| | `math.slang` | Sampling, GGX and micrograin helpers, tangent frames, VNDF sampling |
+| | `rng.slang` | Owen-scrambled Sobol' sampler |
+| | `aces.slang` | The full ACES 1.0 SDR Video transform (RRT 1.0.3 and the RGB-monitor ODT 1.0.3), not the fitted curve |
+| Material model | `bsdf_shared.slang` | OpenPBR layer primitives: lobe weights, Fresnel, thin film, sheen, microfacet energy compensation, unbounded Heitz VNDF pdf helper, and Cycles fd544 bump/terminator helpers (`bumpShadowTerm`, `maybeEnsureValidSpecularReflection`) |
+| | `bsdf.slang` | Layer assembly: `evalBSDF`, `pdfBSDF`, `sampleBSDF` |
+| | `surface.slang` | Builds the OpenPBR surface frame at a hit (texture maps with their UV transforms and projections, tangent frame, back-face logic) |
+| Light transport | `path_integrator.slang` | The shared surface estimator: stochastic opacity gate (one `presenceRoll` per point and sample; pass-through consumes no bounce and evaluates nothing else), matte-holdout check, guarded emission, next-event estimation for emissive triangles/spheres, analytic point/spot/directional/rect lights (`evalAnalyticLightNEE`) and environment, MIS, BSDF continuation with per-lobe `M_c`, and Russian roulette from `kRRMinDepth` (3). Emission never terminates the path: `evalEmissionGuarded` adds it on camera rays (`depth == 0`), after delta/specular bounces, when no emissive triangles are sampled, or for textured emitters at every depth; untextured NEE-sampled emitters leave other direct hits to NEE. Parallel light-path AOV tagging runs behind `aovEnabled` without touching radiance, throughput, seed or sampling |
+| | `aov_types.slang` | The light-path AOV decomposition (`AovBuckets`), at the bottom of the layer graph so the renderer payloads and the shared estimator share one struct |
+| | `env_sample.slang` | Environment-map importance sampling through a separable CDF; pure functions, no global state and no imports |
+| | `env.slang` | Hyperion's wrapper that samples the environment map for a direction through its CDF buffers; Theia calls `env_sample.slang` directly |
+| | `medium_state.slang` | The renderer-neutral two-level participating-medium state: the current medium and the one enclosing it |
+| | `medium_walk.slang` | Per-event math of the volumetric random walk; each renderer drives its own walk loop |
+| | `haze.slang` | Distance haze between the camera and the scene: optical depth, composite, transmittance. Pure math, called by both renderers on the radiance of a camera ray |
+| | `photon_types.slang` | The 64-byte photon record, importable without renderer globals |
+| | `photon_map.slang` | Sorted spatial-hash photon storage with the shared Henyey-Greenstein evaluation |
+| | `photon_source.slang` | Photon source sampling: the infinite environment, area and cosine emitters, and the analytic lights, each with its selection density |
+| Presentation | `accumulation.slang` | Running average of the HDR image |
+| | `denoiser.slang` | The A-SVGF denoiser |
+| | `glare.slang` | The lens glare: the prefilter into level 0, the downsample of a level, the upsample of a level |
+| | `tonemap.slang`, `tonemap_vert.slang` | The fullscreen pass of the tone mapper: the fragment and the vertex shader |
+| | `nrd_contract.slang` | The validation of the physical inputs that the NRD packing and the composition share |
+| | `nrd_pack.slang` | The NRD guide packing entry; no non-finite input is sanitized into a valid signal |
+| | `nrd_compose.slang` | The scene-linear ReLAX composition entry; it reads and writes no raw HDR or reference image |
+| Animation | `deform.comp.slang` | Morph targets followed by skinning, one dispatch per deformed sub-mesh |
+| Specular manifold sampling | `sms.slang` | Reciprocal-probability accounting for one fixed root (Zeltner et al. 2020, Algorithm 2) |
+| | `sms_geometry.slang` | Manifold differential geometry, independent of the renderer data layouts |
+| | `sms_solver.slang` | The bounded manifold solve for a fixed specular chain |
+| | `sms_partition.slang` | Trust regions in primary space (Hong et al. 2025, section 3) |
+| | `sms_prior.slang` | Priors as frozen tile unions (Hong et al. 2025, section 4) |
+| | `sms_transport.slang` | The supported transport domain, shared by the SMS proposal and the path-tracing ownership |
+| | `sms_path.slang` | The partition of a path between SMS and ordinary path tracing by its actual events |
+| | `sms_types.slang` | The work record (`SmsWorkRecord`) and its constants, importable without renderer globals |
+| | `sms_work.slang` | The frozen receiver, light and root ABI used by the ray-tracing preparation, the compute trial site and the resolve |
+| | `sms_queue.slang` | The GPU queue ABI (pending, ready, failed states); no renderer globals |
+| | `sms_queue_control.slang` | The compute entry that operates the queue; the operation comes from the push constant |
+| | `sms_queue_validate.slang` | The compute entry that checks that the queue exhausted without dropping a live record |
+| | `sms_compute.slang` | The common compute source, specialized by each renderer's scene, hit and texture types |
+| | `sms_volume_compute.slang` | Hyperion's opt-in volume-receiver branch, included by `sms_compute.slang` |
+| Tests and probes | `subgroup_bench_atomic.comp.slang`, `subgroup_bench_scan.comp.slang` | The two arms of the compaction micro-benchmark: a per-thread atomic counter against a subgroup prefix sum |
+| | `pipeline_binary_probe.comp.slang` | The kernel of the pipeline binary probe, dispatched from a pipeline created from a captured binary |
+| | `perf4_probe.rgen.slang`, `perf4_probe.rchit.slang`, `perf4_probe.rmiss.slang` | The ray reorder probe: a raygen, a closest-hit and a miss shader that record the hit distance and the primitive id of every ray |
+
+The entries of the last group are compiled with the other entry shaders
+(`HARMONIA_ENTRY_SHADERS`) and used only by `tests/component/test_subgroup_bench.cpp`,
+`tests/component/test_pipeline_binary_probe.cpp` and
+`tests/component/test_perf4_reorder_probe.cpp`.
 
 All shaders in this directory are compiled from Slang to SPIR-V at build time by the
 `compile_slang_shaders` CMake function (`cmake/CompileShaders.cmake`) with
@@ -1227,8 +1264,10 @@ of one small compute pipeline took 90.7 ms; creating it from its saved binary to
   `HARMONIA_PIPELINE_BINARY_CACHE` selects another directory, and the value `off` or
   `0` disables the cache. When `VK_KHR_pipeline_binary` is not available, cache
   creation fails, an error is logged and every pipeline is created normally.
-- It is used by the accumulation pass, the denoiser pass, the step pipeline of the
-  SMS pass, the deformation pass, the tone mapper and the ray-tracing pipeline in
+- It is used by every pipeline the library creates at run time: the accumulation pass,
+  the denoiser (`SceneOutputCopyPass`), the glare pass, the step pipeline of the SMS
+  pass, the deformation pass, the tone mapper, the NRD guide pipeline and the NRD
+  Vulkan adapter of the component tests, and the ray-tracing pipeline in
   `renderer::Pipeline`. Theia routes its own pipelines through the same helper.
 - Each pipeline has an entry named after the driver's pipeline key (in hexadecimal) and
   a hash of the pipeline's debug name: `<key>-<hash>.pbinc`. The driver key alone is a
@@ -1338,12 +1377,17 @@ ctest --test-dir build --output-on-failure      # all tests
 ctest --test-dir build -LE analysis            # without the analysis tests
 ```
 
-| Suite | Executable | Content |
-|-------|------------|---------|
-| Unit | `harmonia_unit_tests` | CPU only, no Vulkan: color spaces, tone mapping, command-line parsing, camera assembly, math, RNG, geometry, device-fault file names |
-| Component | `harmonia_component_tests` | Vulkan objects, shaders and passes on one shared device context: buffers, images, command pools, accumulation, denoiser, SMS kernels and queue, deformation, pipeline binary cache, TLAS refit, and the real-shader GPU OpenPBR/AOV/bump-terminator conformance suites (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture` in `tests/component/test_openpbr_conformance.cpp`, `tests/component/test_bsdf_sampler_consistency.cpp`, `tests/component/test_aov_light_pass.cpp`, `tests/component/test_bump_terminator.cpp`, `tests/component/test_rect_light_mis.cpp`, `tests/component/test_thin_smooth_sample.cpp`) |
-| Integration | `harmonia_integration_tests` | Full context creation with a window: context, scene loading, IBL encoding, frame completion, capture failures |
-| Analysis (ctest label `analysis`) | scripts | `test_tidy`, `test_arch`, `test_dead`, `test_compare_metrics`, `test_compare_sequences` |
+The four binaries are registered in `tests/CMakeLists.txt`. The counts are the cases of
+the gtest discovery files in `build/tests/` of 2026-12-31; the script tests are counted
+as registered.
+
+| Suite | Executable | Cases | Content |
+|-------|------------|-------|---------|
+| Unit | `harmonia_unit_tests` | 214 | CPU only, no Vulkan: color spaces, transfer functions, the ACES transforms and the tone mappers, command-line parsing, camera assembly, scene lights, animation evaluation and the sequence clock, math, RNG, environment and emissive sampling, procedural geometry, device-fault file names, pipeline-creation feedback labels, the DDS parser, block counts and mip chains, host image upload, denoising resources, the NRD adapter, texture metadata |
+| Component | `harmonia_component_tests` | 211 | Vulkan objects, shaders and passes on one shared device context: buffers, images, command pools, accumulation, the denoiser and its DN3 blends, SMS kernels and queue, deformation (morphs, LBS and DQS), the glare pass, the pipeline binary cache and the pipeline binary probe, the subgroup compaction benchmark, the ray reorder probe, the one-shot timeout, host image upload of decoded and DDS textures, TLAS refit, the frame-completion contract, skinning at run time, the photon map, the sampler cache and the texture metadata table, the ACES transform on the GPU, the texture coordinates against the Python oracle, the surface frame and the input maps, the BSDF measurement, thin-wall and parity-batch suites, and the real-shader GPU OpenPBR/AOV/bump-terminator conformance suites (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture` in `tests/component/test_openpbr_conformance.cpp`, `tests/component/test_bsdf_sampler_consistency.cpp`, `tests/component/test_aov_light_pass.cpp`, `tests/component/test_bump_terminator.cpp`, `tests/component/test_rect_light_mis.cpp`, `tests/component/test_thin_smooth_sample.cpp`) |
+| NRD | `harmonia_nrd_component_tests` | 19 | A focused binary with the NRD and denoiser cases of the component suite (`NrdVulkanAdapterFixture`, `NrdGuidePipelineFixture` and five `SceneOutputCopyPass_*` cases), so the stage can be built and tested on its own; its 19 cases are registered twice |
+| Integration | `harmonia_integration_tests` | 44 | Full context creation with a window: context, scene loading (asset paths, presets and stage toggles, the working color space and the full ACES view, matte, skins and morphs), IBL encoding, frame completion in a capture, capture failures, shutter captures, capture glare, the tone curves of a capture |
+| Analysis (ctest label `analysis`) | scripts | 8 | `test_tidy`, `test_arch`, `test_docs_refs`, `test_mermaid`, `test_dead`, `test_compare_metrics`, `test_compare_sequences`, `test_texture_coordinates_oracle` |
 
 The component and integration suites skip their tests when no Vulkan device is
 available; a skipped test is not a pass. Every test is registered with `RUN_SERIAL`, so
@@ -1351,9 +1395,11 @@ available; a skipped test is not a pass. Every test is registered with `RUN_SERI
 repository's suite at a time, and never together with a render. Validation layers
 (`VK_LAYER_KHRONOS_validation`) are on by default in context creation and test fixtures.
 
-Current full-suite baseline (v1.3.0-pre-alpha): **473 registered tests —
-472 pass and 1 skips intentionally** (CTest prints `100% tests passed out of 473`, exit 0).
-The one skip is #229 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` in
+The last measured full run is the v1.3.0-pre-alpha baseline of 2026-12-28, taken when
+473 tests were registered: **472 pass and 1 skips intentionally** (CTest prints
+`100% tests passed out of 473`, exit 0). The cases registered since then have no
+recorded full run. The one skip is #229 of that run,
+`SceneOutputCopyPass_DN3M4ProductionSceneConvergence` in
 `tests/component/test_scene_output_copy_pass_dn3m4.cpp`: it calls `GTEST_SKIP` by design unless
 `HARMONIA_DN3M4_DIR` names a prepared ladder directory, so default `ctest` stays green without
 receipt inputs. Numeric ladder acceptance is not in `ctest` alone — it runs through
@@ -1379,7 +1425,7 @@ receipt inputs. Numeric ladder acceptance is not in `ctest` alone — it runs th
 ## Building
 
 **Requirements.** Windows or Linux, the Vulkan SDK 1.4 (it provides the headers, SDL3,
-VMA, volk and the Slang compiler `slangc`; NRD's SPIR-V build uses its `dxc`), CMake 3.30
+VMA, volk and the Slang compiler `slangc`; NRD's SPIR-V build uses its `dxc`), CMake 3.28
 or newer, Ninja, clang-cl with the MSVC or Visual Studio build tools (on Linux: GCC), vcpkg (it builds tomlplusplus and
 OpenImageIO), and Python 3 for the analysis tools. The `VULKAN_SDK` environment variable
 must point at the SDK.
@@ -1468,7 +1514,10 @@ deterministic (`/fp:strict`, `-ffp-contract=off -fno-fast-math`).
 - The continuous integration workflow (`.github/workflows/build.yml`) runs a lint job
   and a build job. The lint job checks the formatting with clang-format 22.1.3 (a
   different version formats differently and fails), runs cppcheck over the sources
-  (an `error` severity fails), ruff and bandit over `tools/`, and actionlint and yamllint
+  (an `error` severity fails), ruff and bandit over `tools/`, the vcpkg advisory gate
+  (`tools/check_vcpkg_advisories.py`), the architecture and documentation gates
+  (`tools/check_arch.py`, `tools/check_docs_refs.py --strict`), the Mermaid gate
+  (`tools/mermaid/check_mermaid.mjs`), and actionlint and yamllint
   over the workflow file. Run the same commands locally before pushing a change that
   affects them:
 
@@ -1476,7 +1525,13 @@ deterministic (`/fp:strict`, `-ffp-contract=off -fno-fast-math`).
 ruff check tools/ --output-format=concise
 bandit -r tools/ -q --skip B101,B314,B404,B405,B603,B607
 clang-format --dry-run --Werror --style=file <source files>
+python tools/check_vcpkg_advisories.py
+python tools/check_arch.py --repo . --doc ARCHITECTURE.md
+python tools/check_docs_refs.py . --strict
 ```
+
+The Mermaid gate needs the pinned install of `tools/mermaid` (`npm ci` there); its
+command is in [tools/README.md](tools/README.md#check_mermaidmjs).
 
 ### Continuous integration
 
@@ -1574,8 +1629,8 @@ consumer's include path.
 This README is the reference of Harmonia's own part. The file format of scenes, materials and
 presets is documented in [Aether](https://github.com/McNopper/Aether/blob/main/README.md); the
 renderers are documented in [Hyperion](https://github.com/McNopper/Hyperion/blob/main/README.md)
-and [Theia](https://github.com/McNopper/Theia/blob/main/README.md), and the math library in
-[slang-math](https://github.com/McNopper/slang-math/blob/main/README.md). The detailed design of
+and [Theia](https://github.com/McNopper/Theia/blob/main/README.md), and the header-only math
+library in [slang-math](https://github.com/McNopper/slang-math/blob/main/README.md). The detailed design of
 each of them is in its `ARCHITECTURE.md`; how all five compose is in
 [ARCHITECTURE.md](ARCHITECTURE.md#how-to-read-this-document).
 
@@ -1590,11 +1645,14 @@ each of them is in its `ARCHITECTURE.md`; how all five compose is in
 | vcpkg | [tomlplusplus](https://github.com/marzer/tomlplusplus) for TOML files; [OpenImageIO](https://openimageio.readthedocs.io/) for PNG, JPEG and EXR input and output (with EXR chromaticities) |
 | [Google Test](https://github.com/google/googletest) | The test framework; taken from vcpkg when installed, otherwise fetched |
 | [Slang](https://shader-slang.com/) | The shader language of the shared modules (compiled to SPIR-V) |
+The `version` in `vcpkg.json` is the manifest's own version, not the project version; it is not kept in
+step with `project(... VERSION)`.
+
 
 ## References
 
 The specifications, standards, and papers the shared `bsdf_shared.slang`, `path_integrator.slang`,
-color management, and tonemapping stages are based on:
+color management, and tone mapping stages are based on:
 
 ### Material model — OpenPBR Surface
 
@@ -1661,6 +1719,6 @@ color management, and tonemapping stages are based on:
 | [ITU-R BT.2100](https://www.itu.int/rec/R-REC-BT.2100/) | PQ/ST2084 (and HLG) transfer functions for HDR10 / HDR display output |
 | [IEC 61966-2-1 (sRGB)](https://www.color.org/srgb.xalter) | sRGB EOTF for SDR display output |
 | [OpenColorIO](https://opencolorio.org/) | Color-space transform and ACES RRT/ODT nomenclature |
-| [AgX by Troy Sobotka](https://github.com/sobotka/AgX) | AgX tone-mapping matrices and sigmoid (MIT) |
-| [Reinhard, Stark, Shirley & Ferwerda — "Photographic Tone Reproduction for Digital Images" (SIGGRAPH 2002)](https://www.cs.utah.edu/docs/techreports/2002/pdf/UUCS-02-001.pdf) | Reinhard luminance tone-mapping operator |
-| [Hable — "Filmic Tonemapping" / Uncharted 2 (GDC 2010)](http://filmicworlds.com/blog/filmic-tonemapping-operators/) | Hable / Uncharted-2 filmic tone-mapping curve |
+| [AgX by Troy Sobotka](https://github.com/sobotka/AgX) | AgX tone mapping matrices and sigmoid (MIT) |
+| [Reinhard, Stark, Shirley & Ferwerda — "Photographic Tone Reproduction for Digital Images" (SIGGRAPH 2002)](https://www.cs.utah.edu/docs/techreports/2002/pdf/UUCS-02-001.pdf) | Reinhard luminance tone mapping operator |
+| [Hable — "Filmic Tonemapping" / Uncharted 2 (GDC 2010)](http://filmicworlds.com/blog/filmic-tonemapping-operators/) | Hable / Uncharted-2 filmic tone mapping curve |

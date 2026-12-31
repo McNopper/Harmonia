@@ -210,10 +210,10 @@ every commit that touches a diagram.
 can fix this in a structured way:
 
 1. **Enforce the contract in the build, fix the two likely bugs:** A1, then A9 and A12, then A7.
-2. **One style for links, one home per statement:** A16, then the single-source pass A18
+2. **One style for links, one home per statement:** the single-source pass A18
    (the audit can be registered as a release gate now that the engines are shared), which
    closes the B rows.
-3. **Hygiene sweep, one family-wide change:** A6 (two READMEs left), A8, A14, A15, A17, C2, C3 (A3, A5, A10, A11 done).
+3. **Hygiene sweep, one family-wide change:** A8, A14, A15, A17, C2, C3 (A3, A5, A6, A10, A11 done).
 4. **Memory and size:** C1 after A12 (the same release point); A13 before the next feature lands
    in the two files.
 
@@ -225,7 +225,6 @@ slang-math, Aether, Harmonia, Hyperion and Theia; a `GIT_TAG` pin moves only in 
 | # | Where | Finding | Proposed change | Depends on |
 |---|-------|---------|-----------------|------------|
 | A1 | Harmonia `CMakeLists.txt` | `harmonia_passes` bundles the three contract modules `renderer`, `pipeline`, `presentation` into one static library, although the contract declares them as siblings without an edge; `check_arch` sees the include graph, the link does not (every other module and every Theia/Hyperion module is its own target) | One target per module, linked along the declared edges; keep `harmonia::passes` as an interface alias that groups them, so the renderers' links do not change | independent; the CI lint job verifies it on every push |
-| A6 | Harmonia, Aether | The `version` in `vcpkg.json` is the manifest's own version (0.3.0 in Harmonia, Hyperion and Theia, 0.2.0 in Aether), not the project version | Documented in the Theia and Hyperion READMEs (2026-12-31); add the same sentence to the Dependencies sections of the Harmonia and Aether READMEs once the engine package releases them | engine package |
 | A7 | Harmonia | Renderer-specific strings inside the shared library: the debug name `hyperion.rtPipeline` in `src/harmonia/renderer/Pipeline.cpp:205`; the `--time-samples` error names `--offscreen-frames`, a Theia flag, in a message Hyperion users see (`AppOffscreen.cpp:421-422`) | Neutral names | independent; after A1 and A9 in the order above |
 | A8 | Harmonia, Theia | `COMPILE_SLANG_EXTRA_DEPENDS` lists are redundant: `cmake/CompileShaders.cmake` globs every `*.slang` of both roots as a dependency of every entry. Theia's list is already incomplete (`common.slang`, `sms_scene.slang` absent) with no effect; README and AGENTS still describe the old rule (Harmonia README:1443-1446, AGENTS.md:286-287; Theia README:802-804, AGENTS.md:117-119) | Delete the lists and the sentences | independent |
 | A9 | Harmonia | `HARMONIA_GPU_LOW_PRIORITY=0` is honoured for the queue priorities (`App.cpp:157-164`) but not for the WDDM GPU process class under `courteous` (`AppOffscreen.cpp:567-569`); README:335 documents the other behaviour. Probably a code bug, not a doc bug | Decide the semantics, align code and README, add a test for `0` under both profiles | independent |
@@ -233,10 +232,8 @@ slang-math, Aether, Harmonia, Hyperion and Theia; a `GIT_TAG` pin moves only in 
 | A13 | Theia | Two files sit at the 1000-line gate: `src/demo/Application.cpp` (986) and `src/theia/pipelines/ForwardRendererPipelines.cpp` (992) | Split along a responsibility before the next feature lands there | independent; before the next feature in these files |
 | A14 | slang-math | No `static_assert` enforces the documented sizes although `sm::uint3`/`sm::uint4` are embedded in GPU structs (Harmonia `GpuTypes.hpp`, Hyperion `PhotonSources.hpp`) | Add the asserts for every documented size and layout (the caches and the unused `.yamllint` are gone, `26ac4f0`) | independent |
 | A15 | Aether | `tools/gen_openpbr_probe.py` runs at import time and takes any first argument as the output directory, so `--help` would create a folder of scenes (path and documentation fixed, `3484528`; the tools README has its `Repository checks` group) | Give the generator an argument parser with `--help` and a default that writes into `assets/` only without an argument | independent |
-| A16 | Harmonia | Documentation that belongs elsewhere after the consolidation: `LIGHT_PATH_AOV_DESIGN.md:146-180` (Theia's AOV implementation and tests), `papers/README.md:9-15,31-32,39-42` (PLAN-level statements), `tests/assets/sms/README.md:13,26` (Theia tools); the parity limits are stated three times inside Harmonia (README, AGENTS.md, `tools/README.md`) | Move the Theia parts, state the limits once and link | A3 (the moved parts need the link style) |
 | A17 | all five | Stale code comments that the documentation echoed: Aether `SceneParser.hpp:23-26,42,156`, `MaterialLibrary.hpp:32,52-57`, `OpacityMicromap.hpp:70`, `omm_bake.py:2,1168`; Theia `ForwardRenderer.hpp:148`, `Application.hpp:216`, `GiPass.hpp:161-162`, `forward_render.frag.slang:3`, `gi.comp.slang:20`; Harmonia `SceneLoader.hpp:44,50`; Hyperion `CMakeLists.txt:229`; slang-math `CMakeLists.txt:17-19,217`, `build.yml:141-145,170-171`; Harmonia `build.yml:75` (mojibake) | Fix the comments with the next change to each file | independent |
 | A18 | all five | Of about 45 drifted claims verified during the consolidation, nearly all were numbers copied by hand into two or more files and updated in one (test counts, the parity limits, the bindless cap, the manifest scene count, timeouts, flag counts). Nothing prevents the next copy | Adopt the rule "a measured number lives in exactly one file; everywhere else links to it"; add the cross-repository documentation audit of this consolidation (every checkable claim compared with the code) as a release-gate step over the B table | A3, A16 |
-| A20 | Harmonia | The tone mapper `aces_1_0_sdr_video` (token 4) is implemented only in the CPU path `ImageCapture::savePng`; the GPU dispatch (`shaders/tonemap.slang` ~234-241) and the normal capture path (`app/AppOffscreen.cpp` ~773-795) render the `aces` fit instead. The comment at `GpuTypes.hpp` ~218 omits `lin_ap1_scene`. Found while fixing B14 | Decide whether token 4 is a distinct operator; if yes, implement it in the GPU dispatch and the capture path (image-changing for that token only); if no, remove the token and the CPU branch. Fix the comment either way | — |### Robustness under concurrent machine load (2026-12-31)
 
 Another agent works on this machine: its builds, tests and renders compete with the engine for
 CPU, GPU and memory. A read-only audit (report in the work directory,
@@ -353,24 +350,17 @@ host on the same contracts). No standard or API is added; these items make the s
 
 Order: S1 (S, now) → S2 → S4 → S3 after the robustness items; S5 only on an owner decision.
 
-**B. Documentation drift (claim → what the code does).** The rows are independent of each other
-and are closed by the single-source pass A18 (B13, B14, B15 done 2026-12-31; the audit's "5 AOV tests" claim in B13 was wrong and the Clang-flag claim in B15 did not reproduce); where a row is already partly covered by the new
+**B. Documentation drift (claim → what the code does).** All rows were fixed on 2026-12-31 with the
+code verified first (B11 with the exporter package). Two audit rows were wrong: B13's "5 AOV tests" is
+correct, and A20 (recorded on the way) is not a defect — the GPU dispatch implements the
+`aces_1_0_sdr_video` token (`shaders/tonemap.slang`, token 4) and the capture records the scene's
+tone mapper on the GPU (`app/OffscreenCapture.cpp`). The table stays empty until the next audit.
+
 `ARCHITECTURE.md` files, that is noted.
 
 | # | Where | Claim | Actual |
 |---|-------|-------|--------|
-| B1 | Harmonia README:1275 | CMake 3.30 or newer | `cmake_minimum_required(VERSION 3.28)` |
-| B2 | Harmonia README:210-211 | Budget warning above 90 percent | `ratio > 0.80 or headroom < 1.5 GiB` (`AppOffscreen.cpp:457`); README:1082 says 80 |
-| B3 | Harmonia `tools/README.md`:79-84, 253 | 14 manifest entries; offscreen timeout 120 s | 15 scenes (`haze`); `OFFSCREEN_TIMEOUT_S = 600` |
-| B4 | Harmonia README:1234-1239 | Test table: unit, component, integration, analysis | `harmonia_nrd_component_tests` (19 entries) is a fourth binary inside the 473; the unit and integration content lists are incomplete |
-| B5 | Harmonia README:864-886, 1123-1125 | Shader inventory; pipeline cache users | 17 of 48 modules listed (`aces`, `aov_types`, `medium_state`, `photon_*`, `nrd_*`, `sms.slang` missing); `GlarePass`, `NrdGuidePipeline`, `NrdVulkanAdapter` also use the cache. The grouped inventory is now in `ARCHITECTURE.md`; the README table remains to be aligned |
-| B6 | Harmonia README:61, 185 | Two working spaces and four tonemappers; any non-PNG path writes an EXR | Also `lin_ap1_scene` and `aces_1_0_sdr_video`; non-OpenEXR writers are refused (`ImageCapture.cpp:88-106`, likely) |
-| B7 | Harmonia `tools/README.md`:6-24, 250 | Tool table; validation gate matches `][WARNING`/`][ERROR` | `check_vcpkg_advisories.py` and its CI step undocumented; the regex also matches `][WARN]`; `check_dead.py --version` undocumented; README:91 omits `cmake/cppcheck.cmake`; README:885-886 names a "ray reorder probe" (`perf4_probe.*`) |
-| B8 | Aether README:437-439 | The four settings sections | Five: `render`, `camera`, `tonemap`, `post_tonemap`, `haze` (`SceneParser.cpp:870-874`) |
-| B9 | Aether README:1223 | A corner without a normal gets `(0, 1, 0)` | Area-weighted geometric normal (`ObjImporter.cpp:151-206`) |
-| B10 | Aether README:1141 | `MaterialLibrary.cpp` passes values straight to `GpuMaterial` | Writes `MaterialDesc` through `MaterialKwTables.hpp` |
 | B11 | Aether `tools/README.md`:645-657, 853-854, 1052-1059, 1132 | glTF materials are not approximated; `obj_transform` examples; `--doc` default | `--convert-materials` emits OpenPBR 1.1.2 approximations and a report (`materials.py:98-230`), `--prefer-dds` exists; the usage block (840-844) is right, the examples wrong; `tests/test_materials.py` missing; the default is the candidate list `docs/ARCHITECTURE.md`, `ARCHITECTURE.md`, `tools/ARCHITECTURE.md` |
-| B12 | Aether README:300, 310-316, 539, 559, 729, 894-895, 970, 1198, 1319-1336 | Lint list; camera presets; `rotate` fallback; `fps` check; skin rejection; exporter 1.6.0 regenerates byte for byte; unknown material keys ignored; example scenes | The lint job also runs the vcpkg advisory check; `camera_suzanne` exists; a malformed `rotate` disables the Euler keys too; a non-positive `fps` is rejected without tracks; the sphere rejection is indirect (likely); the exporter writes 1.7.0 (likely no longer byte-identical); unknown material keys are reported on stderr; `dof.scene.toml` and the `probe_*` scenes are missing |
 
 **C. Carried over from the v1.3.0 release work**
 

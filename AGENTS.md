@@ -181,11 +181,10 @@ defaults is in [README: Command-line flags](README.md#command-line-flags).
 ## Parity check
 
 Reference: Hyperion EXR. Candidate: Theia EXR. Both scene-referred linear, same
-resolution, same working color space, captured with `--output`. Budget: 320 × 240,
-Hyperion 256 samples per pixel, Theia 256 frames. Limits (all must hold): `mean_diff`
-≤ 120 (1/255 units), Rel-MSE ≤ 250, SSIM ≥ 0.6, luminance-histogram correlation ≥ 0.8
-over the 15 manifest scenes. Render the Hyperion reference with enough samples
-(`--spp 256`): a noisy reference measures noise, not a difference.
+resolution, same working color space, captured with `--output`. Budget and limits: see
+[README, Budget and limits](README.md#budget-and-limits) under Parity methodology; the
+batch tools take them from `tools/validation_manifest.toml`. Render the Hyperion reference
+with the samples the budget names: a noisy reference measures noise, not a difference.
 
 ```text
 python tools/render_and_validate.py <hyperion.exe> <theia.exe> <output_root>   # render and compare the manifest
@@ -273,10 +272,7 @@ in `tools/check_dead.exceptions`. Commands, coverage and sanitizers:
 [README: Static analysis and lint](README.md#static-analysis-and-lint).
 
 **Tests.** Unit tests need no Vulkan device; component and integration tests skip
-without one, and a skipped test is not a pass — with **one intentional exception**: on
-v1.3.0-pre-alpha full `ctest` is **473 entries, 472 pass + 1 intentional opt-in skip**
-(#229 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence`, skipped without
-`HARMONIA_DN3M4_DIR`; numeric gate `tools/dn3m4_receipt.py`). OpenPBR BSDF conformance
+without one, and a skipped test is not a pass — with **one intentional exception**: `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` is an intentional opt-in skip (#229, skipped without `HARMONIA_DN3M4_DIR`; numeric gate `tools/dn3m4_receipt.py`). The current counts are in [README: Testing](README.md#testing). OpenPBR BSDF conformance
 runs on GPU here in `harmonia_component_tests` real-shader suites (`OpenPbrConf_*`,
 `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`). Details:
 [README: Testing](README.md#testing). The tests and the renderers read Aether assets
