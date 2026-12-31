@@ -209,12 +209,12 @@ every commit that touches a diagram.
 `independent` means the row can start now. The resulting order of work, so that the next session
 can fix this in a structured way:
 
-2. **Enforce the contract in the build, fix the two likely bugs:** A1, then A9 and A12, then A7.
-3. **One style for links, one home per statement:** A3, then A16, then the single-source pass A18
+1. **Enforce the contract in the build, fix the two likely bugs:** A1, then A9 and A12, then A7.
+2. **One style for links, one home per statement:** A16, then the single-source pass A18
    (the audit can be registered as a release gate now that the engines are shared), which
    closes the B rows.
-4. **Hygiene sweep, one family-wide change:** A6 (two READMEs left), A8, A11, A14, A15, A17, C2, C3 (A3, A5, A10 done).
-5. **Memory and size:** C1 after A12 (the same release point); A13 before the next feature lands
+3. **Hygiene sweep, one family-wide change:** A6 (two READMEs left), A8, A11, A14, A15, A17, C2, C3 (A3, A5, A10 done).
+4. **Memory and size:** C1 after A12 (the same release point); A13 before the next feature lands
    in the two files.
 
 Rows that change several repositories are committed per repository in the release order
