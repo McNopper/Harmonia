@@ -213,7 +213,7 @@ can fix this in a structured way:
 2. **One style for links, one home per statement:** A16, then the single-source pass A18
    (the audit can be registered as a release gate now that the engines are shared), which
    closes the B rows.
-3. **Hygiene sweep, one family-wide change:** A6 (two READMEs left), A8, A11, A14, A15, A17, C2, C3 (A3, A5, A10 done).
+3. **Hygiene sweep, one family-wide change:** A6 (two READMEs left), A8, A14, A15, A17, C2, C3 (A3, A5, A10, A11 done).
 4. **Memory and size:** C1 after A12 (the same release point); A13 before the next feature lands
    in the two files.
 
@@ -229,7 +229,6 @@ slang-math, Aether, Harmonia, Hyperion and Theia; a `GIT_TAG` pin moves only in 
 | A7 | Harmonia | Renderer-specific strings inside the shared library: the debug name `hyperion.rtPipeline` in `src/harmonia/renderer/Pipeline.cpp:205`; the `--time-samples` error names `--offscreen-frames`, a Theia flag, in a message Hyperion users see (`AppOffscreen.cpp:421-422`) | Neutral names | independent; after A1 and A9 in the order above |
 | A8 | Harmonia, Theia | `COMPILE_SLANG_EXTRA_DEPENDS` lists are redundant: `cmake/CompileShaders.cmake` globs every `*.slang` of both roots as a dependency of every entry. Theia's list is already incomplete (`common.slang`, `sms_scene.slang` absent) with no effect; README and AGENTS still describe the old rule (Harmonia README:1443-1446, AGENTS.md:286-287; Theia README:802-804, AGENTS.md:117-119) | Delete the lists and the sentences | independent |
 | A9 | Harmonia | `HARMONIA_GPU_LOW_PRIORITY=0` is honoured for the queue priorities (`App.cpp:157-164`) but not for the WDDM GPU process class under `courteous` (`AppOffscreen.cpp:567-569`); README:335 documents the other behaviour. Probably a code bug, not a doc bug | Decide the semantics, align code and README, add a test for `0` under both profiles | independent |
-| A11 | Theia | `shaders/forward_render.vert.slang` is in no entry list and the mesh pipelines have no vertex stage | Delete the orphan | independent |
 | A12 | Hyperion | `PhotonSources.cpp` parity-casts against `mesh->data()` at run time, so Hyperion never calls `releaseStaticHostData()` and keeps every static build input for the lifetime of the scene | Cache the containment result after the build, then release the host arrays; measure the working set before and after as for Theia in v1.3.0 | independent; unblocks the Hyperion side of C1 |
 | A13 | Theia | Two files sit at the 1000-line gate: `src/demo/Application.cpp` (986) and `src/theia/pipelines/ForwardRendererPipelines.cpp` (992) | Split along a responsibility before the next feature lands there | independent; before the next feature in these files |
 | A14 | slang-math | No `static_assert` enforces the documented sizes although `sm::uint3`/`sm::uint4` are embedded in GPU structs (Harmonia `GpuTypes.hpp`, Hyperion `PhotonSources.hpp`) | Add the asserts for every documented size and layout (the caches and the unused `.yamllint` are gone, `26ac4f0`) | independent |
