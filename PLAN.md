@@ -301,10 +301,11 @@ maps that its GI pass and Hyperion apply.
 
 | Package | Content | Proof |
 |---------|---------|-------|
-| P1 exporter | every setting Aether cannot hold is refused with a message that names node and setting, or reported: texture transforms, projection, wrap, filter, layers, a named UV on a Normal Map node, the DirectX convention, sRGB images on data maps, material state (blended alpha, backface culling, displacement, thickness), volume/displacement/thickness outputs; reroutes followed; only used slots inspected; material `description` exported; `<scene>.materials.report.json`; probe for future factor sub-sockets | headless Blender tests, fail-before/pass-after 2/22 → 23/23 |
-| P2.1/P2.5 format | `map_<input>` for the 23 texturable inputs with their colourspace keys; gamut validation covers every colour map | parser tests, table tests |
-| P3.1/P3.2 engine | new `GpuMaterial` texture slots (the 18 existing indices unchanged), `surface.slang` samples every map with the OpenPBR unit conversion for mapped lengths | layout tests, component tests, parity 15/15 |
-| P3.3/P3.4 Theia forward | coat-normal and tangent maps in the forward pass, as GI and Hyperion do | parity, validation gate |
+| P1 exporter (Aether `17de492`) | every setting Aether cannot hold is refused with a message that names node and setting, or reported: texture transforms, projection, wrap, filter, layers, a named UV on a Normal Map node, the DirectX convention, sRGB images on data maps, material state (blended alpha, backface culling, displacement, thickness), volume/displacement/thickness outputs; reroutes followed; only used slots inspected; material `description` exported; `<scene>.materials.report.json`; probe for future factor sub-sockets | headless Blender tests, fail-before/pass-after 2/22 → 23/23 |
+| P2.1/P2.5 format (Aether `17de492`) | `map_<input>` for the 23 texturable inputs with their colourspace keys; gamut validation covers every colour map | parser tests (+7), table tests (186 checks), Aether ctest 222/222 |
+| P3.1/P3.2 engine (Harmonia `0cc71ff`) | new `GpuMaterial` texture slots (496 bytes, slots 0-40) (the 18 existing indices unchanged), `surface.slang` samples every map with the OpenPBR unit conversion for mapped lengths | layout tests, component tests, Harmonia 473/473, Hyperion 26/26, Theia 108/108, parity 15/15 |
+| P3.3/P3.4 Theia forward (package G below) | coat-normal and tangent maps in the forward pass, as GI and Hyperion do | parity, validation gate |
+| T2 DirectX normal maps (Aether `17de492`) | the green channel flipped exactly into `<stem>_opengl.<ext>` for 8-bit PNG and float EXR; 16-bit PNG refused because Blender's writer corrupts it in this build; OpenGL maps copied byte-identical | 650 headless checks, per-pixel oracle |
 
 **Next packages — features instead of warnings (owner decision 2026-12-31; named UV maps and a
 second UV set are not planned).** Texture metadata is format-level, like the coloursspace key,
