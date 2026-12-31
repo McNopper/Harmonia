@@ -209,9 +209,9 @@ every commit that touches a diagram.
 `independent` means the row can start now. The resulting order of work, so that the next session
 can fix this in a structured way:
 
-1. **Verify, no code:** A4 on GitHub, now that the commits are pushed.
-2. **Commit the third gate:** A19, the Mermaid harness into `tools/`, registered like the other
-   two.
+1. **Commit the third gate:** A19, the Mermaid harness into `tools/`, registered like the other
+   two (GitHub renders the grid diagrams, verified 2026-12-31; the generated diagrams keep
+   `block-beta`).
 3. **Enforce the contract in the build, fix the two likely bugs:** A1, then A9 and A12, then A7.
 4. **One style for links, one home per statement:** A3, then A16, then the single-source pass A18
    (the audit can be registered as a release gate now that the engines are shared), which
@@ -229,7 +229,6 @@ slang-math, Aether, Harmonia, Hyperion and Theia; a `GIT_TAG` pin moves only in 
 |---|-------|---------|-----------------|------------|
 | A1 | Harmonia `CMakeLists.txt` | `harmonia_passes` bundles the three contract modules `renderer`, `pipeline`, `presentation` into one static library, although the contract declares them as siblings without an edge; `check_arch` sees the include graph, the link does not (every other module and every Theia/Hyperion module is its own target) | One target per module, linked along the declared edges; keep `harmonia::passes` as an interface alias that groups them, so the renderers' links do not change | independent; the CI lint job verifies it on every push |
 | A3 | Theia | 24 relative `../Harmonia/...` and `../Aether/...` links in `README.md` and `AGENTS.md` resolve only through the local sibling checkouts and break on GitHub; Hyperion, Aether and Harmonia use absolute `blob/main` URLs; slang-math uses unlinked backticked paths | One style: absolute `blob/main` URLs with anchors; the documentation gate checks them | independent |
-| A4 | all five | GitHub rendered Mermaid 12.3.0 on 2026-12-07; v13 was released 2026-12-16. The docs now use v13 syntax with `layout: grid`. v13 renders a grid diagram with or without the layout package; whether GitHub's 12.3 renderer has the grid layout registered is unverified | After the push, check one `info` block and one grid diagram on GitHub; until GitHub renders v13, the generated diagrams keep the `block-beta` keyword (`block` is v13-only) | independent; first |
 | A6 | all five | `vcpkg.json` says `"version": "0.3.0"` while every `project()` is 1.3.0 | Align the manifest version or document why it stays | independent |
 | A7 | Harmonia | Renderer-specific strings inside the shared library: the debug name `hyperion.rtPipeline` in `src/harmonia/renderer/Pipeline.cpp:205`; the `--time-samples` error names `--offscreen-frames`, a Theia flag, in a message Hyperion users see (`AppOffscreen.cpp:421-422`) | Neutral names | independent; after A1 and A9 in the order above |
 | A8 | Harmonia, Theia | `COMPILE_SLANG_EXTRA_DEPENDS` lists are redundant: `cmake/CompileShaders.cmake` globs every `*.slang` of both roots as a dependency of every entry. Theia's list is already incomplete (`common.slang`, `sms_scene.slang` absent) with no effect; README and AGENTS still describe the old rule (Harmonia README:1443-1446, AGENTS.md:286-287; Theia README:802-804, AGENTS.md:117-119) | Delete the lists and the sentences | independent |
@@ -243,7 +242,50 @@ slang-math, Aether, Harmonia, Hyperion and Theia; a `GIT_TAG` pin moves only in 
 | A16 | Harmonia | Documentation that belongs elsewhere after the consolidation: `LIGHT_PATH_AOV_DESIGN.md:146-180` (Theia's AOV implementation and tests), `papers/README.md:9-15,31-32,39-42` (PLAN-level statements), `tests/assets/sms/README.md:13,26` (Theia tools); the parity limits are stated three times inside Harmonia (README, AGENTS.md, `tools/README.md`) | Move the Theia parts, state the limits once and link | A3 (the moved parts need the link style) |
 | A17 | all five | Stale code comments that the documentation echoed: Aether `SceneParser.hpp:23-26,42,156`, `MaterialLibrary.hpp:32,52-57`, `OpacityMicromap.hpp:70`, `omm_bake.py:2,1168`; Theia `ForwardRenderer.hpp:148`, `Application.hpp:216`, `GiPass.hpp:161-162`, `forward_render.frag.slang:3`, `gi.comp.slang:20`; Harmonia `SceneLoader.hpp:44,50`; Hyperion `CMakeLists.txt:229`; slang-math `CMakeLists.txt:17-19,217`, `build.yml:141-145,170-171`; Harmonia `build.yml:75` (mojibake) | Fix the comments with the next change to each file | independent |
 | A18 | all five | Of about 45 drifted claims verified during the consolidation, nearly all were numbers copied by hand into two or more files and updated in one (test counts, the parity limits, the bindless cap, the manifest scene count, timeouts, flag counts). Nothing prevents the next copy | Adopt the rule "a measured number lives in exactly one file; everywhere else links to it"; add the cross-repository documentation audit of this consolidation (every checkable claim compared with the code) as a release-gate step over the B table | A3, A16 |
-| A19 | Harmonia | The Mermaid v13 harness that validated every diagram of this consolidation (extract, parse, render, screenshot through headless Edge) lives in a work directory, not in the repository | Move it to `tools/` as a documented script with a README entry; run it on every diagram change; register it like the other gates once they are shared. It is the third gate named above | A4 (the keyword decision `block-beta` or `block`); registration is possible since the engines are shared |
+| A19 | Harmonia | The Mermaid v13 harness that validated every diagram of this consolidation (extract, parse, render, screenshot through headless Edge) lives in a work directory, not in the repository | Move it to `tools/` as a documented script with a README entry; run it on every diagram change; register it like the other gates once they are shared. It is the third gate named above | independent; registration is possible since the engines are shared |
+
+### Robustness under concurrent machine load (2026-12-31)
+
+Another agent works on this machine: its builds, tests and renders compete with the engine for
+CPU, GPU and memory. A read-only audit (report in the work directory,
+`robustness_audit_20261231/robustness_audit_report.md`) inventoried every load-related mechanism
+and traced the failure paths. **None of the improvements below changes an image**; each carries
+the test that proves it. Items are committed after the OpenPBR engine package, which owns the
+build directories and the GPU until its parity run is done.
+
+**What exists today.** GPU queue priority and WDDM process class, the duty-cycle sleep, the CPU
+below-normal class, the device-memory budget guard and advisory, and the VMA report all apply to
+**captures only**; the window has the present-mode pacing and a budget refresh that nothing reads.
+Scene load has no guard at all. The engine itself is single-threaded at run time; the heavy CPU
+loads are the build (one `slangc` per entry, no job pool) and `tools/check_tidy.py` (18 jobs here).
+
+**Failure classes found (code evidence in the report):**
+
+| Class | Today | Item |
+|-------|-------|------|
+| Host allocation failure (`std::bad_alloc`) | uncaught, `std::terminate`; commit limit 36.9 GiB with about 22 GiB taken by other software, one Playground capture commits about 9.7 GiB | R1 |
+| Endless waits | Hyperion's frame drain has no deadline (Theia's has 60 s); `waitDeviceQuiescent` retries forever on a persistent error; a minimized window spins at 100 % CPU | R2 |
+| Logged, but the frame continues | TLAS refit and deform-pass failures (stale TLAS, wrong pixels in a capture), HDR image failure on resize, renderer resize failure, acquire/present errors other than OUT_OF_DATE | R3 |
+| Foreign GPU memory | the capture advisory counts total heap usage, so the engine's own WARNING fails `check_vulkan_validation.py` when another process holds VRAM; nothing in the window or at load looks at the budget; no own/foreign split | R4, R8 |
+| Host copies | Hyperion never releases the static host arrays and keeps a second GPU copy of static geometry (Theia releases both) | R5 |
+| Fixed bounds under load | one-shot 60 s, pipeline creation 600 s (equal to the validation tool's timeout), gtest discovery 5 s (the documented flake), `render_and_validate.py` without a timeout | R6, R8 |
+
+**Items (size S/M; dependencies in the last column):**
+
+| # | Item | Knobs (defaults) | Proof | Depends on |
+|---|------|------------------|-------|------------|
+| R1 | `main()` catches `std::bad_alloc`: one ERROR line, exit code 2, `App` destroyed so the device is quiesced; a host-commit guard refuses a load before it can throw | `HARMONIA_HOST_BUDGET_MIB` (12288), `HARMONIA_HOST_COMMIT_FLOOR_MIB` (2048), `HARMONIA_FAIL_OVER_HOST_BUDGET` (off = warn) | CPU policy tests; one real system-value test | — |
+| R2 | Busy-wait and deadline fixes: sleep while suspended; bounded backoff in `waitDeviceQuiescent`; a shared drain deadline | `HARMONIA_QUIESCE_TIMEOUT_S` (60), `HARMONIA_DRAIN_DEADLINE_S` (60) | CPU backoff/deadline tests | — |
+| R3 | Deform, TLAS-refit, resize and present failures end the frame or the run instead of being logged: renderers latch the error through `captureDiagnosticError()`, `handleResize()` stops on any failure, a non-OUT_OF_DATE present error exits | — | CPU latch test; GPU fault injection later | — |
+| R4 | Budget guard and advisory in the window and at scene load; own/foreign split of the heap usage with one warning per pressure level | `HARMONIA_BUDGET_GUARD_SCOPE` (`capture` = today, `always`), `HARMONIA_FOREIGN_PRESSURE_WARN_MIB` (1536) | CPU decision tests; GPU heap-limit test later | — |
+| R5 | Hyperion releases static host arrays and static mesh-local buffers after the TLAS build, as Theia does | `HYPERION_STATIC_HOST_MESH_DATA` (release), `HYPERION_STATIC_MESH_LOCAL_BUFFERS` (release) | 36 gallery PNGs byte-identical (GPU) | — |
+| R6 | CPU headroom: `OIIO::attribute("threads")`, the tidy default and a `win-shared` build preset respect one cap | `HARMONIA_CPU_THREADS` (min(cores/2, 8)) | CPU default/parser test | — |
+| R7 | A `shared` machine profile that bundles the courteous GPU priority, the background CPU class, the always-on guard, the foreign-pressure warning and the thread cap; explicit variables win | `HARMONIA_GPU_THROTTLE_PROFILE=shared` | resolver matrix test | R1, R4, R6 |
+| R8 | Tools under load: the validation gate classifies the two machine advisories as non-failing, takes its timeout from the creation bound plus a margin and reports the startup `used N MiB` line as the busy-GPU indicator; `render_and_validate.py` gets a per-process timeout; `DISCOVERY_TIMEOUT 60` on every gtest discovery; the tidy default follows the thread cap | `OFFSCREEN_TIMEOUT_S`, `--timeout` (1800) | `test_check_vulkan_validation.py` | R6 |
+| R9 | Configurable bounds for the one-shot, pipeline-creation and SMS-frame waits | `HARMONIA_ONE_SHOT_TIMEOUT_S` (60), `HARMONIA_PIPELINE_CREATE_TIMEOUT_S` (600), `HARMONIA_SMS_FRAME_DEADLINE_S` (60) | CPU parser tests; `test_one_shot_timeout` | — |
+| R10 | Optional, measured first: interactive duty cycle under foreign pressure (cadence only, pixels unchanged), batched scene-load submissions, atomic pipeline-cache writes | `HARMONIA_INTERACTIVE_THROTTLE` (off), `HARMONIA_UPLOAD_BATCH` (32) | window log test; gallery SHA reproduction | R4 |
+
+Order: R1, R2, R9 (CPU-only, one Harmonia change) → R3 → R4 → R5 (gallery byte-identity) → R6, R8 → R7 → R10.
 
 **B. Documentation drift (claim → what the code does).** The rows are independent of each other
 and are closed by the single-source pass A18; where a row is already partly covered by the new
