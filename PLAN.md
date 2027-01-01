@@ -185,8 +185,6 @@ baselines, and the check belongs in the local-and-CI lint gate.
 
 ### Documentation and architecture findings (2026-12-30)
 
-`RELEASE_NOTES.md` is historical like `PLAN.md` and is never rewritten; for the documentation gate (`tools/check_docs_refs.py`) both are in `skip_files` of `.check-docs-refs.toml` (a path a past release named may be deleted since).
-
 
 Collected while the documentation was consolidated (commits slang-math `0bcad3d`, Aether
 `75ed897`, Harmonia `474d215`, Hyperion `f1aa0b3`, Theia `faf7513`, pushed): Harmonia's
@@ -1115,6 +1113,8 @@ The rules are stated in [README: Conventions](README.md#conventions) and in
   Hyperion reference with enough samples.
 
 ### Documentation conventions
+
+`RELEASE_NOTES.md` is historical like `PLAN.md` and is never rewritten; for the documentation gate (`tools/check_docs_refs.py`) both are in `skip_files` of `.check-docs-refs.toml` (a path a past release named may be deleted since).
 
 The same names for the same things in every repository (owner decision 2026-12-31; Harmonia's
 `ARCHITECTURE.md`, "How to read this document", holds the diagram rules).
