@@ -42,7 +42,7 @@ namespace {
 // ── fixtures ────────────────────────────────────────────────────────────────
 
 [[nodiscard]] std::filesystem::path assetsDir() {
-    return std::filesystem::path(AETHER_ASSETS_DIR);
+    return {AETHER_ASSETS_DIR};
 }
 
 /// A scratch directory with hand-written error fixtures, removed when it goes out of scope.
@@ -922,6 +922,8 @@ TEST(SceneEvaluationPort, EvaluateIsTheAnimator) {
                 << "the reusable-output form equals the returned copy";
         }
         // The input is never modified by either form.
+        // A copy, not a reference: comparing `source` with a view of `source` could never catch an in-place edit.
+        // NOLINTNEXTLINE(performance-unnecessary-copy-initialization) - the copy IS the oracle.
         const aether::SceneDesc before = source;
         aether::SceneDesc out;
         evaluation.evaluate(source, 1.0F, out);

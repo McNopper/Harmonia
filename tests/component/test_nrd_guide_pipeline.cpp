@@ -294,17 +294,17 @@ struct PhysicalFixture {
         std::array<std::vector<sm::float4>, 11> values;
         std::vector<std::uint32_t> scope;
         for (const auto& p : pixels) {
-            values[0].push_back({p.signedWorldNormal, p.linearRoughness});
-            values[1].push_back({p.viewZ, p.motion.x, p.motion.y, p.motion.z});
-            values[2].push_back({p.worldPosition, 0.0F});
-            values[3].push_back({p.albedo, 0.0F});
-            values[4].push_back({p.rf0, 0.0F});
-            values[5].push_back({p.diffuse.radiance, p.diffuse.hitDistance});
-            values[6].push_back({p.specular.radiance, p.specular.hitDistance});
-            values[7].push_back({p.primaryEmission, 0.0F});
-            values[8].push_back({p.unfiltered, 0.0F});
-            values[9].push_back({p.background, 0.0F});
-            values[10].push_back({p.unsupported, 0.0F});
+            values[0].emplace_back(p.signedWorldNormal, p.linearRoughness);
+            values[1].emplace_back(p.viewZ, p.motion.x, p.motion.y, p.motion.z);
+            values[2].emplace_back(p.worldPosition, 0.0F);
+            values[3].emplace_back(p.albedo, 0.0F);
+            values[4].emplace_back(p.rf0, 0.0F);
+            values[5].emplace_back(p.diffuse.radiance, p.diffuse.hitDistance);
+            values[6].emplace_back(p.specular.radiance, p.specular.hitDistance);
+            values[7].emplace_back(p.primaryEmission, 0.0F);
+            values[8].emplace_back(p.unfiltered, 0.0F);
+            values[9].emplace_back(p.background, 0.0F);
+            values[10].emplace_back(p.unsupported, 0.0F);
             scope.push_back(packDenoisingScopeCoverage(p));
         }
         constexpr std::array names{"test.nrd.normal",

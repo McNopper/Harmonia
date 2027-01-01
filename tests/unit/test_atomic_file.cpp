@@ -15,6 +15,10 @@
 
 #include "harmonia/core/AtomicFile.hpp"
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -61,6 +65,20 @@ constexpr std::size_t kPayloadBytes = 256U * 1024U;
 
 } // namespace
 
+namespace {
+
+/// The process id AtomicFile writes into a temporary file's name: GetCurrentProcessId on
+/// Windows, getpid on POSIX - the same sources AtomicFile.hpp uses.
+[[nodiscard]] long currentProcessId() {
+#if defined(_WIN32)
+    return static_cast<long>(::GetCurrentProcessId());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+} // namespace
+
 TEST(AtomicFileWrite, ReplacesTheTargetAndLeavesNoTemporaryFile) {
     const fs::path dir = fs::temp_directory_path() / "harmonia.atomicFile.test";
     std::error_code ec;
@@ -73,7 +91,7 @@ TEST(AtomicFileWrite, ReplacesTheTargetAndLeavesNoTemporaryFile) {
     EXPECT_NE(firstTemporary, secondTemporary) << "every write has its own temporary file";
     EXPECT_EQ(firstTemporary.find("entry.pbinc."), 0U) << firstTemporary;
     EXPECT_EQ(firstTemporary.substr(firstTemporary.size() - 4), ".tmp") << firstTemporary;
-    EXPECT_EQ(firstTemporary.substr(12, firstTemporary.find('.', 12) - 12), std::to_string(GetCurrentProcessId()))
+    EXPECT_EQ(firstTemporary.substr(12, firstTemporary.find('.', 12) - 12), std::to_string(currentProcessId()))
         << firstTemporary;
 
     ASSERT_TRUE(writeFileAtomically(target, payload(1U)).has_value());

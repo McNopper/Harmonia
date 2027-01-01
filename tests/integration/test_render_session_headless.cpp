@@ -213,7 +213,7 @@ struct CaptureFiles {
     }
     CaptureFiles(const CaptureFiles&) = delete;
     CaptureFiles& operator=(const CaptureFiles&) = delete;
-    [[nodiscard]] static std::filesystem::path assets() { return std::filesystem::path(AETHER_ASSETS_DIR); }
+    [[nodiscard]] static std::filesystem::path assets() { return {AETHER_ASSETS_DIR}; }
 };
 
 /// The settings both hosts get: the window's configuration for App, its render-related
@@ -233,7 +233,7 @@ struct CaptureFiles {
 
 [[nodiscard]] std::vector<std::uint8_t> readBytes(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
-    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
 /// An EXR as the test compares it: its pixel data and its header.

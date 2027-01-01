@@ -223,7 +223,7 @@ class CreationWorker {
         std::packaged_task<VkResult()> task(std::move(job));
         auto done = task.get_future();
         {
-            const std::lock_guard<std::mutex> lock(worker.m_mutex);
+            const std::scoped_lock lock(worker.m_mutex);
             worker.m_jobs.push(std::move(task));
         }
         worker.m_ready.notify_one();

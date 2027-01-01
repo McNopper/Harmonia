@@ -208,7 +208,7 @@ struct NrdGuidePipeline::Impl {
             image = std::move(*result);
             return VK_SUCCESS;
         };
-        for (auto [image, format, name] : {
+        for (const auto& [image, format, name] : {
                  std::tuple<core::Image*, VkFormat, const char*>{
                      &packedNormal, kNrdNormalRoughnessVulkanFormat, "harmonia.nrd.packed.normal"},
                  std::tuple<core::Image*, VkFormat, const char*>{

@@ -194,7 +194,7 @@ void expectMatches(const reference::Plane& got, const reference::Plane& expected
 }
 
 [[nodiscard]] std::filesystem::path shaderDirectory() {
-    return std::filesystem::path(HARMONIA_SHADER_DIR);
+    return {HARMONIA_SHADER_DIR};
 }
 
 } // namespace

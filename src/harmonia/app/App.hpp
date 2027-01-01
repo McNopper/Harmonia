@@ -79,7 +79,7 @@ class App : public ISessionClient {
     App& operator=(const App&) = delete;
     App(App&&) = delete;
     App& operator=(App&&) = delete;
-    virtual ~App();
+    ~App() override;
 
     /// Bootstrap, load the scene, then run offscreen capture or the
     /// interactive loop. Returns the process exit code.
@@ -94,25 +94,25 @@ class App : public ISessionClient {
 
     /// The injected scene-referred renderer (e.g. Hyperion's path tracer,
     /// Theia's forward stack). Valid after onInitialize() succeeded.
-    [[nodiscard]] virtual IRenderer& renderer() noexcept override = 0;
+    [[nodiscard]] IRenderer& renderer() noexcept override = 0;
 
     /// The renderer's scene the scene::SceneLoader streams geometry into. Called
     /// during every loadScene(); recreate the scene in onSceneUnload().
-    [[nodiscard]] virtual scene::ISceneBuilder& sceneBuilder() noexcept override = 0;
+    [[nodiscard]] scene::ISceneBuilder& sceneBuilder() noexcept override = 0;
 
     /// Create renderer-specific resources (pipelines, passes, ...). Called
     /// once after the host bootstrap (context, swapchain, descriptors,
     /// tonemapper and HDR image all exist).
-    [[nodiscard]] virtual bool onInitialize() override = 0;
+    [[nodiscard]] bool onInitialize() override = 0;
 
     /// Build renderer-side scene state (acceleration structures, descriptor
     /// updates, camera, IBL wiring via iblProbe()). The scene geometry has
     /// already been streamed into sceneBuilder().
-    [[nodiscard]] virtual bool onSceneLoaded(const scene::SceneLoader::SceneConfig& sceneConfig) override = 0;
+    [[nodiscard]] bool onSceneLoaded(const scene::SceneLoader::SceneConfig& sceneConfig) override = 0;
 
     /// Tear down scene state before a (re)load. Default: no-op. The host has
     /// already waited for the device to idle.
-    virtual void onSceneUnload() override {}
+    void onSceneUnload() override {}
 
     /// Renderer-specific input. Return true when the event was consumed
     /// (e.g. to override the default ESC-quits behaviour).
@@ -130,20 +130,18 @@ class App : public ISessionClient {
     ///     will use to record the scene stages (denoiser etc.)
     /// @return {stagesCmd, asyncWaitSem}: cmd for scene stages and an optional binary
     ///         semaphore the final stages submit waits on (VK_NULL_HANDLE = no wait)
-    [[nodiscard]] virtual std::pair<VkCommandBuffer, VkSemaphore>
+    [[nodiscard]] std::pair<VkCommandBuffer, VkSemaphore>
     onBeforeSceneStages(VkCommandBuffer renderCmd) noexcept override {
         return {renderCmd, VK_NULL_HANDLE};
     }
 
     /// A subclass coordinating extra producer passes (e.g. async GI) may supply
     /// their completion adapter instead of the injected renderer's adapter.
-    [[nodiscard]] virtual IFrameCompletion* sceneFrameCompletion() noexcept override {
-        return renderer().frameCompletion();
-    }
+    [[nodiscard]] IFrameCompletion* sceneFrameCompletion() noexcept override { return renderer().frameCompletion(); }
 
     /// Producer work is now complete. Record any dependent renderer-owned post
     /// passes here; the shared scene stages follow. Default preserves old order.
-    virtual void onSceneFrameReady(VkCommandBuffer cmd) noexcept override { static_cast<void>(cmd); }
+    void onSceneFrameReady(VkCommandBuffer cmd) noexcept override { static_cast<void>(cmd); }
 
     /// Per-frame update (camera controller, window title, ...).
     virtual void onUpdate(float dtSeconds) { static_cast<void>(dtSeconds); }
@@ -155,7 +153,7 @@ class App : public ISessionClient {
     /// Number of frames to record for an offscreen capture (--output) before
     /// the image is saved (samples for an accumulating path tracer, warmup
     /// frames for a real-time renderer).
-    [[nodiscard]] virtual std::uint32_t offscreenFrameCount() const noexcept override {
+    [[nodiscard]] std::uint32_t offscreenFrameCount() const noexcept override {
         return std::max(m_config.offscreenFrames, 1U);
     }
 

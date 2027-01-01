@@ -215,7 +215,7 @@ constexpr float kDegreesToRadians = 0.017453292519943295F;
         anyProjection = anyProjection || ref.projection != TextureProjection::UV;
     }
     if (!anyMetadata) {
-        return std::move(material); // no row: fuzzRoughPad.y stays 0, the identity lookup everywhere
+        return material; // no row: fuzzRoughPad.y stays 0, the identity lookup everywhere
     }
     GpuMaterial gpu = material.gpu();
     gpu.fuzzRoughPad.y = static_cast<float>(textureMetadata.size() / kMaterialTextureSlots) + 1.0f;
@@ -340,7 +340,7 @@ bool MaterialLibrary::load(const std::filesystem::path& path,
         // The material's texture-metadata row (the per-map UV transform and projection) while the
         // references are at hand: the material addresses the row the loader hands to the scene.
         Material material = withTextureMetadata(buildMaterial(desc, workingSpace), refs, m_textureMetadata);
-        m_materials.insert_or_assign(name, std::move(material));
+        m_materials.insert_or_assign(name, material);
         m_textureRefs.insert_or_assign(name, std::move(refs));
     }
 
