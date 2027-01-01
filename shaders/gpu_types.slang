@@ -68,11 +68,12 @@ struct GpuTextureMeta {
 };
 typedef float GpuTextureMetaSizeCheck[(sizeof(GpuTextureMeta) == 32) ? 1 : -1]; ///< pinned to the CPU assert
 
-/// The projection of a map (Aether `<map>_projection`): where its texture coordinates come from.
-static const uint kTextureProjectionUV     = 0u; ///< the mesh texture coordinates
-static const uint kTextureProjectionBox    = 1u; ///< triplanar blend by the object-space normal
-static const uint kTextureProjectionSphere = 2u; ///< direction from the object origin
-static const uint kTextureProjectionTube   = 3u; ///< angle about the object axis plus height
+/// The projection of a map (Aether `<map>_projection`): where its texture coordinates come from, as
+/// Blender's Image Texture node projects them (projectTextureCoordinates, below).
+static const uint kTextureProjectionUV     = 0u; ///< the mesh texture coordinates (Blender: Flat)
+static const uint kTextureProjectionBox    = 1u; ///< one of the three axis planes, by the object-space normal (projection_blend 0)
+static const uint kTextureProjectionSphere = 2u; ///< the direction from the object-space point (0.5, 0.5, -0.5)
+static const uint kTextureProjectionTube   = 3u; ///< the direction about the axis through that point, plus the height
 
 /// The identity lookup: the mesh texture coordinates, no transform, the uv projection.
 GpuTextureMeta identityTextureMeta() {
@@ -111,24 +112,69 @@ struct TextureCoordinates {
 
 static const float kInvTwoPi = 0.15915494309;
 
-/// The coordinates the projection `projection` maps `c` to, before the UV transform (Aether README,
-/// Texture metadata; Aether is Y-up). box is Aether's definition: a triplanar blend with the
-/// weights |n| / (|n.x| + |n.y| + |n.z|); sphere and tube are Cycles' projections in Aether axes.
+/// Blender's `texco_remap_square` (Cycles intern/cycles/kernel/svm/image.h:45-48): the vector remapped
+/// from the unit box [0, 1]^3 to [-1, 1]^3, `(co - 0.5) * 2`. Blender's object space is Z-up and
+/// Aether's Y-up, Blender (x, y, z) is Aether (x, z, -y), so the box is Aether [0, 1] x [0, 1] x [-1, 0],
+/// twice its center is (1, 1, -1), and the remapped vector is twice the offset from the center
+/// (0.5, 0.5, -0.5).
+float3 texcoRemapSquare(float3 p) {
+    return 2.0 * p - float3(1.0, 1.0, -1.0);
+}
+
+/// 1 when `a` is greater than `b`, else 0 - Cycles' strict `>` as the saturated difference of two
+/// steps: exact for every input, NaN included (0). The projections below use only arithmetic (step,
+/// lerp, abs, atan2, acos), no select or branch inside: the GI megakernel inlines them at every
+/// texture site, and the drivers' JIT time on that kernel is sensitive to control flow there (Theia
+/// PLAN.md, the codegen cliff; measured on this machine for this module: the select-based forms
+/// exceeded the 600 s creation bound, this form took 512 s, the T1 module 1.1 s).
+float strictlyGreater(float a, float b) {
+    return saturate(step(b, a) - step(a, b));
+}
+
+/// The coordinates the projection `projection` maps `c` to, before the UV transform: Blender's Image
+/// Texture node projections as Cycles evaluates them at the default projection_blend of 0 (build
+/// c90c5498ec8d), in Aether's Y-up object space, with v counted from the first row of the image (the
+/// engine's convention; Blender counts from the last, so Blender's v -> 1 - v, the V flip of the OBJ
+/// export). Aether README, Texture metadata. The box projection picks one plane by the object-space
+/// normal; sphere and tube take the direction from the object-space point (0.5, 0.5, -0.5). A site
+/// without object-space data (NaN) passes through atan2 and stays NaN.
 float2 projectTextureCoordinates(uint projection, TextureCoordinates c) {
+    float3 p = c.objectPosition;
     if (projection == kTextureProjectionBox) {
-        float3 an = abs(c.objectNormal);
-        float3 w = an / (an.x + an.y + an.z);
-        return w.x * float2(-c.objectPosition.z, c.objectPosition.y)
-             + w.y * float2(c.objectPosition.x, -c.objectPosition.z)
-             + w.z * float2(c.objectPosition.x, c.objectPosition.y);
+        // Cycles svm_node_tex_image_box (image.h:86-187) at blend = 0: the component of |N| that is
+        // greater than both others picks the plane, Blender X first, then Y, then Z; when none is
+        // (a tie), the "desperate mode" falls back to X. Blender X, Y, Z are Aether x, -z, y.
+        float3 n = c.objectNormal;
+        float3 an = abs(n);
+        float gx = strictlyGreater(an.x, an.z) * strictlyGreater(an.x, an.y);
+        float gy = strictlyGreater(an.z, an.x) * strictlyGreater(an.z, an.y);
+        float gz = strictlyGreater(an.y, an.x) * strictlyGreater(an.y, an.z);
+        float3 w = float3(1.0 - gy - gz, gy, gz);  // X when X wins and when nothing does
+        // (N.x < 0 ? 1 - co.y : co.y, co.z) | (N.y > 0 ? 1 - co.x : co.x, co.z) | (N.z > 0 ? 1 - co.y : co.y, co.x),
+        // with co.y = -p.z, N.y = -n.z, N.z = n.y and v flipped; the mirror is the strict test on the sign.
+        float2 planeX = float2(lerp(-p.z, 1.0 + p.z, strictlyGreater(0.0, n.x)), 1.0 - p.y);
+        float2 planeY = float2(lerp(p.x, 1.0 - p.x, strictlyGreater(0.0, n.z)), 1.0 - p.y);
+        float2 planeZ = float2(lerp(-p.z, 1.0 + p.z, strictlyGreater(n.y, 0.0)), 1.0 - p.x);
+        return w.x * planeX + w.y * planeY + w.z * planeZ;
     }
     if (projection == kTextureProjectionSphere) {
-        float3 d = normalize(c.objectPosition);
-        return float2(atan2(-d.z, d.x) * kInvTwoPi + 0.5, acos(clamp(d.y, -1.0, 1.0)) * kInvPi);
+        // map_to_sphere (math_float3.h:808-826) on texco_remap_square(co): (0, 0) at the center, u = 0 on
+        // the axis (atan2(0, -1) = pi gives u = 0 there), v = 1 - acos(co.z / |co|) / pi, flipped here.
+        float3 d = texcoRemapSquare(p);
+        float l = dot(d, d);
+        float atCenter = 1.0 - strictlyGreater(l, 0.0);
+        float onAxis = (1.0 - strictlyGreater(abs(d.x), 0.0)) * (1.0 - strictlyGreater(abs(d.z), 0.0));
+        float u = 0.5 - atan2(d.x, lerp(-d.z, -1.0, onAxis)) * kInvTwoPi;
+        float v = acos(clamp(d.y * rsqrt(max(l, 1.0e-30)), -1.0, 1.0)) * kInvPi;
+        return lerp(float2(u, v), float2(0.0, 0.0), atCenter);
     }
     if (projection == kTextureProjectionTube) {
-        float3 d = normalize(c.objectPosition);
-        return float2(atan2(-d.z, d.x) * kInvTwoPi + 0.5, (c.objectPosition.y + 1.0) * 0.5);
+        // map_to_tube (math_float3.h:792-806): u from the direction about the axis through the center,
+        // (0, 0) on the axis; v = (co.z + 1) / 2 = Blender p.z = p.y, flipped here.
+        float3 d = texcoRemapSquare(p);
+        float onAxis = (1.0 - strictlyGreater(abs(d.x), 0.0)) * (1.0 - strictlyGreater(abs(d.z), 0.0));
+        float u = 0.5 - atan2(d.x, lerp(-d.z, -1.0, onAxis)) * kInvTwoPi;
+        return lerp(float2(u, 1.0 - p.y), float2(0.0, 0.0), onAxis);
     }
     return c.uv;
 }
@@ -322,7 +368,7 @@ static const float kRayEpsilon = 0.001;
 static const float kMediumEpsilon = 1.0e-5;
 
 /// Epsilon for resuming a ray after a NULL interaction — the OpenPBR `geometry_opacity`
-/// pass-through, where the ambient-medium side of mix(ambient, surface, alpha) was selected.
+/// pass-through, where the ambient-medium side of lerp(ambient, surface, alpha) was selected.
 /// Deliberately far below kRayEpsilon: nothing is scattered off a shading normal here, the
 /// SAME ray continues, so the only thing to step over is the surface just crossed. Using the
 /// scattering epsilon would make the continuation skip every surface within 1 mm of the

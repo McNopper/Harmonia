@@ -575,10 +575,18 @@ Without an argument the script overwrites `curved_oracle.json` in this directory
 
 The independent Python reference of the per-map texture coordinates that the shipped shader
 function `textureCoordinates` (`shaders/gpu_types.slang`) evaluates: the UV transform and the
-`box`, `sphere` and `tube` projections of the Aether format. It is written from Cycles'
-Blender-space kernel formulas, proves the Blender to Aether axis conversion (Blender `(x, y, z)` is Aether
-`(x, z, -y)`) on every case and a grid of points, and emits the cases for
-`tests/component/test_texture_coordinates.cpp` into `tests/fixtures/texture_coordinates_oracle.inc`.
+`box`, `sphere` and `tube` projections of the Aether format. Two references, neither written from
+the shader: the Cycles source of Blender build `c90c5498ec8d` (`texco_remap_square`,
+`svm_node_tex_image_mapping`, `svm_node_tex_image_box` in Cycles' kernel svm/image.h,
+`map_to_sphere` / `map_to_tube` in Cycles' util/math_float3.h), transcribed in Blender's
+Z-up object space, and the probes of a Blender CPU render (Blender 5.4.0 Alpha, Cycles, a unit
+cube with a 4×4 cell image under each projection on its top, front and right faces). The script
+proves the Blender to Aether axis conversion (Blender `(x, y, z)` is Aether `(x, z, -y)`) and the
+V flip (the engine samples the first row of an image at `v = 0`, Blender the last) on every case
+and a grid of points, checks that the source formulas reproduce every cell Blender rendered and
+that the Aether-axis lookup lands on the same texel of the file, and emits the cases and the 128
+render probes for `tests/component/test_texture_coordinates.cpp` into
+`tests/fixtures/texture_coordinates_oracle.inc`.
 
 ```text
 python tools/texture_coordinates_oracle.py [--check]
@@ -587,7 +595,7 @@ python tools/texture_coordinates_oracle.py [--check]
 Without `--check` the script rewrites the header. With `--check` it compares the header with
 the reference and fails when they differ (ctest `test_texture_coordinates_oracle`, label
 `analysis`), so the committed oracle cannot drift. Exit codes: 0 written or up to date,
-1 a failed axis conversion or a differing header.
+1 a failed axis conversion, a render probe the formulas do not reproduce, or a differing header.
 
 ### dn3m4_receipt.py
 
