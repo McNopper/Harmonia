@@ -282,7 +282,7 @@ class FrameRenderer final : public harmonia::app::IRenderer {
         harmonia::core::pipelineBarrier(cmd, copied);
     }
 
-    void onResize(VkExtent2D) noexcept override {}
+    bool onResize(VkExtent2D) noexcept override { return true; }
     [[nodiscard]] const char* name() const noexcept override { return "FrameProbe"; }
     [[nodiscard]] VkPipelineStageFlags2 outputStageMask() const noexcept override {
         return VK_PIPELINE_STAGE_2_TRANSFER_BIT;

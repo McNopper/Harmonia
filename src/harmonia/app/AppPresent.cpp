@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -33,6 +34,12 @@ namespace {
 /// I6 pacing diagnostic cadence: one log line every kPacingLogInterval rendered
 /// frames (low-noise by design; unconditional — no config knob).
 constexpr std::uint64_t kPacingLogInterval = 300;
+/// The pause of the interactive loop while the window has no drawable (minimized, 0×0):
+/// about one 60 Hz frame, so a restore is noticed within the loop's own cadence.
+constexpr std::chrono::milliseconds kSuspendedPause{16};
+/// The cadence of the device-memory budget guard and of the foreign-pressure warning in
+/// the interactive window: every 30 rendered frames.
+constexpr std::uint32_t kBudgetCheckInterval = 30;
 } // namespace
 
 void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
@@ -132,6 +139,9 @@ void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
     core::pipelineBarrier(m_frameSync.displayCmd(slot), presentBarrier);
 
     if (submitDisplay(slot, *imageIndex, renderValue) != VK_SUCCESS) {
+        // The acquired image stays unpresented and the slot's display value is never
+        // signalled: a loop that kept acquiring would strand one image per frame.
+        stopRun();
         return;
     }
 
@@ -153,6 +163,9 @@ std::optional<std::uint32_t> App::acquireFrame(std::uint32_t slot) noexcept {
         if (result == VK_ERROR_DEVICE_LOST) {
             vulkan_init::reportDeviceFault(m_context.deviceContext());
         }
+        // Only OUT_OF_DATE is recoverable (a resize). Any other error repeats on every
+        // frame while the loop keeps rendering: stop the run with exit code 1.
+        stopRun();
         return std::nullopt;
     }
 
@@ -165,6 +178,7 @@ std::optional<std::uint32_t> App::acquireFrame(std::uint32_t slot) noexcept {
     };
     if (vkBeginCommandBuffer(m_frameSync.displayCmd(slot), &beginInfo) != VK_SUCCESS) {
         core::Logger::error("Failed to begin display command buffer");
+        stopRun();
         return std::nullopt;
     }
     return imageIndex;
@@ -297,6 +311,12 @@ void App::presentAndHandleResize(std::uint32_t imageIndex) noexcept {
         if (result == VK_ERROR_DEVICE_LOST) {
             vulkan_init::reportDeviceFault(m_context.deviceContext());
         }
+        // Only OUT_OF_DATE and SUBOPTIMAL are recoverable (a resize). Any other error
+        // repeats on every frame while the loop keeps rendering without presenting:
+        // stop the run with exit code 1.
+        m_frameSync.setSwapchainLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        stopRun();
+        return;
     }
     m_frameSync.setSwapchainLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
@@ -371,8 +391,22 @@ int App::mainLoop() {
         if (!m_running || m_windowSuspended || currentWindowExtent.width == 0U || currentWindowExtent.height == 0U) {
             // A minimized window has no drawable. Keep the previous swapchain
             // intact for the restore/resize event instead of recreating 0×0 images.
-            std::this_thread::yield();
+            // Sleep rather than yield: a bare yield returns at once when no other
+            // thread is ready and spun one core at 100 % for as long as the window
+            // stayed minimized. One frame's pause keeps restore latency at the
+            // loop's own cadence.
+            std::this_thread::sleep_for(kSuspendedPause);
             continue;
+        }
+
+        // The device-memory budget guard and the foreign-pressure warning of the
+        // window (HARMONIA_BUDGET_GUARD_SCOPE=always, HARMONIA_FOREIGN_PRESSURE_WARN_MIB):
+        // every 30 rendered frames, before the next one is recorded.
+        if (m_frameIndex % kBudgetCheckInterval == 0U) {
+            warnForeignPressure("in the interactive window");
+            if (!enforceBudgetGuard("in the interactive window")) {
+                break;
+            }
         }
 
         // Save the frame slot before renderSceneReferred advances it.
@@ -494,20 +528,33 @@ void App::handleResize(std::uint32_t w, std::uint32_t h) {
     // everything on the fallback path).
     m_frameSync.onResize(m_swapchain.imageCount());
 
+    // Every step below replaces a resource the loop renders with. A step that fails
+    // leaves the new extent half-built (a new swapchain against the old HDR image, a
+    // renderer without its G-buffers), so the run stops with exit code 1 instead of
+    // rendering on against the mixed state.
+    const auto failResize = [this, w, h](std::string_view what) {
+        core::Logger::error("Interactive resize to {}×{} could not rebuild {} - stopping the run", w, h, what);
+        stopRun();
+    };
     if (!createHdrImage()) {
+        failResize("the HDR image");
         return;
     }
     if (!createDenoisedImage()) {
+        failResize("the denoised image");
         return;
     }
 
-    // Recreate tone mapper in case the swapchain format changed (HDR10 ↔ SDR).
-    if (!createToneMapper()) {
+    // Recreate tone mapper in case the swapchain format changed (HDR10 ↔ SDR). A tone
+    // mapper that cannot be recreated leaves the window without display stages (black)
+    // while the renderer keeps drawing: a requested tone mapper must be back.
+    if (!createToneMapper() || (m_config.stages.tonemapper && !m_toneMapper.isValid())) {
+        failResize("the tone mapper");
         return;
     }
     ++m_extentEpoch;
     if (!rebuildStagePipeline()) {
-        m_running = false;
+        failResize("the stage pipeline");
         return;
     }
 
@@ -515,7 +562,10 @@ void App::handleResize(std::uint32_t w, std::uint32_t h) {
         m_displayRenderer.onResize(m_swapchain.extent());
     }
 
-    renderer().onResize(m_swapchain.extent());
+    if (!renderer().onResize(m_swapchain.extent())) {
+        failResize("the renderer's resources");
+        return;
+    }
     onResized(m_swapchain.extent());
     if (resumed) {
         core::Logger::info("Interactive window resumed after {} rendered frames", m_pacingRenderedFrames);

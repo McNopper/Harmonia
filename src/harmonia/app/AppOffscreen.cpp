@@ -22,6 +22,7 @@
 #include "harmonia/core/Env.hpp"
 #include "harmonia/core/FrameThrottle.hpp"
 #include "harmonia/core/Logger.hpp"
+#include "harmonia/core/MemoryBudget.hpp"
 #include "harmonia/core/OneShot.hpp"
 #include "harmonia/core/ProcessPriority.hpp"
 #include "harmonia/pipeline/AccumulationPass.hpp"
@@ -42,35 +43,6 @@ namespace {
     std::snprintf(suffix, sizeof(suffix), "_%04u", frame);
     std::filesystem::path out = base;
     out.replace_filename(base.stem().string() + suffix + base.extension().string());
-    return out;
-}
-
-struct DeviceHeapBudget {
-    VkDeviceSize usageBytes = 0;
-    VkDeviceSize budgetBytes = 0;
-    bool known = false;
-};
-
-/// Current OS (VK_EXT_memory_budget) usage and budget of the largest device-local heap.
-[[nodiscard]] DeviceHeapBudget queryDeviceLocalHeapBudget(const DeviceContext& ctx) noexcept {
-    DeviceHeapBudget out{};
-    if (!ctx.memoryBudgetSupported || ctx.physicalDevice == VK_NULL_HANDLE) {
-        return out;
-    }
-    VkPhysicalDeviceMemoryBudgetPropertiesEXT budgetProps{};
-    budgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
-    VkPhysicalDeviceMemoryProperties2 memProps2{};
-    memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
-    memProps2.pNext = &budgetProps;
-    vkGetPhysicalDeviceMemoryProperties2(ctx.physicalDevice, &memProps2);
-    for (std::uint32_t heap = 0; heap < memProps2.memoryProperties.memoryHeapCount; ++heap) {
-        const VkMemoryHeap& hp = memProps2.memoryProperties.memoryHeaps[heap];
-        if ((hp.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0U && budgetProps.heapBudget[heap] > out.budgetBytes) {
-            out.usageBytes = budgetProps.heapUsage[heap];
-            out.budgetBytes = budgetProps.heapBudget[heap];
-            out.known = true;
-        }
-    }
     return out;
 }
 
@@ -431,81 +403,34 @@ int App::renderOffscreen() {
     }
     core::Logger::info("Offscreen render: {} frame(s) -> {}", frameCount, m_config.outputFile.string());
 
-    // VK21 guard: warn when a device-local heap is near its budget before a large
+    // VK21 advisory: warn when a device-local heap is near its budget before a large
     // capture — the display-GPU DWM demotion scenario (driver pages render targets
     // out and interactive use of the machine degrades while the capture runs).
     // Warn early (>80% of budget, or less than 1.5 GiB budget headroom) so swapping is
-    // called out before heavy paging starts.
-    if (m_context.deviceContext().memoryBudgetSupported) {
-        const auto& ctx = m_context.deviceContext();
-        VkPhysicalDeviceMemoryBudgetPropertiesEXT budgetProps{};
-        budgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
-        VkPhysicalDeviceMemoryProperties2 memProps2{};
-        memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
-        memProps2.pNext = &budgetProps;
-        vkGetPhysicalDeviceMemoryProperties2(ctx.physicalDevice, &memProps2);
-        constexpr double kOneAndHalfGiB = 1.5 * 1024.0 * 1024.0 * 1024.0;
-        for (std::uint32_t heap = 0; heap < memProps2.memoryProperties.memoryHeapCount; ++heap) {
-            const VkMemoryHeap& heapProps = memProps2.memoryProperties.memoryHeaps[heap];
-            if ((heapProps.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0U || budgetProps.heapBudget[heap] == 0U) {
-                continue;
-            }
-            const auto usage = static_cast<double>(budgetProps.heapUsage[heap]);
-            const auto budget = static_cast<double>(budgetProps.heapBudget[heap]);
-            const double ratio = usage / budget;
-            const double headroom = usage >= budget ? 0.0 : (budget - usage);
-            if (ratio > 0.80 || headroom < kOneAndHalfGiB) {
-                core::Logger::warn("GPU memory heap {} at {:.0f}% of budget ({} / {} MiB) before capture — "
-                                   "expect paging; interactive use may degrade",
-                                   heap,
-                                   usage * 100.0 / budget,
-                                   usage / (1024.0 * 1024.0),
-                                   budget / (1024.0 * 1024.0));
-                core::Logger::info(
-                    "Memory budget advisory detail: usage {:.2f} MiB of OS budget {:.2f} MiB "
-                    "(free headroom {:.2f} MiB). Reduce resolution/geometry/settings or close other "
-                    "GPU apps to avoid swap paging, or set HARMONIA_FAIL_OVER_BUDGET=1 to refuse cleanly "
-                    "instead of rendering over budget.",
-                    usage / (1024.0 * 1024.0),
-                    budget / (1024.0 * 1024.0),
-                    headroom / (1024.0 * 1024.0));
-            }
-        }
+    // called out before heavy paging starts. The line carries the own/foreign split of
+    // the usage: what this process holds and what the other processes on the machine do
+    // (core::MemoryBudget).
+    if (deviceContext().memoryBudgetSupported) {
+        core::logBudgetAdvisory(deviceContext(), core::queryDeviceHeapBudgets(deviceContext()));
     }
 
     // Opt-in non-crash budget guard: never let over-budget settings march into swap/demotion
-    // spirals. Default off (warn-only, unchanged default behaviour). When enabled via
+    // spirals. Default off (warn-only, unchanged default behavior). When enabled via
     // HARMONIA_FAIL_OVER_BUDGET=1 or HARMONIA_MAX_DEVICE_MEMORY_MIB=<MiB>, exceeding the
     // limit refuses cleanly before capture (and between frames), with no partial image.
-    const bool failOverBudget = core::getEnvString("HARMONIA_FAIL_OVER_BUDGET") == std::optional<std::string>{"1"};
-    std::uint64_t maxDeviceBytes = 0;
-    if (const auto capEnv = core::getEnvString("HARMONIA_MAX_DEVICE_MEMORY_MIB");
-        capEnv.has_value() && !capEnv->empty()) {
-        const unsigned long long parsed = std::strtoull(capEnv->c_str(), nullptr, 10);
-        maxDeviceBytes = static_cast<std::uint64_t>(parsed) * (1024ULL * 1024ULL);
-    }
-    const auto guardExceeded = [&](std::string_view phase) -> bool {
-        if (!failOverBudget && maxDeviceBytes == 0U) {
+    // The decision itself is core::evaluateBudget (core::MemoryBudget), shared with the
+    // scene-load and window checks of HARMONIA_BUDGET_GUARD_SCOPE=always; a capture is in
+    // the scope unless the variable is `off`.
+    const bool guardInScope = core::budgetGuardScope() != core::BudgetGuardScope::Off;
+    const auto guardExceeded = [&](std::string_view phase) {
+        if (!guardInScope) {
             return false;
         }
-        const DeviceHeapBudget hb = queryDeviceLocalHeapBudget(deviceContext());
-        if (!hb.known) {
+        const core::BudgetCheck check = core::checkDeviceBudget(deviceContext(), core::budgetGuardPolicy());
+        if (check.verdict != core::BudgetVerdict::Refuse) {
             return false;
         }
-        const bool overOsBudget = failOverBudget && hb.budgetBytes > 0U && hb.usageBytes > hb.budgetBytes;
-        const bool overCap = maxDeviceBytes > 0U && hb.usageBytes > maxDeviceBytes;
-        if (!overOsBudget && !overCap) {
-            return false;
-        }
-        core::Logger::error(
-            "Memory budget guard tripped {}: device-local usage {:.2f} MiB, OS budget {:.2f} MiB{} — refusing further "
-            "GPU submissions (no swap, no crash, no partial image). Reduce settings or close other GPU processes.",
-            phase,
-            static_cast<double>(hb.usageBytes) / 1048576.0,
-            static_cast<double>(hb.budgetBytes) / 1048576.0,
-            maxDeviceBytes > 0U
-                ? std::string(" (configured cap ") + std::to_string(maxDeviceBytes / 1048576ULL) + " MiB)"
-                : std::string{});
+        core::logBudgetRefusal(phase, check, core::budgetGuardPolicy());
         static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
         return true;
     };

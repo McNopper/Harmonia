@@ -33,7 +33,7 @@ class RecordingRenderer final : public harmonia::app::IRenderer {
     std::vector<double> sampleSeconds; ///< the clock at each record(), in order
 
     void record(VkCommandBuffer cmd, const harmonia::app::RenderTarget& target) noexcept override;
-    void onResize(VkExtent2D) noexcept override {}
+    bool onResize(VkExtent2D) noexcept override { return true; }
     const char* name() const noexcept override { return "ShutterRecordingProbe"; }
     VkPipelineStageFlags2 outputStageMask() const noexcept override { return VK_PIPELINE_STAGE_2_TRANSFER_BIT; }
     VkAccessFlags2 outputAccessMask() const noexcept override { return VK_ACCESS_2_TRANSFER_WRITE_BIT; }

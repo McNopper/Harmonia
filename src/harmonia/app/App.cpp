@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <span>
 #include <sstream>
@@ -18,6 +19,7 @@
 #include "harmonia/core/Barrier.hpp"
 #include "harmonia/core/Env.hpp"
 #include "harmonia/core/FrameThrottle.hpp"
+#include "harmonia/core/HostMemoryBudget.hpp"
 #include "harmonia/core/Logger.hpp"
 #include "harmonia/core/OneShot.hpp"
 #include "harmonia/core/ProcessPriority.hpp"
@@ -181,6 +183,7 @@ bool App::bootstrap() {
     }
     logGpuClockCalibration();
     logGpuMemoryBudget();
+    warnForeignPressure("at startup");
     m_presentTimingLog = core::getEnvString("HARMONIA_PRESENT_TIMING") == std::optional<std::string>{"1"};
     if (m_presentTimingLog && m_context.deviceContext().presentTimingSupported) {
         core::Logger::info("Present timing telemetry enabled (HARMONIA_PRESENT_TIMING=1)");
@@ -333,6 +336,64 @@ void App::logGpuMemoryBudget() noexcept {
                            usageMiB,
                            percentage);
     }
+}
+
+void App::warnForeignPressure(std::string_view when) {
+    const auto pressure = core::queryForeignPressure(deviceContext());
+    if (pressure.has_value() && m_foreignPressure.observe(pressure->level)) {
+        core::logForeignPressure(*pressure, when);
+    }
+}
+
+bool App::enforceBudgetGuard(std::string_view phase) {
+    if (core::budgetGuardScope() != core::BudgetGuardScope::Always) {
+        return true;
+    }
+    const core::BudgetCheck check = core::checkDeviceBudget(deviceContext(), core::budgetGuardPolicy());
+    if (check.verdict != core::BudgetVerdict::Refuse) {
+        return true;
+    }
+    core::logBudgetRefusal(phase, check, core::budgetGuardPolicy());
+    static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
+    stopRun();
+    return false;
+}
+
+bool App::enforceHostBudget() {
+    const core::HostCommit commit = core::queryHostCommit();
+    const core::HostBudgetPolicy& policy = core::hostBudgetPolicy();
+    const double availableMiB = static_cast<double>(commit.availableBytes) / core::env_bounds::kBytesPerMiBF;
+    const double limitMiB = static_cast<double>(commit.limitBytes) / core::env_bounds::kBytesPerMiBF;
+    const double budgetMiB = static_cast<double>(policy.budgetBytes) / core::env_bounds::kBytesPerMiBF;
+    const double floorMiB = static_cast<double>(policy.floorBytes) / core::env_bounds::kBytesPerMiBF;
+    switch (core::evaluateHostBudget(commit, policy)) {
+    case core::HostBudgetVerdict::Ok:
+        return true;
+    case core::HostBudgetVerdict::Warn:
+        // The `memory pressure:` prefix marks a machine advisory (like the device-memory
+        // one), so a gate can tell it from a warning about the render itself.
+        core::Logger::warn("memory pressure: host commit before the scene load - {:.0f} MiB available of {:.0f} MiB, "
+                           "under the {:.0f} MiB a large scene load expects (floor {:.0f} MiB); the load continues, "
+                           "set HARMONIA_FAIL_OVER_HOST_BUDGET=1 to refuse it",
+                           availableMiB,
+                           limitMiB,
+                           budgetMiB,
+                           floorMiB);
+        return true;
+    case core::HostBudgetVerdict::Refuse:
+        core::Logger::error(
+            "Host commit before the scene load: {:.0f} MiB available of {:.0f} MiB, {} - refusing the "
+            "scene load before an allocation can fail (HARMONIA_HOST_BUDGET_MIB, "
+            "HARMONIA_HOST_COMMIT_FLOOR_MIB)",
+            availableMiB,
+            limitMiB,
+            core::hostCommitUnderFloor(commit, policy)
+                ? std::format("under the floor of {:.0f} MiB", floorMiB)
+                : std::format("under the budget of {:.0f} MiB (HARMONIA_FAIL_OVER_HOST_BUDGET=1)", budgetMiB));
+        stopRun();
+        return false;
+    }
+    return true;
 }
 
 bool App::createHdrImage() {
@@ -643,6 +704,14 @@ bool App::loadScene(const std::filesystem::path& sceneFile) {
         }
     }
 
+    // The two guards of a scene load. The host-commit guard refuses a load the machine
+    // cannot commit (HARMONIA_FAIL_OVER_HOST_BUDGET=1, or under the floor) and warns
+    // below the expected budget; the device-memory budget guard runs here only with
+    // HARMONIA_BUDGET_GUARD_SCOPE=always. Both stop the run with exit code 1 on a refusal.
+    if (!enforceHostBudget() || !enforceBudgetGuard("at the scene load")) {
+        return false;
+    }
+
     scene::SceneLoader loader;
     const auto sceneConfig = loader.load(
         resolved, m_config.assetsDir, sceneBuilder(), m_context.deviceContext(), m_commandPool, materialMipChain);
@@ -726,6 +795,12 @@ bool App::loadScene(const std::filesystem::path& sceneFile) {
         return false;
     }
     logStartupProgress("renderer_scene_ready");
+    // The scene's resources are on the device now: judge the budget against them and
+    // report what other processes hold before the first frame.
+    if (!enforceBudgetGuard("after the scene load")) {
+        return false;
+    }
+    warnForeignPressure("after the scene load");
 
     if (!createDenoisedImage() || !createToneMapper()) {
         return false;

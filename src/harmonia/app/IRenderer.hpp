@@ -105,8 +105,11 @@ class IRenderer {
     /// divided by the sample count so the eight sum to the beauty. Default: unavailable (empty).
     virtual void aovBuckets(std::vector<float>& out) const noexcept { out.clear(); }
 
-    /// Called when the render target is resized.
-    virtual void onResize(VkExtent2D extent) noexcept = 0;
+    /// Called when the render target is resized, after the host recreated the swapchain,
+    /// the HDR image and the tone mapper. Returns false when the renderer could not
+    /// rebuild its resources for the new extent: the host then stops the run (exit code 1)
+    /// instead of rendering another frame against a half-resized renderer.
+    [[nodiscard]] virtual bool onResize(VkExtent2D extent) noexcept = 0;
 
     /// Debug name for logging.
     [[nodiscard]] virtual const char* name() const noexcept = 0;

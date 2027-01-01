@@ -276,11 +276,7 @@ runs. With `--window-seconds N` the window of these scenes is opened with the gl
 well (mode `win+glare`). `tools/test_check_vulkan_validation.py` checks the scene set
 of the glare runs without rendering.
 
-A line in a renderer's output fails the run when it contains one of these patterns:
-`VUID-`, `UNASSIGNED`, `Vulkan warning`, `Vulkan error`, `][WARN]`, `][WARNING]` or
-`][ERROR]` (the logger writes lines as `[TAG][LEVEL] message`; an application warning or
-error fails the run, an information line does not). An offscreen run also fails when the
-renderer exits with an error or does not finish within 600 seconds (`OFFSCREEN_TIMEOUT_S`).
+A line in a renderer's output fails the run when it contains one of these patterns: `VUID-`, `UNASSIGNED`, `Vulkan warning`, `Vulkan error`, `][WARN]`, `][WARNING]` or `][ERROR]` (the logger writes lines as `[TAG][LEVEL] message`; an application warning or error fails the run, an information line does not). Two kinds of warning describe the machine, not the renderer, and are counted as advisories instead (`memory pressure:` host-commit and foreign-GPU-memory lines, and the pre-capture `GPU memory heap ... of budget` advisory): another process holding memory must not fail the gate. An offscreen run also fails when the renderer exits with an error or does not finish within `OFFSCREEN_TIMEOUT_S` seconds, which is Harmonia's pipeline-creation bound (`kCreationWaitTimeoutNs`, 1200 s) read from `src/harmonia/core/OneShot.hpp` plus a 60 s margin; `test_check_vulkan_validation.py` pins the relation.
 With `--window-seconds N` the
 interactive window is also opened for N seconds per scene and its output is checked the
 same way.

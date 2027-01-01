@@ -95,7 +95,10 @@ class DelayedRenderer final : public harmonia::app::IRenderer, public harmonia::
     }
     VkPipelineStageFlags2 outputStageMask() const noexcept override { return VK_PIPELINE_STAGE_2_TRANSFER_BIT; }
     VkAccessFlags2 outputAccessMask() const noexcept override { return VK_ACCESS_2_TRANSFER_WRITE_BIT; }
-    void onResize(VkExtent2D) noexcept override { m_firstUse = true; }
+    bool onResize(VkExtent2D) noexcept override {
+        m_firstUse = true;
+        return true;
+    }
     const char* name() const noexcept override { return "DelayedCompletionProbe"; }
     std::uint32_t logicalFrames = 0, chunks = 0, totalChunks = 0;
     bool fail = false;

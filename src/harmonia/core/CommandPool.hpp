@@ -26,7 +26,9 @@ class CommandPool {
     void free(VkCommandBuffer cmd) const noexcept;
 
     [[nodiscard]] std::expected<VkCommandBuffer, VkResult> beginOneShot() const;
-    VkResult endOneShot(VkCommandBuffer cmd, std::uint64_t timeoutNs = kCompletionWaitTimeoutNs) const noexcept;
+    /// End, submit and wait for @p cmd: bounded by @p timeoutNs (the one-shot bound,
+    /// HARMONIA_ONE_SHOT_TIMEOUT_S, by default). VK_TIMEOUT leaves the submission in flight.
+    VkResult endOneShot(VkCommandBuffer cmd, std::uint64_t timeoutNs = oneShotTimeoutNs()) const noexcept;
 
     [[nodiscard]] VkCommandPool handle() const noexcept { return m_pool; }
 

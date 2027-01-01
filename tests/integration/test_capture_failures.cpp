@@ -62,10 +62,15 @@ class ClearRenderer final : public harmonia::app::IRenderer {
             }
         }
     }
-    void onResize(VkExtent2D) noexcept override { frames = 0; }
+    bool onResize(VkExtent2D) noexcept override {
+        frames = 0;
+        return !failOnResize;
+    }
     const char* name() const noexcept override { return "ClearFailureProbe"; }
     VkPipelineStageFlags2 outputStageMask() const noexcept override { return VK_PIPELINE_STAGE_2_TRANSFER_BIT; }
     VkAccessFlags2 outputAccessMask() const noexcept override { return VK_ACCESS_2_TRANSFER_WRITE_BIT; }
+    /// The renderer reports a resize it could not rebuild its resources for.
+    bool failOnResize = false;
 };
 
 class FailureApp final : public harmonia::app::App {
@@ -277,4 +282,51 @@ TEST(CaptureFailureContract, FatalRecreateStopsQueuedEventsAndClientUpdates) {
     EXPECT_EQ(faults.swapchainCalls, 1U);
     EXPECT_EQ(app.updateCalls, app.updatesAtFault);
     EXPECT_EQ(app.resized, app.resizedAtFault);
+}
+
+// A renderer that cannot rebuild its resources for the new extent reports it through
+// IRenderer::onResize: the run stops with exit code 1 before onResized and before
+// another frame is recorded, instead of rendering on against the half-resized renderer.
+TEST(CaptureFailureContract, RendererResizeFailureStopsTheRunBeforeOnResized) {
+    CaptureFiles files;
+    VulkanFaultScope faults;
+    FailureApp app;
+    app.resizeFault = &faults;
+    app.clear.failOnResize = true;
+    auto cfg = files.config();
+    cfg.outputFile.clear();
+    EXPECT_NE(app.run(std::move(cfg)), 0);
+    EXPECT_EQ(app.resized, 0U);
+    EXPECT_EQ(app.updateCalls, app.updatesAtFault);
+    EXPECT_EQ(app.completedFrames(), 0U) << "no frame was recorded after the failed resize";
+}
+
+// An acquire error other than OUT_OF_DATE is not recoverable by a resize: the loop
+// used to log it and render on, one error line per frame. It stops with exit code 1.
+TEST(CaptureFailureContract, AcquireErrorOtherThanOutOfDateStopsTheRun) {
+    CaptureFiles files;
+    VulkanFaultScope faults;
+    faults.failAcquire = true;
+    FailureApp app;
+    app.initializeFault = &faults;
+    auto cfg = files.config();
+    cfg.outputFile.clear();
+    EXPECT_NE(app.run(std::move(cfg)), 0);
+    EXPECT_TRUE(faults.acquireInjected);
+    EXPECT_EQ(faults.presentCalls, 0U);
+}
+
+// A present error other than OUT_OF_DATE/SUBOPTIMAL (here the surface is lost) stops
+// the run with exit code 1 after that one present instead of an endless error flood.
+TEST(CaptureFailureContract, PresentErrorOtherThanOutOfDateStopsTheRunAfterOnePresent) {
+    CaptureFiles files;
+    VulkanFaultScope faults;
+    faults.failPresent = true;
+    FailureApp app;
+    app.initializeFault = &faults;
+    auto cfg = files.config();
+    cfg.outputFile.clear();
+    EXPECT_NE(app.run(std::move(cfg)), 0);
+    EXPECT_TRUE(faults.presentInjected);
+    EXPECT_EQ(faults.presentCalls, 1U);
 }

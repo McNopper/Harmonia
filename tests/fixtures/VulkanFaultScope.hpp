@@ -28,6 +28,8 @@ class VulkanFaultScope {
         vkDestroyPipeline = m_destroyPipeline;
         vkCreateSwapchainKHR = m_createSwapchain;
         vkGetPhysicalDeviceFormatProperties = m_formatProperties;
+        vkAcquireNextImageKHR = m_acquire;
+        vkQueuePresentKHR = m_present;
         s_active = nullptr;
     }
     void arm() noexcept {
@@ -45,6 +47,8 @@ class VulkanFaultScope {
         m_destroyPipeline = vkDestroyPipeline;
         m_createSwapchain = vkCreateSwapchainKHR;
         m_formatProperties = vkGetPhysicalDeviceFormatProperties;
+        m_acquire = vkAcquireNextImageKHR;
+        m_present = vkQueuePresentKHR;
         s_active = this;
         vkWaitSemaphores = wait;
         vkQueueSubmit2 = submit;
@@ -58,6 +62,8 @@ class VulkanFaultScope {
         vkDestroyPipeline = destroyPipeline;
         vkCreateSwapchainKHR = createSwapchain;
         vkGetPhysicalDeviceFormatProperties = formatProperties;
+        vkAcquireNextImageKHR = acquire;
+        vkQueuePresentKHR = present;
         m_installed = true;
     }
     static VkResult cleanupForTest(VkDevice device) noexcept {
@@ -81,6 +87,14 @@ class VulkanFaultScope {
     // Test-only format query fault: clear both required NRD image capabilities.
     VkFormat unsupportedFormat = VK_FORMAT_UNDEFINED;
     bool formatInjected = false;
+    // Presentation faults of the interactive window: one failing acquire or present.
+    // The call is not passed to the driver; the renderer must stop with exit code 1
+    // instead of looping on the error.
+    bool failAcquire = false, acquireInjected = false;
+    bool failPresent = false, presentInjected = false;
+    std::uint32_t presentCalls = 0;
+    VkResult acquireError = VK_ERROR_SURFACE_LOST_KHR;
+    VkResult presentError = VK_ERROR_SURFACE_LOST_KHR;
 
   private:
     static VKAPI_ATTR VkResult VKAPI_CALL compute(VkDevice device,
@@ -224,6 +238,30 @@ class VulkanFaultScope {
         }
         return self.m_createSwapchain(device, info, allocator, swapchain);
     }
+    static VKAPI_ATTR VkResult VKAPI_CALL acquire(VkDevice device,
+                                                  VkSwapchainKHR swapchain,
+                                                  std::uint64_t timeout,
+                                                  VkSemaphore semaphore,
+                                                  VkFence fence,
+                                                  std::uint32_t* imageIndex) {
+        auto& self = *s_active;
+        if (self.failAcquire) {
+            self.failAcquire = false;
+            self.acquireInjected = true;
+            return self.acquireError;
+        }
+        return self.m_acquire(device, swapchain, timeout, semaphore, fence, imageIndex);
+    }
+    static VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue queue, const VkPresentInfoKHR* presentInfo) {
+        auto& self = *s_active;
+        ++self.presentCalls;
+        if (self.failPresent) {
+            self.failPresent = false;
+            self.presentInjected = true;
+            return self.presentError;
+        }
+        return self.m_present(queue, presentInfo);
+    }
     inline static VulkanFaultScope* s_active{};
     bool m_installed = false;
     VkSemaphore m_waitedSemaphore{};
@@ -239,6 +277,8 @@ class VulkanFaultScope {
     PFN_vkDestroyPipeline m_destroyPipeline{};
     PFN_vkCreateSwapchainKHR m_createSwapchain{};
     PFN_vkGetPhysicalDeviceFormatProperties m_formatProperties{};
+    PFN_vkAcquireNextImageKHR m_acquire{};
+    PFN_vkQueuePresentKHR m_present{};
 };
 
 // Disables the VK5 pipeline-binary cache for the lifetime of a fault-injection run.

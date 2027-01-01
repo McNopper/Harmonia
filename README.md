@@ -242,7 +242,9 @@ frames into the HDR image and saves it:
   Design and scope: [LIGHT_PATH_AOV_DESIGN.md](LIGHT_PATH_AOV_DESIGN.md).
 - The capture runs at below-normal CPU priority so the desktop stays usable. A warning
   is logged before the capture when a device-local memory heap is above 80 percent of
-  its budget or has less than 1.5 GiB of headroom.
+  its budget or has less than 1.5 GiB of headroom; the line splits the usage into this
+  process's own part and the part the other processes on the machine hold
+  ([Memory guards](#memory-guards)).
 - If a frame fails, the capture stops with exit code 1; frames of a sequence that were
   already written stay on disk.
 
@@ -295,6 +297,48 @@ on, with a four-digit frame index.
 | `--display-overlay` | off | Draw the `[post_tonemap]` display renderer into the window after the tone-mapped image. The only one provided clears the window to flat green, so the flag tests the presentation path without a renderer. A scene can request it with `post_tonemap.renderer = "green_screen"` |
 | `--indirect-ambient <f>` | 0.0 | Accepted by the shared parser and stored in Theia's `ForwardRenderer` (clamped to 0 or more) into push-constant `presentationParams.x`, which no Theia shader reads; it does not change the image. Hyperion ignores it |
 | `--ibl-diffuse-resolution <n>` | 256 | Stored in the configuration; no code reads it, the flag has no effect |
+
+A minimized window (no drawable) suspends rendering without destroying anything: the loop
+polls events, calls the update hook and pauses 16 ms per iteration, so it takes no processor
+time while the window stays minimized and notices a restore within one frame.
+
+The window ends with exit code 1, after the device was brought to rest, when a frame fails,
+when the renderer reports that it could not rebuild its resources for a resized window
+(`IRenderer::onResize`), when the swapchain, the HDR image or a requested tone mapper cannot be
+recreated for the new extent, or when acquiring or presenting a swapchain image fails with an
+error other than `VK_ERROR_OUT_OF_DATE_KHR` / `VK_SUBOPTIMAL_KHR` (which resize the swapchain).
+A failed resize or a failing presentation engine is never rendered on against: the loop stops
+after the failing frame instead of logging one error per frame.
+
+### Memory guards
+
+Two guards keep a run from exhausting the machine, and one warning reports what other
+processes hold. None of them changes an image.
+
+- **Device-memory budget guard** (`HARMONIA_FAIL_OVER_BUDGET=1`, `HARMONIA_MAX_DEVICE_MEMORY_MIB`).
+  The decision is `core::evaluateBudget` over the usage, the OS budget (`VK_EXT_memory_budget`),
+  the cap and the fail-over flag of the device-local heap with the largest budget. It is armed
+  only by one of the two variables; without them the budget is reported only. Where it runs is
+  `HARMONIA_BUDGET_GUARD_SCOPE`: `capture` (default) before and between the frames of an
+  offscreen capture, `always` also before a scene load, after the renderer set up the scene and
+  every 30 frames of the window. A refusal logs the usage with its own/foreign split, quiesces
+  the device and ends the run with exit code 1; a capture never exports a partial image.
+- **Host-commit guard** (`HARMONIA_HOST_BUDGET_MIB`, `HARMONIA_HOST_COMMIT_FLOOR_MIB`,
+  `HARMONIA_FAIL_OVER_HOST_BUDGET`). Before a scene load the available host commit is compared
+  with the budget a large load expects: less is a `memory pressure:` WARNING (or a refusal with
+  exit code 1 under `HARMONIA_FAIL_OVER_HOST_BUDGET=1`). Under the floor the load is refused,
+  and a load that is already running stops before it decodes a texture or imports a mesh with
+  `VK_ERROR_OUT_OF_HOST_MEMORY` (exit code 1), before a host allocation can throw.
+- **Foreign-pressure warning** (`HARMONIA_FOREIGN_PRESSURE_WARN_MIB`, default 1536). The usage
+  the OS reports for a heap is everything on it: this process's VMA blocks are its own part,
+  the rest is foreign (the other processes on the machine). A heap with less of its budget
+  remaining than the threshold is reported once per pressure level (pressure under 1536 MiB,
+  critical under 384 MiB, exhausted at the budget) at startup, after the scene load and every
+  30 frames of the window, as `memory pressure: device-local heap ... own ... foreign ...`. The
+  pre-capture advisory carries the same split.
+
+Both advisories carry the `memory pressure:` prefix: they describe the machine, not the render,
+and a gate can classify them by it.
 
 ### Denoiser
 
@@ -363,8 +407,18 @@ reported as an error and the default stays unchanged. `--no-postfx` turns the gl
 | `HARMONIA_MEMORY_PRIORITY=1` | Opt in to `VK_EXT_memory_priority` + `VK_EXT_pageable_device_local_memory` (`pageableMemorySupported`). Off by default so device-local allocations carry no OS eviction-priority tags (more stable under VRAM pressure on shared Windows/WDDM GPUs). Residency hint only, never changes images |
 | `HARMONIA_MEMORY_REPORT=1` | Diagnostics only: before an offscreen capture, log per-heap VMA block/allocated/unused-in-block bytes and counts. Logging only, never changes rendering |
 | `HARMONIA_TEXTURE_MIP_CHAIN` | Material-texture mip-chain policy: `1` / `on` forces full mip chains, `0` / `off` forces level-0-only. Default: full chains in interactive windows, level-0-only in `--output` captures (where material LOD is off and GI, forward raster, opacity and SMS all sample explicit LOD 0 — mip 0 is bit-identical and ~25 % texture memory is saved). Environment/IBL maps always keep their own chain. Set `1` when forcing material LOD on in a capture (`THEIA_MATERIAL_LOD=1`) |
-| `HARMONIA_FAIL_OVER_BUDGET=1` | Opt-in non-crash budget guard (default off = warn only): if device-local memory usage exceeds the OS `VK_EXT_memory_budget` budget, refuse capture with exit code 1 and a clear error before submitting frames (and between frames, quiescing the device), never exporting a partial image |
-| `HARMONIA_MAX_DEVICE_MEMORY_MIB` | Opt-in device-local memory cap in MiB (default unset): when exceeded before or during an offscreen capture, abort cleanly with exit code 1 and no partial image, same non-crash path as `HARMONIA_FAIL_OVER_BUDGET` |
+| `HARMONIA_FAIL_OVER_BUDGET=1` | Opt-in non-crash budget guard (default off = warn only): if device-local memory usage exceeds the OS `VK_EXT_memory_budget` budget, refuse with exit code 1 and a clear error before submitting frames (and between the frames of a capture, quiescing the device), never exporting a partial image. Where the guard runs is `HARMONIA_BUDGET_GUARD_SCOPE`; see [Memory guards](#memory-guards) |
+| `HARMONIA_MAX_DEVICE_MEMORY_MIB` | Opt-in device-local memory cap in whole MiB (default unset): when exceeded before or during an offscreen capture, abort cleanly with exit code 1 and no partial image, same non-crash path as `HARMONIA_FAIL_OVER_BUDGET`. A value that is not a whole number is reported once and leaves the cap unset |
+| `HARMONIA_BUDGET_GUARD_SCOPE` | Where the device-memory budget guard of `HARMONIA_FAIL_OVER_BUDGET` / `HARMONIA_MAX_DEVICE_MEMORY_MIB` runs: `off` (never), `capture` (default: before and between the frames of an offscreen capture, as before) or `always` (captures, the scene load before and after the renderer set up the scene, and every 30 frames of the interactive window). On a refusal the device is quiesced and the run ends with exit code 1. Any other value is reported once and keeps `capture` |
+| `HARMONIA_FOREIGN_PRESSURE_WARN_MIB` | Device-local budget that other processes must leave to this one, in whole MiB (default `1536`; `0` switches the warning off). A device-local heap with less of its OS budget remaining is reported once per pressure level at startup, after the scene load and every 30 frames of the window, as a `memory pressure:` WARNING with the split of the usage into this process's own part (its VMA blocks) and the foreign part (the other processes on the machine). See [Memory guards](#memory-guards) |
+| `HARMONIA_HOST_BUDGET_MIB` | Host (system) commit a large scene load is expected to need, in whole MiB (default `12288`, the measured Playground ceiling rounded up). Before a scene load, less available commit than this is reported in a `memory pressure:` WARNING and the load continues, or refused with exit code 1 when `HARMONIA_FAIL_OVER_HOST_BUDGET=1`. Windows reads `GlobalMemoryStatusEx`, Linux `/proc/meminfo` |
+| `HARMONIA_HOST_COMMIT_FLOOR_MIB` | Host commit that must stay available, in whole MiB (default `2048`). Under the floor a scene load is refused with exit code 1 before it starts, and stops with exit code 1 before it decodes a texture or imports a mesh, so the load never reaches a failing `std::bad_alloc` |
+| `HARMONIA_FAIL_OVER_HOST_BUDGET=1` | Refuse a scene load that has less host commit available than `HARMONIA_HOST_BUDGET_MIB` (exit code 1) instead of warning. Default off (warn). A load that fails to allocate host memory anyway ends through the renderers' `std::bad_alloc` handler: one `host memory exhausted` ERROR line and exit code 3 (both renderers' READMEs list their exit codes) |
+| `HARMONIA_ONE_SHOT_TIMEOUT_S` | Bound of every one-shot submission (uploads, readbacks, test frames) in seconds (default `60`): a submission that has not completed by then reports `VK_TIMEOUT` and fails its caller instead of blocking the host. The submission stays in flight |
+| `HARMONIA_PIPELINE_CREATE_TIMEOUT_S` | Bound of one pipeline creation in seconds (default `1200`): a creation that takes longer is abandoned and reported as fatal instead of blocking the host. A fresh `theia.gi` measures 512 s of driver JIT (Harmonia `PLAN.md`, A26); the former fixed 600 s left 88 s of margin, the default keeps more than twice the measurement. Raise it on a machine whose driver compiles slower |
+| `HARMONIA_QUIESCE_TIMEOUT_S` | Bound of the device-quiescence retry in seconds (default `60`): when `vkDeviceWaitIdle` keeps failing with an error other than a device loss, the retry pauses 1 ms, doubling to 100 ms, for at most this long and then returns the last error, which fails the caller like any other unsuccessful quiescence |
+| `HARMONIA_DRAIN_DEADLINE_S` | Bound of one frame's completion drain in seconds (default `60`): a producer that reports neither completion nor an error before the deadline fails its frame with `VK_TIMEOUT` (exit code 1) instead of submitting continuations forever. Both renderers' frame drains are bounded by it; Theia's manifold-sampling frame also by `HARMONIA_SMS_FRAME_DEADLINE_S` |
+| `HARMONIA_SMS_FRAME_DEADLINE_S` | Bound of one Theia manifold-sampling frame in seconds (default `60`): a queue that has not reached Ready by then fails the frame with its diagnostics dumped. Documented with the pass in [Theia's README](https://github.com/McNopper/Theia/blob/main/README.md#specular-manifold-sampling) |
 | `HARMONIA_GPU_THROTTLE_PROFILE` | GPU throttle profile: `server` / `full` / unset = full speed (default: medium global queue priority, per-queue priorities 1.0/0.5, no throttle sleeps); `courteous` / `desktop` = desktop-courteous preset: low global queue priority (core Vulkan 1.4 `VkDeviceQueueGlobalPriorityCreateInfo`, probed per queue family with fallback retry), low per-queue priority (`0.0`), below-normal WDDM process GPU scheduling class on Windows (`D3DKMTSetProcessSchedulingPriorityClass`, restored on exit; CPU `BELOW_NORMAL` stays active as always), and `80%` duty-cycle target for captures (individual knobs below override parts of it). Active global low priority is reported on `DeviceContext::lowQueueGlobalPriority`. Never changes images or frame indices |
 | `HARMONIA_GPU_LOW_PRIORITY` | Override the low-GPU-priority part of the profile: `1` requests `VK_QUEUE_GLOBAL_PRIORITY_LOW` plus per-queue `0.0` and WDDM `BELOW_NORMAL` GPU priority; `0` disables that part even when `HARMONIA_GPU_THROTTLE_PROFILE` is `courteous` |
 | `HARMONIA_THROTTLE_DUTY_PCT` | Offscreen capture GPU duty-cycle percent (`1`–`100`, clamped; non-numeric ignored). Default: `80` under `courteous`/`desktop` profile, `100` (off) otherwise. Below `100` each accumulation frame is observed to completion on its timeline semaphore (true GPU work time measured) and then sleeps `work_ms * (100-duty) / duty` capped by `HARMONIA_THROTTLE_MAX_SLEEP_MS`, giving other applications guaranteed idle windows |
@@ -372,6 +426,11 @@ reported as an error and the default stays unchanged. `--no-postfx` turns the gl
 | `HARMONIA_DN3M4_DIR` | Tests only: directory of the denoiser convergence test; see [tools/README.md](tools/README.md) |
 
 Every run logs bounded `startup:` milestones from SDL window creation through scene setup; the interactive path also logs the first present's return and its window age.
+
+Every `HARMONIA_*_S` bound above is a finite number of seconds between 1 and 86400, and every
+`HARMONIA_*_MIB` amount a whole number of MiB; an empty, non-numeric, non-finite or out-of-range
+value keeps the documented default and is reported in one WARNING line per variable and run. Each
+variable is read once per process.
 
 At configure time CMake reads `VULKAN_SDK` (required) and the `win` preset reads
 `VCPKG_ROOT`.
@@ -1241,7 +1300,7 @@ opt-in (`Context::Config::memoryPriority = true`, or `HARMONIA_MEMORY_PRIORITY=1
 | `VK_KHR_device_fault` | `deviceFaultSupported` | After a device loss: logs every fault report (flags, description, fault and instruction addresses, vendor entry) and writes the vendor blob as `device_fault_<timestamp>.bin` |
 | `VK_EXT_device_address_binding_report` | `addressBindingReportSupported` | Logs every buffer and image binding address so that the addresses in a fault report can be matched to resources |
 | `VK_KHR_swapchain_maintenance1` | `swapchainMaintenance1Supported` | Present fences and image release on resize, so the old swapchain is retired without waiting for the whole device. Without it the resize path waits for the device to become idle |
-| `VK_EXT_memory_budget` | `memoryBudgetSupported` | OS budget/usage reporting: drives VMA budget-aware block sizing (`VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT`, refreshed per frame via `vmaSetCurrentFrameIndex` and throttled during scene-load texture uploads), the pre-capture swap advisories (at >80 % of budget or <1.5 GiB headroom, with the existing heap-budget warning text), and the opt-in `HARMONIA_FAIL_OVER_BUDGET` / `HARMONIA_MAX_DEVICE_MEMORY_MIB` non-crash budget guards |
+| `VK_EXT_memory_budget` | `memoryBudgetSupported` | OS budget/usage reporting: drives VMA budget-aware block sizing (`VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT`, refreshed per frame via `vmaSetCurrentFrameIndex` and throttled during scene-load texture uploads), the pre-capture swap advisories (at >80 % of budget or <1.5 GiB headroom, with the existing heap-budget warning text and the own/foreign split of the usage), the opt-in `HARMONIA_FAIL_OVER_BUDGET` / `HARMONIA_MAX_DEVICE_MEMORY_MIB` non-crash budget guards where `HARMONIA_BUDGET_GUARD_SCOPE` places them, and the `memory pressure:` foreign-pressure warning ([Memory guards](#memory-guards)) |
 | `VK_EXT_present_timing` | `presentTimingSupported` | Past-presentation timing, logged with `HARMONIA_PRESENT_TIMING=1`. Telemetry only |
 | `VK_KHR_shader_subgroup_rotate` | `subgroupRotateSupported` | Subgroup rotate operations (enabled through the Vulkan 1.4 feature structure) |
 | `VK_KHR_shader_maximal_reconvergence` | `shaderMaximalReconvergenceSupported` | A shader may rely on its subgroup reconverging after divergent branches |

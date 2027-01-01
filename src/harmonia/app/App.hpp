@@ -25,6 +25,7 @@
 #include "harmonia/app/OffscreenCapture.hpp"
 #include "harmonia/core/CommandPool.hpp"
 #include "harmonia/core/Image.hpp"
+#include "harmonia/core/MemoryBudget.hpp"
 #include "harmonia/core/PipelineBinaryCache.hpp"
 #include "harmonia/core/VulkanHandle.hpp"
 #include "harmonia/pipeline/GlarePass.hpp"
@@ -129,7 +130,7 @@ class App {
     virtual void onUpdate(float dtSeconds) { static_cast<void>(dtSeconds); }
 
     /// Called after the host completed a resize (swapchain, HDR image and
-    /// tonemapper recreated, renderer().onResize() already invoked).
+    /// tonemapper recreated, renderer().onResize() returned true).
     virtual void onResized(VkExtent2D extent) { static_cast<void>(extent); }
 
     /// Number of frames to record for an offscreen capture (--output) before
@@ -296,6 +297,24 @@ class App {
     /// GPU<->host clock relationship and log it (exercises the extension's entry points).
     void logGpuClockCalibration() noexcept;
     void logGpuMemoryBudget() noexcept;
+    /// The foreign-pressure warning of the device-local heaps (`memory pressure:`): one
+    /// line per pressure level for the rest of the run.
+    void warnForeignPressure(std::string_view when);
+    /// The device-memory budget guard where HARMONIA_BUDGET_GUARD_SCOPE=always places it:
+    /// the scene load and every 30 frames of the interactive window. False when the guard
+    /// refused - the device is quiesced and the run stops with exit code 1.
+    [[nodiscard]] bool enforceBudgetGuard(std::string_view phase);
+    /// The host-commit guard before a scene load (HARMONIA_HOST_BUDGET_MIB,
+    /// HARMONIA_HOST_COMMIT_FLOOR_MIB, HARMONIA_FAIL_OVER_HOST_BUDGET). False when the
+    /// load is refused.
+    [[nodiscard]] bool enforceHostBudget();
+    /// A failure after which no consistent state is left to continue from (a resize that
+    /// could not be completed, a presentation error, a refused budget): the loop ends and
+    /// the process exits with code 1.
+    void stopRun() noexcept {
+        m_stagePipelineFailed = true;
+        m_running = false;
+    }
     void logStartupProgress(std::string_view phase) const noexcept;
     [[nodiscard]] double windowAgeMilliseconds() const noexcept;
 
@@ -383,6 +402,8 @@ class App {
     bool m_windowSuspended = false;
     bool m_sceneOutputUsesDenoised = false;
     bool m_stagePipelineFailed = false;
+    /// The foreign-pressure levels already reported (one warning per level).
+    core::ForeignPressureTracker m_foreignPressure;
     bool m_interactiveAccumulation = false;
     bool m_sequenceActive = false;
     bool m_displayOverlayLogged = false;

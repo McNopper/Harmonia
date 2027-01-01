@@ -7,6 +7,7 @@
 #include <optional>
 #include <slang-math/slang-math.hpp>
 #include <string>
+#include <string_view>
 #include <toml++/toml.hpp>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,6 +21,7 @@
 #include "aether/format/Skinning.hpp"
 #include "aether/types/MeshData.hpp"
 #include "aether/types/OpacityMicromap.hpp"
+#include "harmonia/core/HostMemoryBudget.hpp"
 #include "harmonia/core/Logger.hpp"
 #include "harmonia/scene/MaterialLibrary.hpp"
 #include "harmonia/scene/ProceduralGeometry.hpp"
@@ -199,6 +201,26 @@ struct SceneLoadContext {
     return mat && mat->gpu().opacityFlagsPad.x < 1.0f;
 }
 
+/// The host-commit floor of a scene load (core/HostMemoryBudget, HARMONIA_HOST_COMMIT_FLOOR_MIB):
+/// checked before the allocations that hold a whole asset on the host (a decoded texture,
+/// an imported OBJ). Under the floor the next one would throw `std::bad_alloc`, so the
+/// load stops here with an error instead. True while the commit is above the floor.
+[[nodiscard]] bool hostCommitAboveFloor(std::string_view subject) {
+    const core::HostCommit commit = core::queryHostCommit();
+    const core::HostBudgetPolicy& policy = core::hostBudgetPolicy();
+    if (!core::hostCommitUnderFloor(commit, policy)) {
+        return true;
+    }
+    core::Logger::error(
+        "SceneLoader: host commit under the floor before loading {} ({:.0f} MiB available of {:.0f} MiB, "
+        "floor {:.0f} MiB) - stopping the scene load",
+        subject,
+        static_cast<double>(commit.availableBytes) / core::env_bounds::kBytesPerMiBF,
+        static_cast<double>(commit.limitBytes) / core::env_bounds::kBytesPerMiBF,
+        static_cast<double>(policy.floorBytes) / core::env_bounds::kBytesPerMiBF);
+    return false;
+}
+
 /// H-05 seam guard: resolve the scene's working color space. The working space
 /// is always scene-referred linear — an unknown token (typo, or a
 /// display-referred space such as srgb_rec709_scene) aborts the load with a
@@ -331,6 +353,9 @@ void applyCamera(const aether::CameraDesc& cam, SceneConfig& cfg) {
             c.lib.patchTextureIndex(matName, slot, it->second);
             continue;
         }
+        if (!hostCommitAboveFloor("texture '" + relPath + "'")) {
+            return std::unexpected(VK_ERROR_OUT_OF_HOST_MEMORY);
+        }
 
         auto result = Texture::loadFromFile(c.ctx,
                                             c.pool,
@@ -452,6 +477,10 @@ importObjectMesh(SceneLoadContext& c, const aether::MeshDesc& m, MicromapGroups&
     if (m.objPath.empty()) {
         core::Logger::warn("SceneLoader: mesh '{}' has empty path — skipping", m.name);
         return std::nullopt;
+    }
+    // The import holds every vertex of the OBJ on the host before the upload.
+    if (!hostCommitAboveFloor("mesh '" + m.name + "'")) {
+        return std::unexpected(VK_ERROR_OUT_OF_HOST_MEMORY);
     }
     auto groups = aether::ObjImporter::parse(resolveAsset(c, m.objPath));
     if (!groups) {

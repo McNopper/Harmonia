@@ -24,6 +24,12 @@ add_executable(harmonia_unit_tests
     unit/test_nrd_adapter.cpp
     unit/test_texture_sampling.cpp
     unit/test_denoising_resources.cpp
+    unit/test_env_bounds.cpp
+    unit/test_quiesce_backoff.cpp
+    unit/test_deadline.cpp
+    unit/test_host_memory_budget.cpp
+    unit/test_memory_budget.cpp
+    unit/test_error_latch.cpp
 )
 
 target_link_libraries(harmonia_unit_tests

@@ -18,7 +18,7 @@ namespace harmonia::app {
 class GreenScreenRenderer final : public IRenderer {
   public:
     void record(VkCommandBuffer cmd, const RenderTarget& target) noexcept override;
-    void onResize(VkExtent2D extent) noexcept override;
+    bool onResize(VkExtent2D extent) noexcept override;
     [[nodiscard]] const char* name() const noexcept override { return "GreenScreenRenderer"; }
 
   private:

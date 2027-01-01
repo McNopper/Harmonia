@@ -1,8 +1,10 @@
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 
 #include "fixtures/VulkanTestFixture.hpp"
 #include "harmonia/app/IFrameCompletion.hpp"
+#include "harmonia/core/Deadline.hpp"
 
 namespace {
 
@@ -47,8 +49,9 @@ class CompletionProbe final : public harmonia::app::IFrameCompletion {
         if (recordError)
             return VK_ERROR_UNKNOWN;
         // Synthetic producer: completion is visible only after the THIRD GPU
-        // submission finishes, so polling without submit/wait cannot pass.
-        vkCmdFillBuffer(cmd, m_buffer, 0, 4, recordings == 3U ? 1U : 0U);
+        // submission finishes, so polling without submit/wait cannot pass - unless
+        // the test asked for a producer that never completes.
+        vkCmdFillBuffer(cmd, m_buffer, 0, 4, recordings == 3U && !neverReady ? 1U : 0U);
         const VkMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                                        .pNext = nullptr,
                                        .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
@@ -68,6 +71,7 @@ class CompletionProbe final : public harmonia::app::IFrameCompletion {
         return VK_SUCCESS;
     }
     bool initiallyReady = false;
+    bool neverReady = false;
     bool statusError = false;
     bool recordError = false;
     std::uint32_t recordings = 0;
@@ -109,4 +113,34 @@ TEST_F(VulkanFixture, FrameCompletionErrorsAreNotSuccessfulFrames) {
     recordFailure.recordError = true;
     EXPECT_EQ(harmonia::app::drainFrameWork(recordFailure, commandPool()), VK_ERROR_UNKNOWN);
     EXPECT_EQ(recordFailure.recordings, 1U);
+}
+
+// The drain is bounded (HARMONIA_DRAIN_DEADLINE_S): a producer that reports neither
+// Ready nor Failed - a queue that never reaches Ready, the Hyperion counterpart of the
+// GI-kernel codegen cliff - must fail the frame with VK_TIMEOUT instead of submitting
+// continuations forever. The deadline is passed short here; the default is 60 s.
+TEST_F(VulkanFixture, FrameCompletionDrainDeadlineFailsAProducerThatNeverReportsReady) {
+    CompletionProbe work(deviceCtx().allocator);
+    ASSERT_EQ(work.create(), VK_SUCCESS);
+    work.neverReady = true;
+    const auto started = std::chrono::steady_clock::now();
+    const harmonia::core::Deadline deadline = harmonia::core::Deadline::fromNow(std::chrono::milliseconds{300});
+    EXPECT_EQ(harmonia::app::drainFrameWork(work, commandPool(), deadline), VK_TIMEOUT);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    // Real continuations were submitted and waited for until the deadline, then no more.
+    EXPECT_GE(work.recordings, 1U);
+    EXPECT_GE(elapsed, std::chrono::milliseconds{300});
+    EXPECT_LT(elapsed, std::chrono::seconds{30});
+    ASSERT_TRUE(work.ready().has_value());
+    EXPECT_FALSE(*work.ready()) << "the producer never completed: the deadline, not the producer, failed the frame";
+}
+
+// Within the deadline the same drain completes: the bound changes nothing for a
+// producer that finishes.
+TEST_F(VulkanFixture, FrameCompletionDrainDeadlineLeavesACompletingProducerAlone) {
+    CompletionProbe work(deviceCtx().allocator);
+    ASSERT_EQ(work.create(), VK_SUCCESS);
+    const harmonia::core::Deadline deadline = harmonia::core::Deadline::fromNow(std::chrono::seconds{60});
+    EXPECT_EQ(harmonia::app::drainFrameWork(work, commandPool(), deadline), VK_SUCCESS);
+    EXPECT_EQ(work.recordings, 3U);
 }

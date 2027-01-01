@@ -68,6 +68,13 @@ FAILURE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Machine advisories are warnings about the state of the machine, not of the renderer: the
+# memory-pressure lines (host commit, foreign GPU memory) and the pre-capture heap advisory
+# (Harmonia `core/MemoryBudget.cpp`, `core/HostMemoryBudget.cpp`). They say that another process
+# holds memory; the renderer itself is correct. They are counted and reported as `advisories`,
+# never as a failure.
+ADVISORY_RE = re.compile(r"memory pressure:|GPU memory heap \d+ at \d+% of budget")
+
 # Terse scene-set each renderer runs. Validation surfaces (init, barriers,
 # descriptor pools, layout transitions, queue ownership) are independent of
 # sample count, so tiny sampling keeps the gate fast enough to run often.
@@ -78,14 +85,27 @@ DEFAULT_FRAMES = 4
 # scene of the manifest is, so the gate no longer rests on one scene (it used to rest
 # on cornell_classic alone).
 DEFAULT_GLARE = 0.1
-# Per-process offscreen timeout must cover Harmonia's pipeline-creation bound
-# (kCreationWaitTimeoutNs = 600 s in core/OneShot.hpp). With a cold pipeline
-# binary cache Theia's gi.comp driver JIT measured ~365 s on driver 32.0.16.2147;
-# a 120 s timeout killed each process before PipelineBinaryCache could write its
-# blob, so every run cold-JITted again and timed out (measured: 8 scenes in 30 min,
-# 0 Theia EXRs written, Hyperion passing every run). At >= 600 s the first cold
-# process finishes and caches its binaries; subsequent runs reuse them in ~2 s.
-OFFSCREEN_TIMEOUT_S = 600
+# Per-process offscreen timeout: Harmonia's pipeline-creation bound (kCreationWaitTimeoutNs in
+# src/harmonia/core/OneShot.hpp, 1200 s by default) plus a margin, so a cold driver JIT (Theia's
+# gi.comp measured ~512 s on a cold cache) finishes and PipelineBinaryCache writes its blob. A
+# timeout below the bound killed each process before the blob was written, so every run cold-JITted
+# again and timed out. The bound is read from the header at import; a HARMONIA_PIPELINE_CREATE_TIMEOUT_S
+# override in the renderer must be passed to this tool as --timeout. The test pins the relation.
+def _creation_bound_s() -> float:
+    one_shot = Path(__file__).resolve().parents[1] / "src/harmonia/core/OneShot.hpp"
+    try:
+        text = one_shot.read_text(encoding="utf-8")
+        m = re.search(r"kCreationWaitTimeoutNs\s*=\s*([0-9ULLul*\s]+);", text)
+        product = 1.0
+        for tok in m.group(1).replace("ULL", "").replace("ull", "").split("*"):
+            if tok.strip():
+                product *= float(tok)
+        return product / 1.0e9
+    except (OSError, AttributeError, ValueError):
+        return 1200.0
+
+
+OFFSCREEN_TIMEOUT_S = int(_creation_bound_s()) + 60
 
 
 def resolve_glare_scenes(
@@ -178,6 +198,7 @@ class RunResult:
     mode: str  # "offscreen" | "window"
     passed: bool
     hits: list[str] = field(default_factory=list)
+    advisories: list[str] = field(default_factory=list)
     elapsed: float = 0.0
     note: str = ""
 
@@ -247,11 +268,17 @@ def _run_offscreen(label: str, cmd: list[str]) -> RunResult:
         )
     elapsed = time.perf_counter() - t0
     combined = (proc.stdout or "") + (proc.stderr or "")
-    hits = [ln for ln in combined.splitlines() if FAILURE_RE.search(ln)]
+    advisories = [
+        ln for ln in combined.splitlines() if FAILURE_RE.search(ln) and ADVISORY_RE.search(ln)
+    ]
+    hits = [
+        ln for ln in combined.splitlines() if FAILURE_RE.search(ln) and not ADVISORY_RE.search(ln)
+    ]
     return RunResult(
         *label,
         passed=(not hits and proc.returncode == 0),
         hits=hits,
+        advisories=advisories,
         elapsed=elapsed,
         note="" if proc.returncode == 0 else f"exit={proc.returncode}",
     )
@@ -282,8 +309,12 @@ def _run_window(label: str, cmd: list[str], seconds: int) -> RunResult:
         note = f"exited rc={proc.returncode}"
     elapsed = time.perf_counter() - t0
     if out:
-        hits = [ln for ln in out.splitlines() if FAILURE_RE.search(ln)]
-    return RunResult(*label, passed=(not hits), hits=hits, elapsed=elapsed, note=note)
+        hits = [ln for ln in out.splitlines() if FAILURE_RE.search(ln) and not ADVISORY_RE.search(ln)]
+        advisories = [
+            ln for ln in out.splitlines() if FAILURE_RE.search(ln) and ADVISORY_RE.search(ln)
+        ]
+    note = f"{note}; {len(advisories)} machine advisor{'y' if len(advisories) == 1 else 'ies'}" if advisories else note
+    return RunResult(*label, passed=(not hits), hits=hits, advisories=advisories, elapsed=elapsed, note=note)
 
 
 def _print_table(results: list[RunResult]) -> None:

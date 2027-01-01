@@ -18,8 +18,9 @@ void GreenScreenRenderer::record(VkCommandBuffer cmd, const RenderTarget& target
     vkCmdClearColorImage(cmd, target.image, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
 }
 
-void GreenScreenRenderer::onResize(VkExtent2D /*extent*/) noexcept {
+bool GreenScreenRenderer::onResize(VkExtent2D /*extent*/) noexcept {
     // Nothing extent-dependent to recreate.
+    return true;
 }
 
 } // namespace harmonia::app

@@ -132,6 +132,35 @@ def main() -> int:
         0 < creation_s <= cv.OFFSCREEN_TIMEOUT_S,
         f"timeout={cv.OFFSCREEN_TIMEOUT_S}s, creation bound={creation_s}s",
     )
+    # ---- machine advisories are not failures ----------------------------------------
+    # The memory-pressure warnings and the pre-capture heap advisory describe the machine
+    # (another process holds memory), not the renderer; a gate that fails on them fails
+    # whenever the machine is loaded. Every other WARNING line still fails.
+    _adv_pressure = (
+        "[THEIA][WARNING] memory pressure: host commit before the scene load - 12070 MiB available"
+    )
+    _adv_heap = (
+        "[THEIA][WARNING] GPU memory heap 0 at 90% of budget (9800 / 10870 MiB: own 2350 MiB, "
+        "foreign 7450 MiB) before capture - expect paging; interactive use may degrade"
+    )
+    _real_warn = "[THEIA][WARNING] Denoised image creation failed: VkResult -2 - disabling denoiser stage"
+    for _label, _line in ((
+        "memory pressure",
+        _adv_pressure,
+    ), (
+        "heap advisory",
+        _adv_heap,
+    )):
+        check(
+            f"machine advisory is classified, not failed: {_label}",
+            bool(cv.FAILURE_RE.search(_line)) and bool(cv.ADVISORY_RE.search(_line)),
+            _line[:80],
+        )
+    check(
+        "a renderer warning is still a failure",
+        bool(cv.FAILURE_RE.search(_real_warn)) and not cv.ADVISORY_RE.search(_real_warn),
+        _real_warn[:80],
+    )
 
     print(
         f"\n{'ALL CHECKS PASSED' if not _FAILURES else f'{len(_FAILURES)} FAILED: ' + ', '.join(_FAILURES)}"

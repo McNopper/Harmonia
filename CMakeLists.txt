@@ -357,8 +357,10 @@ set(HARMONIA_core_SOURCES
     src/harmonia/core/DescriptorBufferWriter.cpp
     src/harmonia/core/DdsImage.cpp
     src/harmonia/core/HostImageUpload.cpp
+    src/harmonia/core/HostMemoryBudget.cpp
     src/harmonia/core/Image.cpp
     src/harmonia/core/Logger.cpp
+    src/harmonia/core/MemoryBudget.cpp
     src/harmonia/core/PipelineBinaryCache.cpp
     src/harmonia/core/ShaderModule.cpp
 )

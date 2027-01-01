@@ -1043,8 +1043,9 @@ push-constant size from `vulkan_init`, whose low-level owner is declared in the 
 
 ### Dynamic view of memory and GPU time
 
-A capture is the only path that allocates for a long time without presenting, so the guards sit
-there. The budget comes from `VK_EXT_memory_budget` through VMA's budget mode; the throttle
+A capture is the only path that allocates for a long time without presenting, so the guards sit there by
+default (`HARMONIA_BUDGET_GUARD_SCOPE=capture`); the scope `always` adds the same guard and the
+memory-pressure warning to the scene load and to the window. The budget comes from `VK_EXT_memory_budget` through VMA's budget mode; the throttle
 lowers the process's share of the GPU instead of changing what it renders.
 
 ```mermaid
@@ -1103,8 +1104,8 @@ flowchart TB
 | `HARMONIA_MEMORY_REPORT` | off | Logs physical heap usage against VMA pool blocks right before a capture |
 
 The sleeps happen only after the frame's timeline completion, so they make no sampling or
-dispatch decision and the images stay byte-identical. The interactive window does not sleep; it
-yields between frames and is paced by the present mode. The complete variable reference, with
+dispatch decision and the images stay byte-identical. The interactive window yields between frames and is paced by the present mode; a suspended (minimized)
+window sleeps 16 ms per iteration instead of spinning. The complete variable reference, with
 the defaults as the code reads them, is in [README: Environment variables](README.md#environment-variables).
 
 ## Design rules

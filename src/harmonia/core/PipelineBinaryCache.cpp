@@ -191,10 +191,10 @@ void logCreationFeedback(const char* debugName, const VkPipelineCreationFeedback
 /// core spinning inside the driver, the GPU idle, no validation message). Creations run on
 /// ONE persistent worker thread (the driver's JIT misbehaves when successive creations
 /// arrive on fresh threads - measured 2026-12-18), and each waits at most
-/// kCreationWaitTimeoutNs. On timeout the worker is poisoned (it is stuck inside the
-/// driver forever): that creation and every later one report an immediate error instead of
-/// waiting again, and nothing the stuck call references may be freed or reused - the
-/// caller treats this as fatal and exits the process.
+/// pipelineCreateTimeoutNs() (HARMONIA_PIPELINE_CREATE_TIMEOUT_S). On timeout the worker is
+/// poisoned (it is stuck inside the driver forever): that creation and every later one report
+/// an immediate error instead of waiting again, and nothing the stuck call references may be
+/// freed or reused - the caller treats this as fatal and exits the process.
 class CreationWorker {
   public:
     [[nodiscard]] static VkResult run(std::function<VkResult()> job) {
@@ -209,7 +209,7 @@ class CreationWorker {
             worker.m_jobs.push(std::move(task));
         }
         worker.m_ready.notify_one();
-        if (done.wait_for(std::chrono::nanoseconds(kCreationWaitTimeoutNs)) != std::future_status::ready) {
+        if (done.wait_for(std::chrono::nanoseconds(pipelineCreateTimeoutNs())) != std::future_status::ready) {
             worker.m_poisoned.store(true, std::memory_order_release);
             return VK_TIMEOUT;
         }
@@ -270,11 +270,12 @@ template <typename CreateInfo, typename CreateFn>
     auto call = std::make_shared<Call>(Call{ctx.device, info, debugName, std::forward<CreateFn>(create), {}});
     const VkResult created = CreationWorker::run([call] { return call->run(); });
     if (created == VK_TIMEOUT) {
+        const std::uint64_t boundNs = pipelineCreateTimeoutNs();
         Logger::error("PipelineBinaryCache: '{}' creation exceeded {} s - a driver JIT hang on this SPIR-V "
                       "(Theia/PLAN.md codegen-cliff entry)? failing closed; the creation is abandoned in flight "
-                      "and every later creation fails fast",
+                      "and every later creation fails fast (HARMONIA_PIPELINE_CREATE_TIMEOUT_S raises the bound)",
                       debugName,
-                      kCreationWaitTimeoutNs / 1000000000ULL);
+                      boundNs / 1000000000ULL);
         return VK_TIMEOUT;
     }
     if (created == VK_ERROR_UNKNOWN) {
