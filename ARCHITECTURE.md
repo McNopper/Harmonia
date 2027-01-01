@@ -1263,7 +1263,7 @@ on a per-user installation beyond Node for the diagram gate.
 | Seams | `python tools/check_seams.py --repo .` | a file includes a library its contract (`tools/check_seams.toml`) forbids: a renderer the description library, an engine header or a file outside its reader module the reader layer, the plain-data layer the reader layer, the math library any family repository; on seam 2: an SDL header outside the window host files and the context, or the window host header in a renderer file other than its application class | ctest `test_seams` (label `analysis`), always; also a step of the CI lint job |
 | Diagrams | `node check_mermaid.mjs ../..` from `tools/mermaid` | a Mermaid block of the tracked Markdown does not parse or render with the pinned Mermaid 13 | ctest `test_mermaid` (label `analysis`) where Node and the pinned install exist; a step of the CI lint job |
 
-The vendored gate engines (`check_arch` 1.5.2, `check_dead` 1.1.2, `check_seams` 1.0.0) are identical
+The vendored gate engines (`check_arch` 1.5.2, `check_dead` 1.1.3, `check_seams` 1.0.0) are identical
 in all five repositories. CI lints (clang-format
 22.1.3, cppcheck, ruff, bandit, the architecture and documentation gates, actionlint, yamllint,
 the vcpkg advisory check) and builds on `windows-latest` and `ubuntu-26.04`; Aether's CI also runs

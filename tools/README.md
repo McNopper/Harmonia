@@ -408,6 +408,10 @@ a step of the CI lint job.
 
 ### check_dead.py
 
+Its CPU receipts run as `tools/test_check_dead.py` (`test_check_dead`, label `analysis`,
+always registered): synthetic trees including a case-sensitive filesystem simulation, since a
+scanner that lowercases paths must still open files by their exact on-disk case.
+
 Finds code that nothing uses.
 
 ```text
@@ -434,7 +438,7 @@ Exit codes: 0 clean, 1 findings, 77 nothing scanned. The same check is registere
 the ctest `test_dead` (label `analysis`) where the sibling checkouts exist next to the
 repository; a checkout without siblings (a CI runner) skips the registration, because the
 family mode is what keeps a cross-repo header from being reported. `--version` prints the
-version of the check (`check_dead 1.1.2`).
+version of the check (`check_dead 1.1.3`).
 
 ### check_seams.py
 
