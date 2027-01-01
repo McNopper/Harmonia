@@ -507,7 +507,7 @@ The seam is held by a gate, `tools/check_seams.py`, in every repository: a rende
 header of the description library, Harmonia includes Aether's reader layer in its reader module
 only (`src/harmonia/scene_reader/`) and never in a header, and Aether's plain-data layer includes
 nothing of its reader layer; the renderer contracts list `aether` as a forbidden dependency as
-well. The three places the seam was open are closed or decided:
+well. The three places the seam was open are all settled:
 
 1. **Closed.** Both renderers called `aether::SceneAnimator::cameraPoseFromEvaluated`. Camera
    evaluation belongs to the engine now (`SceneBase::evaluatedCameraPose`), and the evaluated poses
@@ -1260,7 +1260,7 @@ on a per-user installation beyond Node for the diagram gate.
 | Module contract | `python tools/check_arch.py` | an undeclared include, an upward edge, a cycle, an unclassified file, a header outside its namespace (Harmonia), a file of 1000 lines or more, or a diagram that drifted from the contract | ctest `test_arch` (label `analysis`), always; also a step of the CI lint job |
 | Documentation references | `python tools/check_docs_refs.py . --strict` | a relative link or a backticked repository path points to a file that is not tracked | ctest `test_docs_refs` (label `analysis`), always; also a step of the CI lint job |
 | Dead code | `python tools/check_dead.py --family ..` | a symbol without a consumer; cross-repo consumers are rescued with `--family` | ctest `test_dead` (label `analysis`) where the sibling checkouts exist next to the repository; a checkout without siblings (a CI runner) skips it |
-| Seams | `python tools/check_seams.py --repo .` | a file includes a library its contract (`tools/check_seams.toml`) forbids: a renderer the description library, an engine header or a file outside its reader the reader layer, the plain-data layer the reader layer, the math library any family repository | ctest `test_seams` (label `analysis`), always; also a step of the CI lint job |
+| Seams | `python tools/check_seams.py --repo .` | a file includes a library its contract (`tools/check_seams.toml`) forbids: a renderer the description library, an engine header or a file outside its reader module the reader layer, the plain-data layer the reader layer, the math library any family repository; on seam 2: an SDL header outside the window host files and the context, or the window host header in a renderer file other than its application class | ctest `test_seams` (label `analysis`), always; also a step of the CI lint job |
 | Diagrams | `node check_mermaid.mjs ../..` from `tools/mermaid` | a Mermaid block of the tracked Markdown does not parse or render with the pinned Mermaid 13 | ctest `test_mermaid` (label `analysis`) where Node and the pinned install exist; a step of the CI lint job |
 
 The vendored gate engines (`check_arch` 1.5.2, `check_dead` 1.1.2, `check_seams` 1.0.0) are identical
