@@ -378,6 +378,9 @@ set(HARMONIA_rt_SOURCES
     src/harmonia/rt/MicromapBuilder.cpp
     src/harmonia/rt/TlasBuilder.cpp
 )
+set(HARMONIA_scene_reader_SOURCES
+    src/harmonia/scene_reader/AetherSceneReader.cpp
+)
 set(HARMONIA_scene_SOURCES
     src/harmonia/scene/Geometry.cpp
     src/harmonia/scene/IblProbe.cpp
@@ -478,9 +481,18 @@ target_link_libraries(harmonia_low_level PUBLIC harmonia::core)
 add_library(harmonia_rt STATIC ${HARMONIA_rt_SOURCES})
 add_library(harmonia::rt ALIAS harmonia_rt)
 target_link_libraries(harmonia_rt PUBLIC harmonia::core aether)
+# The reader module of the scene description interface (seam 1): the one module whose files
+# include the description's reader layer (aether/format), whose headers include toml++ (a public
+# dependency of the description library, so it arrives through aether::aether). It depends on the
+# vocabulary (the include root and the compile options) and on the description library only, so
+# scene (and everything above) reaches a format through its two ports.
+add_library(harmonia_scene_reader STATIC ${HARMONIA_scene_reader_SOURCES})
+add_library(harmonia::scene_reader ALIAS harmonia_scene_reader)
+target_link_libraries(harmonia_scene_reader PUBLIC harmonia::vocab aether::aether)
+
 add_library(harmonia_scene STATIC ${HARMONIA_scene_SOURCES})
 add_library(harmonia::scene ALIAS harmonia_scene)
-target_link_libraries(harmonia_scene PUBLIC harmonia::rt aether
+target_link_libraries(harmonia_scene PUBLIC harmonia::scene_reader harmonia::rt aether
     PRIVATE OpenImageIO::OpenImageIO tomlplusplus::tomlplusplus)
 add_library(harmonia_scene_rt STATIC ${HARMONIA_scene_rt_SOURCES})
 add_library(harmonia::scene_rt ALIAS harmonia_scene_rt)
@@ -510,12 +522,9 @@ target_link_libraries(harmonia_core
 target_link_libraries(harmonia_scene
     PUBLIC aether::aether
 )
-target_link_libraries(harmonia_scene_rt
-    PUBLIC tomlplusplus::tomlplusplus
-)
+
 target_link_libraries(harmonia_app
     PUBLIC harmonia_project_options harmonia_vulkan_sdk harmonia::low_level
-    PRIVATE tomlplusplus::tomlplusplus
 )
 
 target_compile_definitions(harmonia_app
@@ -600,9 +609,9 @@ if(PROJECT_IS_TOP_LEVEL)
         # tools/check_seams.toml are vendored too. It turns the include
         # rules of the family's seams (PLAN.md, "Architecture seams") into a
         # per-repository check - here, that the description's reader layer
-        # (aether/format) is included by the reader files only and never by a
-        # header. test_check_seams.py is the gate's self-test on synthetic
-        # trees (CPU only, no build).
+        # (aether/format) is included by the reader module (scene_reader) only
+        # and never by a header. test_check_seams.py is the gate's self-test
+        # on synthetic trees (CPU only, no build).
         add_test(NAME test_seams
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_seams.py
                          --repo "${CMAKE_SOURCE_DIR}")

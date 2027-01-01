@@ -28,6 +28,8 @@
 #include "harmonia/scene/Material.hpp"
 #include "harmonia/scene/Mesh.hpp"
 #include "harmonia/scene/Texture.hpp"
+#include "harmonia/scene_reader/AetherSceneReader.hpp"
+#include "harmonia/scene_reader/ISceneEvaluation.hpp"
 
 namespace harmonia::scene {
 
@@ -74,6 +76,13 @@ struct DeformJob {
 /// N instances of one mesh share that mesh's BLAS.
 class SceneBase : public ISceneBuilder {
   public:
+    /// The evaluation the animation entry points call (`setAnimationTime`, `evaluateSkins`,
+    /// `evaluateMorphWeights`, `evaluatedCameraPose`, the dual-quaternion staging): the port
+    /// the description's reader evaluates through. The default is the process-wide Aether
+    /// reader, so a scene that names none is unchanged; a test or another reader hands in its
+    /// own `ISceneEvaluation`.
+    explicit SceneBase(const scene_reader::ISceneEvaluation& evaluation = scene_reader::aetherSceneReader());
+
     // ── ISceneBuilder (partial) ──────────────────────────────────────────────
 
     /// Appends @p mat to the material list and returns its index.
@@ -338,6 +347,9 @@ class SceneBase : public ISceneBuilder {
     /// ANI2: the attached animated-scene source + sceneInstance → descInstance
     /// mapping (set by the loader for [[animation]] scenes; both optional).
     std::optional<aether::SceneDesc> m_animation;
+    /// The evaluation port the attached source is evaluated through (constructor-injected; a
+    /// pointer, so the scene stays move-assignable - a host resets its scene with `scene = {}`).
+    const scene_reader::ISceneEvaluation* m_evaluation;
     /// Reused evaluation storage: one scene copy per renderer scene, not one per animation tick.
     mutable std::optional<aether::SceneDesc> m_evaluatedAnimation;
     std::vector<std::uint32_t> m_instanceToDesc;

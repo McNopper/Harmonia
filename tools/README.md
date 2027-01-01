@@ -445,10 +445,11 @@ remembered. The rules live in the per-repository contract `tools/check_seams.tom
 `[[seam]]` tables (`name`, `scope`, `forbidden`, `allowed`, `permitted`); nothing is
 per-repository in the script. In this repository two rules hold, both on seam 1 (the scene
 description interface): the description's reader layer (`Aether/src/aether/format/`, its parsers
-and CPU evaluation) is included by the reader files the contract allow-lists only, and never by a
-header, so a reader cannot reach a file through an include chain; every other file includes the
-plain-data layer (`Aether/src/aether/types/`) instead. Tests are out of scope: a test may include the
-reader to test it. The allow-list shrinks to the reader module with S2.
+and CPU evaluation) is included by the files of the reader module the contract allow-lists
+(`src/harmonia/scene_reader/`, the implementation of `ISceneReader` and `ISceneEvaluation`) and
+never by a header, so a reader cannot reach a file through an include chain; every other file
+includes the plain-data layer (`Aether/src/aether/types/`) instead. Tests are out of scope: a test
+may include the reader to test it.
 
 ```text
 python tools/check_seams.py [--repo DIR] [--contract FILE]

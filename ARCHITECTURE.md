@@ -139,12 +139,12 @@ local checkout instead.
 |------------|---------|-------------|-----------------|------------|
 | slang-math | nothing | nothing | `slang-math` (interface, alias `slang-math::slang-math`) | none |
 | Aether | slang-math at `v1.0.0-pre-alpha` | toml++ | `aether` (alias `aether::aether`) | `aether-validate` |
-| Harmonia | Aether at `v1.3.0-pre-alpha`, slang-math at `v1.0.0-pre-alpha` | OpenImageIO, toml++, NRD, Vulkan SDK (volk, SDL3, Slang) | `harmonia_vocab`, `harmonia_utils`, `harmonia_core`, `harmonia_low_level`, `harmonia_rt`, `harmonia_scene`, `harmonia_scene_rt`, `harmonia_passes`, `harmonia_app` | none |
+| Harmonia | Aether at `v1.3.0-pre-alpha`, slang-math at `v1.0.0-pre-alpha` | OpenImageIO, toml++, NRD, Vulkan SDK (volk, SDL3, Slang) | `harmonia_vocab`, `harmonia_utils`, `harmonia_core`, `harmonia_low_level`, `harmonia_rt`, `harmonia_scene_reader`, `harmonia_scene`, `harmonia_scene_rt`, `harmonia_passes`, `harmonia_app` | none |
 | Hyperion | Aether and Harmonia at `v1.3.0-pre-alpha`, GoogleTest at `v1.15.2` | as Harmonia | `hyperion_vocab`, `hyperion_scene`, `hyperion_renderer`, `hyperion_demo` | `hyperion` |
 | Theia | as Hyperion | as Harmonia, plus meshoptimizer | `theia_scene`, `theia_camera`, `theia_renderer_core`, `theia_depth`, `theia_cull`, `theia_renderer`, `theia_gi`, `theia_postfx`, `theia_demo` | `theia` |
 
 The Harmonia targets are exposed as `harmonia::vocab`, `harmonia::utils`, `harmonia::core`,
-`harmonia::low_level`, `harmonia::rt`, `harmonia::scene`, `harmonia::scene_rt`,
+`harmonia::low_level`, `harmonia::rt`, `harmonia::scene_reader`, `harmonia::scene`, `harmonia::scene_rt`,
 `harmonia::passes` and `harmonia::harmonia` (the application layer, also
 `harmonia::app_layer`); linking `harmonia::harmonia` brings every lower layer. In every
 repository the CMake targets mirror the module contract, so a symbol used across an undeclared
@@ -268,6 +268,9 @@ block-beta
     HSCENE["hyperion/scene"]:1
     space:2
     SCENE["harmonia/scene"]:1
+    space:2
+    space:2
+    SCENE_READER["harmonia/scene_reader"]:1
     space:2
     space:2
     RT["harmonia/rt"]:1
@@ -411,11 +414,25 @@ consumes a scene description: geometry (meshes, opacity micromaps), OpenPBR mate
 and transforms, lights, cameras, animation, skins and morph targets, and the evaluation that turns
 a description and a time into the state of that instant. Today the description model is Aether's
 `types` layer (`aether::SceneDesc`, `MaterialDesc`, `MeshData`, `OpacityMicromapData`,
-`SkinPose`), the Aether text format is the only reader (Aether's `format` layer), and the CPU evaluation
-is Aether's `SceneAnimator`, `Skinning` and `Morphing`. Harmonia's import port is `SceneLoader`:
-it walks a description and streams it through `ISceneBuilder` into the renderer's `Scene`. OpenUSD
-or glTF would be another reader with its own evaluation adapter feeding the same model; the
-engine side (`ISceneBuilder`, `SceneBase`, the material model) does not change.
+`SkinPose`). The seam is real in the code: the module `harmonia/scene_reader` holds the two
+ports, `ISceneReader` (scene text, material library, OBJ and opacity-micromap files, the skin and
+morph bind-time validations: files to `aether::types`) and `ISceneEvaluation` (evaluation, skin
+poses, morph weights, camera pose, dual quaternions: a description and a time to the state of that
+instant), and `AetherSceneReader` is the first implementation - a 1:1 forwarding into Aether's
+`format` layer (`SceneParser`, `ObjImporter`, `OmmImporter`, `MaterialLibrary`, `SceneAnimator`,
+`Skinning`, `Morphing`) whose signatures mirror the Aether functions. `SceneLoader` and
+`scene::MaterialLibrary` take an `ISceneReader` and `SceneBase` an `ISceneEvaluation`, each
+defaulting to the process-wide Aether reader (`aetherSceneReader()`), so no caller names a format
+library. Harmonia's import port stays `SceneLoader`: it walks a description and streams it through
+`ISceneBuilder` into the renderer's `Scene`. OpenUSD or glTF would be another reader: a new module
+implementing the two ports against the same model, never an edit of the importer; the engine side
+(`ISceneBuilder`, `SceneBase`, the material model) does not change.
+
+| Port | Header | Members (the Aether function each mirrors) |
+|------|--------|---------------------------------------------|
+| `ISceneReader` | `src/harmonia/scene_reader/ISceneReader.hpp` | pure: `readScene` (`SceneParser::parse`, both forms), `readObj` (`ObjImporter::parse`), `readOpacityMicromap` (`OmmImporter::parse`), `readMaterialLibrary` (`MaterialLibrary::load` with `materials()`), `validateSkinVertexCounts`, `validateMorphVertexCounts` (the two bind-time validators) |
+| `ISceneEvaluation` | `src/harmonia/scene_reader/ISceneEvaluation.hpp` | pure: `evaluate` (`SceneAnimator::evaluate`, both forms), `evaluateSkins`, `evaluateMorphWeights` (the reusable-output forms), `cameraPoseFromEvaluated`, `skinDualQuaternions` |
+| `AetherSceneReader` | `src/harmonia/scene_reader/AetherSceneReader.hpp` | implements both ports over Aether's reader layer; `aetherSceneReader()` returns the process-wide instance |
 
 ```mermaid
 ---
@@ -439,7 +456,7 @@ architecture-beta
   service usd(cloud)[OpenUSD<br/>future, another reader] in formats
   service gltf(cloud)[glTF<br/>future, another reader] in formats
   group sdi[scene description interface]
-  service reader(server)[Reader and CPU evaluation<br/>today: SceneParser, SceneAnimator] in sdi
+  service reader(server)[Reader and CPU evaluation<br/>today: harmonia::scene_reader<br/>AetherSceneReader over SceneParser, SceneAnimator] in sdi
   service model(database)[Scene description model<br/>today: aether::types, OpenPBR materials] in sdi
   service loader(server)[Import port<br/>SceneLoader streams ISceneBuilder] in sdi
   group engine[engine]
@@ -454,17 +471,17 @@ architecture-beta
 ```
 
 The seam is held by a gate, `tools/check_seams.py`, in every repository: a renderer includes no
-header of the description library, Harmonia includes Aether's reader layer in the files of its
-reader only and never in a header, and Aether's plain-data layer includes nothing of its reader
-layer; the renderer contracts list `aether` as a forbidden dependency as well. Two of the three places below are closed; the open one is a
-roadmap item (Harmonia `PLAN.md`, S2):
+header of the description library, Harmonia includes Aether's reader layer in its reader module
+only (`src/harmonia/scene_reader/`) and never in a header, and Aether's plain-data layer includes
+nothing of its reader layer; the renderer contracts list `aether` as a forbidden dependency as
+well. The three places the seam was open are closed or decided:
 
 1. **Closed.** Both renderers called `aether::SceneAnimator::cameraPoseFromEvaluated`. Camera
    evaluation belongs to the engine now (`SceneBase::evaluatedCameraPose`), and the evaluated poses
    (`CameraPose`, `SkinPose`) are plain data of `aether::types`; a renderer includes no format library.
-2. `SceneLoader` is bound to the Aether reader by name and by call. The format-neutral importer
-   and the reader are to be separated behind a reader interface, so that a second reader is a new
-   module and not an edit of the importer.
+2. **Closed.** `SceneLoader` was bound to the Aether reader by name and by call. The importer and
+   the reader are separated behind `ISceneReader` and `ISceneEvaluation` (`harmonia/scene_reader`),
+   so a second reader is a new module and not an edit of the importer.
 3. `ISceneBuilder` and `SceneBase` show Aether types in their signatures. That is acceptable only
    as long as `aether::types` is the agreed description model, which is the decision recorded
    here: Aether is the scene description library, and the Aether text format is its first reader.
@@ -798,8 +815,10 @@ block-beta
     passes["passes"]:12
     scene_rt["scene_rt"]:5
     space:7
-    scene["scene"]:4
-    space:8
+    scene["scene"]:5
+    space:7
+    scene_reader["scene_reader"]
+    space:11
     rt["rt"]:3
     space:9
     low_level["low_level"]:3
@@ -824,19 +843,20 @@ block-beta
 
 ```mermaid
 block-beta
-    columns 18
+    columns 19
     harmonia_app["harmonia/app"]:10
-    space:8
+    space:9
     harmonia_renderer["harmonia/renderer"]:6
     harmonia_scene_rt["harmonia/scene_rt"]:5
-    space:7
+    space:8
     harmonia_pipeline["harmonia/pipeline"]:4
     harmonia_presentation["harmonia/presentation"]:4
     harmonia_rt["harmonia/rt"]:3
-    harmonia_scene["harmonia/scene"]:4
+    harmonia_scene["harmonia/scene"]:5
     harmonia_vulkan_init["harmonia/vulkan_init"]:3
     harmonia_core["harmonia/core"]:3
-    space:15
+    space:16
+    harmonia_scene_reader["harmonia/scene_reader"]
     harmonia_utils["harmonia/utils"]:2
     space:16
 ```
@@ -854,7 +874,8 @@ each module.
 | `core` | `harmonia/core` | Buffers, images, command pools, barriers, shader modules, descriptor-buffer writer, logger, pipeline binary cache, DDS block-compressed parser | vocabulary, `utils` |
 | `low_level` | `harmonia/vulkan_init` | Instance, validation layer, device selection and creation, capability probes | vocabulary, `core` |
 | `rt` | `harmonia/rt` | Acceleration structures, TLAS builder, opacity micromaps: the separable ray-tracing capability | vocabulary, `core` |
-| `scene` | `harmonia/scene` | Scene loader, materials, textures, meshes, lights, IBL probe, deformation pass | vocabulary, `utils`, `core` |
+| `scene_reader` | `harmonia/scene_reader` | The reader port of the scene description interface: `ISceneReader` (files to `aether::types`) and `ISceneEvaluation` (a description and a time to the state of that instant), with `AetherSceneReader` as the implementation over Aether's reader layer | none in the include graph (`harmonia::vocab` supplies the include root and the compile options) |
+| `scene` | `harmonia/scene` | Scene loader, materials, textures, meshes, lights, IBL probe, deformation pass | vocabulary, `utils`, `core`, `scene_reader` |
 | `scene_rt` | `harmonia/scene_rt` | Ties a scene to ray tracing: triangle meshes with their BLAS, analytic spheres, TLAS build and refit, emissive triangles | `scene`, `rt`, vocabulary, `core` |
 | `passes` | `harmonia/renderer` | Camera, camera assembly, shared descriptors, RT pipeline helper | vocabulary, `utils`, `core`, `vulkan_init`, `scene` |
 | `passes` | `harmonia/pipeline` | Render-pass interface, accumulation, denoiser and SMS passes | vocabulary, `utils`, `core` |
@@ -887,6 +908,7 @@ flowchart TB
   PRESENTATION["presentation"]@{ row: 2, column: 5 }
   SCENE_RT["scene_rt"]@{ row: 3, column: 4 }
   SCENE["scene"]@{ row: 4, column: 2 }
+  SCENE_READER["scene_reader"]@{ row: 5, column: 2 }
   RT["rt"]@{ row: 4, column: 4 }
 
   APP --> RENDERER
@@ -894,12 +916,13 @@ flowchart TB
   APP --> PRESENTATION
   APP --> SCENE
   RENDERER --> SCENE
+  SCENE --> SCENE_READER
   SCENE_RT --> SCENE
   SCENE_RT --> RT
 
   class APP host
   class RENDERER,PIPELINE,PRESENTATION passes
-  class SCENE_RT,SCENE scene
+  class SCENE_RT,SCENE,SCENE_READER scene
   class RT low
 ```
 
@@ -971,7 +994,8 @@ every entry by the compile rule. What each module computes is in
 
 A scene is built in three phases, each owned by a different module:
 
-1. **Streaming.** `SceneLoader::load()` parses the files through Aether and calls the
+1. **Streaming.** `SceneLoader::load()` parses the files through the reader port (Aether's
+   parsers behind it) and calls the
    `ISceneBuilder` callbacks of the renderer's `Scene`: materials, textures, meshes, micromaps,
    instances, lights, animation, skins and morphs. `addMesh()` creates the geometry object
    (`createTriangleMesh()`) and uploads it; instances are bookkeeping until the build.
@@ -1192,6 +1216,7 @@ layer utils
 layer core
 layer low_level
 layer rt
+layer scene_reader
 layer scene
 layer scene_rt
 layer passes
@@ -1202,6 +1227,7 @@ module harmonia/utils in utils
 module harmonia/core in core
 module harmonia/vulkan_init in low_level
 module harmonia/rt in rt
+module harmonia/scene_reader in scene_reader
 module harmonia/scene in scene
 module harmonia/scene_rt in scene_rt
 module harmonia/renderer in passes
@@ -1216,9 +1242,11 @@ allow harmonia/vulkan_init -> harmonia
 allow harmonia/vulkan_init -> harmonia/core
 allow harmonia/rt -> harmonia
 allow harmonia/rt -> harmonia/core
+
 allow harmonia/scene -> harmonia
 allow harmonia/scene -> harmonia/utils
 allow harmonia/scene -> harmonia/core
+allow harmonia/scene -> harmonia/scene_reader
 allow harmonia/scene_rt -> harmonia/scene
 allow harmonia/scene_rt -> harmonia/rt
 allow harmonia/scene_rt -> harmonia/core

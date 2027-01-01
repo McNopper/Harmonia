@@ -12,14 +12,17 @@
 
 #include "harmonia/scene/Material.hpp"
 #include "harmonia/scene/Texture.hpp"
+#include "harmonia/scene_reader/AetherSceneReader.hpp"
+#include "harmonia/scene_reader/ISceneReader.hpp"
 
 namespace harmonia::scene {
 
 /// Loads an OpenPBR `.materials.toml` material library into GPU-ready Harmonia materials.
 ///
-/// Parsing of the `.materials.toml` TOML format is owned by Aether (`aether::MaterialLibrary`,
-/// producing renderer-agnostic `aether::MaterialDesc`). This class is the GPU-side
-/// half shared by every renderer: it drives the Aether parser, packs each parsed
+/// Parsing of the `.materials.toml` TOML format belongs to the description's reader
+/// (`scene_reader::ISceneReader`, Aether's `aether::MaterialLibrary` behind it by default;
+/// the format is documented on `aether::MaterialLibrary`). This class is the GPU-side
+/// half shared by every renderer: it reads the library through the port, packs each parsed
 /// `MaterialDesc` into a `GpuMaterial` (converting color values from the
 /// material's declared linear input color space to the scene's working color
 /// space), records the per-material texture references, and lets the caller
@@ -113,9 +116,12 @@ class MaterialLibrary {
 
     /// Load material definitions from a .materials.toml file, converting color
     /// values into @p workingSpace. Returns false only if the file cannot be opened.
+    /// `reader` is the port the library is read through; the default is the process-wide
+    /// Aether reader.
     bool load(const std::filesystem::path& path,
               harmonia::utils::ColorSpace::WorkingColorSpace workingSpace =
-                  harmonia::utils::ColorSpace::WorkingColorSpace::LinRec2020);
+                  harmonia::utils::ColorSpace::WorkingColorSpace::LinRec2020,
+              const scene_reader::ISceneReader& reader = scene_reader::aetherSceneReader());
 
     /// Look up a material by name.  Returns std::nullopt if not found.
     [[nodiscard]] std::optional<Material> get(const std::string& name) const;

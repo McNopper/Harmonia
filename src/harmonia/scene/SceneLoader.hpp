@@ -13,13 +13,16 @@
 #include "harmonia/core/CommandPool.hpp"
 #include "harmonia/scene/ISceneBuilder.hpp"
 #include "harmonia/scene/Light.hpp"
+#include "harmonia/scene_reader/AetherSceneReader.hpp"
+#include "harmonia/scene_reader/ISceneReader.hpp"
 #include "harmonia/utils/ColorSpace.hpp"
 
 namespace harmonia::scene {
 
 /// Loads a scene definition file (.scene.toml).
 ///
-/// Parsing is owned by Aether (`aether::SceneParser`); see Aether's
+/// Parsing is the reader's (`scene_reader::ISceneReader`, Aether's `aether::SceneParser`
+/// behind it by default); see Aether's
 /// SceneParser.hpp for the full TOML format reference (material_libraries,
 /// [render] / [camera] / [tonemap] sections with optional `reference` presets,
 /// and the [[mesh]] / [[instance]] instancing model).  SceneLoader resolves the
@@ -106,12 +109,18 @@ class SceneLoader {
     /// `materialMipChain` controls whether declared material textures upload their full
     /// mip chain (true) or level 0 only (false — for material-LOD-off consumers such as
     /// estimator-pure captures). Environment/IBL maps keep their own chain.
-    [[nodiscard]] static std::expected<SceneConfig, VkResult> load(const std::filesystem::path& sceneFile,
-                                                                   const std::filesystem::path& assetsDir,
-                                                                   ISceneBuilder& scene,
-                                                                   const DeviceContext& ctx,
-                                                                   const core::CommandPool& pool,
-                                                                   bool materialMipChain = true);
+    /// `reader` is the import port every file of the scene is read through (the scene text,
+    /// the material libraries, the OBJ and opacity-micromap files, the skin and morph
+    /// bind-time validations); the default is the process-wide Aether reader, so a caller
+    /// that names none is unchanged.
+    [[nodiscard]] static std::expected<SceneConfig, VkResult>
+    load(const std::filesystem::path& sceneFile,
+         const std::filesystem::path& assetsDir,
+         ISceneBuilder& scene,
+         const DeviceContext& ctx,
+         const core::CommandPool& pool,
+         bool materialMipChain = true,
+         const scene_reader::ISceneReader& reader = scene_reader::aetherSceneReader());
 };
 
 /// glTF-order TRS placement from an Aether instance (translation/rotation/scale

@@ -89,6 +89,7 @@ renderers use identically lives here.
 | `src/harmonia/core/` | Buffers, images, command pools, barriers, shader modules, descriptor-buffer writer, host image upload, logger, pipeline binary cache |
 | `src/harmonia/vulkan_init/` | Instance, validation layer, physical-device selection, device creation, capability probes, debug utilities, device-fault reporting |
 | `src/harmonia/rt/` | Acceleration structures, TLAS builder, opacity micromaps |
+| `src/harmonia/scene_reader/` | The reader port of the scene description interface: `ISceneReader` (files to `aether::types`), `ISceneEvaluation` (a description and a time to the evaluated state) and `AetherSceneReader`, their implementation over Aether's reader layer |
 | `src/harmonia/scene/` | Scene loader, material library, textures, meshes, geometry, lights, IBL probe, procedural geometry, deformation pass |
 | `src/harmonia/scene_rt/` | The ray-tracing side of a scene: triangle meshes, analytic spheres, TLAS build, refit and update policy, emissive triangles |
 | `src/harmonia/renderer/` | Camera, camera assembly, shared descriptors, ray-tracing pipeline helper |
@@ -1521,7 +1522,7 @@ as registered.
 
 | Suite | Executable | Cases | Content |
 |-------|------------|-------|---------|
-| Unit | `harmonia_unit_tests` | 275 | CPU only, no Vulkan: color spaces, transfer functions, the ACES transforms and the tone mappers, command-line parsing, camera assembly, scene lights, animation evaluation and the sequence clock, the evaluated camera pose of a scene, math, RNG, environment and emissive sampling, procedural geometry, device-fault file names, pipeline-creation feedback labels, the DDS parser, block counts and mip chains, host image upload, denoising resources, the NRD adapter, texture metadata, the environment bounds, the quiesce backoff and the drain deadline, the host-commit and device-memory guards, the error latch, the machine profile resolver and the thread cap with its OpenImageIO read-back, the warm-entry retry of the pipeline cache and its atomic file write |
+| Unit | `harmonia_unit_tests` | 292 | CPU only, no Vulkan: color spaces, transfer functions, the ACES transforms and the tone mappers, command-line parsing, camera assembly, scene lights, animation evaluation and the sequence clock, the evaluated camera pose of a scene, the reader port against Aether's own parsers, validators and evaluation (one receipt per method, the error texts included) and the routing of a scene's evaluations through an injected evaluation, math, RNG, environment and emissive sampling, procedural geometry, device-fault file names, pipeline-creation feedback labels, the DDS parser, block counts and mip chains, host image upload, denoising resources, the NRD adapter, texture metadata, the environment bounds, the quiesce backoff and the drain deadline, the host-commit and device-memory guards, the error latch, the machine profile resolver and the thread cap with its OpenImageIO read-back, the warm-entry retry of the pipeline cache and its atomic file write |
 | Component | `harmonia_component_tests` | 215 | Vulkan objects, shaders and passes on one shared device context: buffers, images, command pools, accumulation, the denoiser and its DN3 blends, SMS kernels and queue, deformation (morphs, LBS and DQS), the glare pass, the pipeline binary cache and the pipeline binary probe, the subgroup compaction benchmark, the ray reorder probe, the one-shot timeout, host image upload of decoded and DDS textures, TLAS refit, the frame-completion contract, skinning at run time, the photon map, the sampler cache and the texture metadata table, the ACES transform on the GPU, the texture coordinates against the Python oracle, the surface frame and the input maps, the BSDF measurement, thin-wall and parity-batch suites, and the real-shader GPU OpenPBR/AOV/bump-terminator conformance suites (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture` in `tests/component/test_openpbr_conformance.cpp`, `tests/component/test_bsdf_sampler_consistency.cpp`, `tests/component/test_aov_light_pass.cpp`, `tests/component/test_bump_terminator.cpp`, `tests/component/test_rect_light_mis.cpp`, `tests/component/test_thin_smooth_sample.cpp`) |
 | NRD | `harmonia_nrd_component_tests` | 19 | A focused binary with the NRD and denoiser cases of the component suite (`NrdVulkanAdapterFixture`, `NrdGuidePipelineFixture` and five `SceneOutputCopyPass_*` cases), so the stage can be built and tested on its own; its 19 cases are registered twice |
 | Integration | `harmonia_integration_tests` | 47 | Full context creation with a window: context, scene loading (asset paths, presets and stage toggles, the working color space and the full ACES view, matte, skins and morphs), IBL encoding, frame completion in a capture, capture failures, shutter captures, capture glare, the tone curves of a capture |
@@ -1536,9 +1537,9 @@ Test discovery (`gtest_discover_tests`) has `DISCOVERY_TIMEOUT 60` in `tests/CMa
 (CMake's 5 s default failed on a loaded machine), and every suite an explicit `TIMEOUT
 3600`, a scheduling bound far above its workloads.
 
-The last measured full run is of 2027-01-01, taken when 553 tests were registered with
-`-LE analysis`: **552 pass and 1 skips intentionally** (CTest prints
-`100% tests passed out of 553`, exit 0). The one skip is
+The last measured full run is of 2027-01-01, taken when 573 tests were registered with
+`-LE analysis`: **572 pass and 1 skips intentionally** (CTest prints
+`100% tests passed out of 573`, exit 0). The one skip is
 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` in
 `tests/component/test_scene_output_copy_pass_dn3m4.cpp`: it calls `GTEST_SKIP` by design unless
 `HARMONIA_DN3M4_DIR` names a prepared ladder directory, so default `ctest` stays green without

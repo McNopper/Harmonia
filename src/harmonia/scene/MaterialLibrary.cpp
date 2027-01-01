@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <utility>
 
-#include "aether/format/MaterialLibrary.hpp"
 #include "aether/types/MaterialDesc.hpp"
 #include "harmonia/GpuTypes.hpp"
 #include "harmonia/core/Logger.hpp"
@@ -282,15 +281,16 @@ std::span<const MaterialLibrary::TextureRefSlot> MaterialLibrary::textureRefSlot
 }
 
 bool MaterialLibrary::load(const std::filesystem::path& path,
-                           harmonia::utils::ColorSpace::WorkingColorSpace workingSpace) {
-    aether::MaterialLibrary parsed;
-    if (!parsed.load(path)) {
+                           harmonia::utils::ColorSpace::WorkingColorSpace workingSpace,
+                           const scene_reader::ISceneReader& reader) {
+    const auto parsed = reader.readMaterialLibrary(path);
+    if (!parsed) {
         core::Logger::error("MaterialLibrary: cannot open '{}'", path.string());
         return false;
     }
 
     const std::filesystem::path libraryDir = std::filesystem::absolute(path).lexically_normal().parent_path();
-    for (const auto& [name, desc] : parsed.materials()) {
+    for (const auto& [name, desc] : *parsed) {
         MaterialTextureRefs refs;
         refs.base_color = toRef(desc.map_base_color, libraryDir);
         refs.normal = toRef(desc.map_geometry_normal, libraryDir);

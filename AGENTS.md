@@ -145,12 +145,14 @@ renderers are described in
 
 Each directory under `src/harmonia/` is a module with its own namespace, from the bottom
 up: the root vocabulary (`harmonia::`, `DeviceContext` and `GpuTypes`), `utils`, `core`,
-`vulkan_init`, `rt`, `scene`, `scene_rt`, then the siblings `renderer`, `pipeline` and
-`presentation`, and on top `app`. An include goes only to a lower layer and only along
+`vulkan_init`, `rt`, `scene_reader`, `scene`, `scene_rt`, then the siblings `renderer`, `pipeline`
+and `presentation`, and on top `app`. An include goes only to a lower layer and only along
 a declared dependency; headers open the namespace of their module. `rt` is a separable
 capability: `scene` does not depend on it, so a rasterizer can use a scene without ray
-tracing. [ARCHITECTURE.md](ARCHITECTURE.md) holds the contract; a source file of 1000
-lines or more fails the check and is split.
+tracing. `scene_reader` is the reader port of the scene description (`ISceneReader`,
+`ISceneEvaluation`; `AetherSceneReader` over Aether's reader layer): the only module whose
+files include a format library, and never in a header. [ARCHITECTURE.md](ARCHITECTURE.md)
+holds the contract; a source file of 1000 lines or more fails the check and is split.
 
 ## Command-line flags
 

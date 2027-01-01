@@ -10,13 +10,13 @@
 #include <utility>
 #include <vector>
 
-#include "aether/format/SceneAnimator.hpp"
-#include "aether/format/Skinning.hpp"
 #include "harmonia/GpuTypes.hpp"
 #include "harmonia/core/Logger.hpp"
 #include "harmonia/scene/SceneLoader.hpp"
 
 namespace harmonia::scene {
+
+SceneBase::SceneBase(const scene_reader::ISceneEvaluation& evaluation) : m_evaluation(&evaluation) {}
 
 std::uint32_t SceneBase::addMaterial(Material&& mat) {
     m_materials.push_back(mat);
@@ -322,10 +322,10 @@ VkResult SceneBase::stageSkinMatrices(const std::vector<aether::SkinPose>& poses
         std::memcpy(m_skinMatrixScratch.data() + offset, poseIt->skinMatrices.data(), bytes);
         offset += bytes;
         if (stageDq) {
-            // ANI4-DQS: extract the joint dual quaternions from the SAME pose
-            // (shared aether::skinDualQuaternions - CPU reference and staging
-            // are one code path, so the GPU blends identical values).
-            const auto dqs = aether::skinDualQuaternions(poseIt->skinMatrices);
+            // ANI4-DQS: extract the joint dual quaternions from the SAME pose (the evaluation
+            // port's skinDualQuaternions - CPU reference and staging are one code path, so
+            // the GPU blends identical values).
+            const auto dqs = m_evaluation->skinDualQuaternions(poseIt->skinMatrices);
             const std::size_t dqBytes = skin.joints.size() * 8 * sizeof(float);
             if (!dqs || dqs->size() != skin.joints.size() * 8 || dqOffset + dqBytes > m_skinDqScratch.size()) {
                 harmonia::core::Logger::error("SceneBase: DQS extraction failed for skin '{}'", skin.nodeId);
@@ -348,7 +348,7 @@ std::vector<float> SceneBase::evaluateMorphWeights(float seconds) const {
     if (!m_evaluatedAnimation) {
         m_evaluatedAnimation.emplace();
     }
-    return aether::SceneAnimator::evaluateMorphWeights(m_animation.value(), seconds, *m_evaluatedAnimation);
+    return m_evaluation->evaluateMorphWeights(m_animation.value(), seconds, *m_evaluatedAnimation);
 }
 
 VkResult SceneBase::stageMorphWeights(const std::vector<float>& weights) {
@@ -397,7 +397,7 @@ std::vector<aether::SkinPose> SceneBase::evaluateSkins(float seconds) const {
     if (!m_evaluatedAnimation) {
         m_evaluatedAnimation.emplace();
     }
-    return aether::SceneAnimator::evaluateSkins(*m_animation, seconds, *m_evaluatedAnimation);
+    return m_evaluation->evaluateSkins(*m_animation, seconds, *m_evaluatedAnimation);
 }
 
 std::optional<aether::CameraPose> SceneBase::evaluatedCameraPose() const {
@@ -405,21 +405,21 @@ std::optional<aether::CameraPose> SceneBase::evaluatedCameraPose() const {
     if (evaluated == nullptr) {
         return std::nullopt;
     }
-    return aether::SceneAnimator::cameraPoseFromEvaluated(*evaluated);
+    return m_evaluation->cameraPoseFromEvaluated(*evaluated);
 }
 
 void SceneBase::setAnimationTime(float seconds) {
     if (!m_animation) {
         return;
     }
-    // Aether owns the evaluation (ANI1): tracks are sampled and the node
-    // compounding re-run; the renderers only stamp the resolved TRS through the
-    // load-time mapping. The output storage is reused between ticks; a bound
-    // camera and the deformation pass can read this same evaluated scene.
+    // The evaluation is the reader's (ANI1): tracks are sampled and the node
+    // compounding re-run through the scene's evaluation port; the renderers only stamp the
+    // resolved TRS through the load-time mapping. The output storage is reused between ticks; a
+    // bound camera and the deformation pass can read this same evaluated scene.
     if (!m_evaluatedAnimation) {
         m_evaluatedAnimation.emplace();
     }
-    aether::SceneAnimator::evaluate(*m_animation, seconds, *m_evaluatedAnimation);
+    m_evaluation->evaluate(*m_animation, seconds, *m_evaluatedAnimation);
     const auto& evaluated = *m_evaluatedAnimation;
     for (std::size_t i = 0; i < m_instances.size(); ++i) {
         const std::uint32_t descIndex = m_instanceToDesc[i];

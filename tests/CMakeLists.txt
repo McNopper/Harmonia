@@ -19,6 +19,7 @@ add_executable(harmonia_unit_tests
     unit/test_camera_assembly.cpp
     unit/test_scene_lights.cpp
     unit/test_scene_evaluation.cpp
+    unit/test_scene_reader.cpp
     unit/test_dds_image.cpp
     unit/test_host_image_upload.cpp
     unit/test_nrd_adapter.cpp
@@ -40,9 +41,11 @@ target_link_libraries(harmonia_unit_tests
     PRIVATE harmonia::harmonia harmonia::low_level harmonia_project_options GTest::gtest GTest::gtest_main
 )
 
-# The CPU-only DDS parser is pinned to the DirectXTex fixtures of tests/assets/dds.
+# The CPU-only DDS parser is pinned to the DirectXTex fixtures of tests/assets/dds; the reader
+# port's differential receipts (unit/test_scene_reader.cpp) read the Aether fixture assets.
 target_compile_definitions(harmonia_unit_tests
     PRIVATE HARMONIA_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
+            AETHER_ASSETS_DIR="${aether_SOURCE_DIR}/assets"
 )
 
 # Test discovery runs each fresh test executable once (a cold DLL load or a virus scan on

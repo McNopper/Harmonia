@@ -14,11 +14,6 @@
 #include <utility>
 #include <vector>
 
-#include "aether/format/Morphing.hpp"
-#include "aether/format/ObjImporter.hpp"
-#include "aether/format/OmmImporter.hpp"
-#include "aether/format/SceneParser.hpp"
-#include "aether/format/Skinning.hpp"
 #include "aether/types/MeshData.hpp"
 #include "aether/types/OpacityMicromap.hpp"
 #include "harmonia/core/HostMemoryBudget.hpp"
@@ -26,6 +21,7 @@
 #include "harmonia/scene/MaterialLibrary.hpp"
 #include "harmonia/scene/ProceduralGeometry.hpp"
 #include "harmonia/scene/Texture.hpp"
+#include "harmonia/scene_reader/ISceneReader.hpp"
 
 namespace harmonia::scene {
 
@@ -165,7 +161,8 @@ using SceneConfig = SceneLoader::SceneConfig;
 }
 
 /// Everything the scene-load phases share (Extract Class): the resource handles,
-/// the material library, and the cross-phase caches.
+/// the material library, the reader every file is read through, and the
+/// cross-phase caches.
 struct SceneLoadContext {
     const std::filesystem::path& assetsDir = std::filesystem::path{};
     std::filesystem::path sceneDir{};
@@ -173,6 +170,7 @@ struct SceneLoadContext {
     const core::CommandPool& pool;
     ISceneBuilder& scene;
     SceneConfig& cfg;
+    const scene_reader::ISceneReader& reader; ///< the import port (files to aether::types)
     MaterialLibrary lib{};
     std::unordered_map<std::string, std::uint32_t> texCache{}; // resolved path + color space → texture index
     std::unordered_map<std::string, bool> meshAlphaTested{};   // whole-mesh material
@@ -249,13 +247,14 @@ applyWorkingColorSpace(const aether::SceneDesc& desc, const std::filesystem::pat
                                                                   const std::filesystem::path& sceneDir,
                                                                   const std::filesystem::path& assetsDir,
                                                                   SceneConfig& cfg,
-                                                                  MaterialLibrary& lib) {
+                                                                  MaterialLibrary& lib,
+                                                                  const scene_reader::ISceneReader& reader) {
     // Every declared library is part of the scene contract. Continuing with a default material
     // would produce a plausible but incomplete image, so a missing or malformed library aborts
     // before any mesh, instance or capture work is published.
     for (const std::string& mtllib : desc.mtllibs) {
         const std::filesystem::path resolved = resolveAsset(sceneDir, assetsDir, mtllib);
-        if (!lib.load(resolved, cfg.workingColorSpace)) {
+        if (!lib.load(resolved, cfg.workingColorSpace, reader)) {
             core::Logger::error(
                 "SceneLoader: cannot open declared material library '{}' (resolved '{}')", mtllib, resolved.string());
             return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
@@ -445,7 +444,7 @@ resolveMicromaps(SceneLoadContext& c, const aether::MeshDesc& m) {
         const std::string key = ommPath.string();
         const aether::OpacityMicromapData* asset = parsedOmmFiles[key];
         if (asset == nullptr) {
-            auto parsed = aether::OmmImporter::parse(ommPath);
+            auto parsed = c.reader.readOpacityMicromap(ommPath);
             if (!parsed) {
                 core::Logger::error("SceneLoader: cannot parse opacity micromap '{}'", relPath);
                 return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
@@ -482,7 +481,7 @@ importObjectMesh(SceneLoadContext& c, const aether::MeshDesc& m, MicromapGroups&
     if (!hostCommitAboveFloor("mesh '" + m.name + "'")) {
         return std::unexpected(VK_ERROR_OUT_OF_HOST_MEMORY);
     }
-    auto groups = aether::ObjImporter::parse(resolveAsset(c, m.objPath));
+    auto groups = c.reader.readObj(resolveAsset(c, m.objPath));
     if (!groups) {
         core::Logger::error("SceneLoader: cannot open mesh '{}'", m.objPath);
         return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
@@ -740,9 +739,10 @@ std::expected<SceneLoader::SceneConfig, VkResult> SceneLoader::load(const std::f
                                                                     ISceneBuilder& scene,
                                                                     const DeviceContext& ctx,
                                                                     const core::CommandPool& pool,
-                                                                    bool materialMipChain) {
-    // Parsing is owned by Aether — SceneLoader only resolves and uploads.
-    std::optional<aether::SceneDesc> desc = aether::SceneParser::parse(sceneFile);
+                                                                    bool materialMipChain,
+                                                                    const scene_reader::ISceneReader& reader) {
+    // Parsing is the reader's - SceneLoader only resolves and uploads.
+    std::optional<aether::SceneDesc> desc = reader.readScene(sceneFile);
     if (!desc) {
         core::Logger::error("SceneLoader: cannot open '{}'", sceneFile.string());
         return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
@@ -750,13 +750,14 @@ std::expected<SceneLoader::SceneConfig, VkResult> SceneLoader::load(const std::f
 
     SceneConfig cfg{};
     parseRenderStageToggles(sceneFile, cfg);
-    SceneLoadContext c{assetsDir, sceneFile.parent_path(), ctx, pool, scene, cfg};
+    SceneLoadContext c{assetsDir, sceneFile.parent_path(), ctx, pool, scene, cfg, reader};
     c.materialMipChain = materialMipChain;
 
     if (auto workingSpace = applyWorkingColorSpace(*desc, sceneFile, cfg); !workingSpace) {
         return std::unexpected(workingSpace.error());
     }
-    if (auto materials = loadMaterialLibraries(*desc, sceneFile.parent_path(), assetsDir, cfg, c.lib); !materials) {
+    if (auto materials = loadMaterialLibraries(*desc, sceneFile.parent_path(), assetsDir, cfg, c.lib, reader);
+        !materials) {
         return std::unexpected(materials.error());
     }
     // The per-map texture metadata (UV transform, projection) of every loaded material: the scene
@@ -837,7 +838,7 @@ std::expected<SceneLoader::SceneConfig, VkResult> SceneLoader::load(const std::f
             }
         }
         std::string skinError;
-        if (!aether::validateSkinVertexCounts(*desc, meshVertexCounts, &skinError)) {
+        if (!reader.validateSkinVertexCounts(*desc, meshVertexCounts, &skinError)) {
             core::Logger::error("SceneLoader: {}", skinError);
             return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
         }
@@ -878,7 +879,7 @@ std::expected<SceneLoader::SceneConfig, VkResult> SceneLoader::load(const std::f
     // marked dynamic BEFORE build() constructs their BLASes (ALLOW_UPDATE).
     if (!desc->morphs.empty()) {
         std::string morphError;
-        if (!aether::validateMorphVertexCounts(*desc, meshVertexCounts, &morphError)) {
+        if (!reader.validateMorphVertexCounts(*desc, meshVertexCounts, &morphError)) {
             core::Logger::error("SceneLoader: {}", morphError);
             return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
         }
