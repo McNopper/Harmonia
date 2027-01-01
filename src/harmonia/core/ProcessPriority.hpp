@@ -55,7 +55,7 @@ namespace harmonia::core {
 /// process does hold CAP_SYS_NICE), and `restored()` reports whether it actually happened.
 ///
 /// Consequence for callers: this is for a one-shot batch job that exits afterwards --
-/// `app::App::renderOffscreen()` -- or for a process that deliberately stays in the
+/// `app::RenderSession::captureOffscreen()` -- or for a process that deliberately stays in the
 /// background for its whole lifetime: the `shared` machine profile (`core/FrameThrottle.hpp`)
 /// wraps the interactive loop of `app::App::run` in it on purpose, because the user asked
 /// for a window that never competes with the machine. Do NOT wrap it around any other

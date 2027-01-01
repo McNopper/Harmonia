@@ -79,7 +79,7 @@ Both EXR files must be:
   - Same resolution
   - Same working color space (both renderers must use the same [render] preset)
   - Rendered without SSR / SSAO / bloom (Theia: pass --no-postfx; Hyperion has none)
-  - Pre-tonemap: the EXR from harmonia::App::renderOffscreen() is the raw HDR buffer
+  - Pre-tonemap: the EXR from harmonia::app::RenderSession::captureOffscreen() is the raw HDR buffer
 
 METRICS
 -------

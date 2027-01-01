@@ -9,7 +9,9 @@ section that explains it.
 Harmonia is the shared Vulkan library under the two path tracers of the family.
 Hyperion is the offline path tracer whose renders are the ground truth; Theia is the
 real-time path tracer that must converge to the same image. Both applications are thin
-subclasses of `harmonia::app::App` that inject an `IRenderer`.
+subclasses of `harmonia::app::App` that inject an `IRenderer`. `App` is the window host; the
+frame orchestration is `harmonia::app::RenderSession`, which `App` drives with itself as the
+client (`ISessionClient`) and which a host without a window drives directly.
 
 ```mermaid
 ---
@@ -78,9 +80,10 @@ renderers are described in
 - **GPU-driven.** Dispatch and draw counts are GPU-resident. The host reads back only
   the completion and error status of a frame, through `IFrameCompletion`. Work that
   needs several submissions is published only when it is complete.
-- **One animation clock.** `App::animationClock` supplies animation time and its change
-  key to scene state, deformation, TLAS updates and the scripted camera. Consumers do
-  not derive time on their own.
+- **One animation clock.** `RenderSession::animationClock` (reached by a renderer through
+  `App::animationClock`) supplies animation time and its change key to scene state,
+  deformation, TLAS updates and the scripted camera. Consumers do not derive time on
+  their own.
 - **Camera assembly is shared.** `harmonia::renderer::CameraAssembly` interprets the
   scene camera for both renderers, and `SceneLoader` refuses a scene without a camera
   placement. No renderer keeps a private default view or a private fallback value.

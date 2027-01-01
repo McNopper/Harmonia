@@ -161,9 +161,10 @@ own release commit.
 A running renderer is one process: `theia.exe` or `hyperion.exe`. The executable is `main.cpp`
 plus the `demo` library, the renderer libraries and Harmonia. At run time the process owns:
 
-- one SDL window (hidden when `--output` selects a capture);
+- one SDL window (hidden when `--output` selects a capture); a headless host that drives a
+  `RenderSession` without a window owns none and makes no SDL call;
 - one Vulkan 1.4 instance and device with the validation layers, one VMA allocator, one timeline
-  semaphore and two frame slots;
+  semaphore and two frame slots - the session's, the same for a window host and a headless one;
 - the assets, found through the assets directory that CMake baked in from the fetched copy of
   Aether (`AETHER_ASSETS_DIR` becomes `THEIA_ASSETS_DIR` or `HYPERION_ASSETS_DIR`);
 - the shader binaries, found through `HARMONIA_SHADER_DIR` and `THEIA_SHADER_DIR` or
@@ -302,9 +303,17 @@ Three facts explain the shape:
 
 #### The host and its renderers
 
-Harmonia's application host `harmonia::app::App` owns everything both renderers share at run
-time. A renderer plugs in twice: with an `Application` that is an `App` subclass and implements
-`IRenderer` and `IFrameCompletion`, and with a `Scene` that subclasses `SceneBase` and is returned by the `sceneBuilder()` hook. The diagram is a
+Harmonia's frame orchestration lives in `harmonia::app::RenderSession`, and it needs no
+window: the context, the command pool, the descriptors, the pipeline-binary cache, the HDR and
+denoised images, the frame slots, the scene load with its guards, the scene stages, the
+completion drain, the capture with its export and the one animation clock are the session's.
+`harmonia::app::App` is the window host: it owns the SDL window, the swapchain, the display
+tone mapper, the overlay and the present path, creates a session with its window and drives it
+through the session's public API. A renderer plugs in three times: with an `Application` that
+is an `App` subclass and implements `IRenderer` and `IFrameCompletion`, with a `Scene` that
+subclasses `SceneBase` and is returned by the `sceneBuilder()` hook, and - through the hooks of
+`App`, which are the `ISessionClient` interface - as the client of the session. A host without
+a window implements `ISessionClient` itself and drives the session directly. The diagram is a
 UML class diagram: the solid arrow points to the base class, the dashed arrow realizes an
 interface, and `*` marks a pure virtual member.
 
@@ -323,6 +332,12 @@ config:
       HApp:
         row: 1
         column: 3
+      Session:
+        row: 2
+        column: 2
+      ISessionClient:
+        row: 3
+        column: 2
       IRenderer:
         row: 2
         column: 1
@@ -349,6 +364,19 @@ classDiagram
     +onInitialize() +onSceneLoaded()
     +onBeforeSceneStages() +onSceneFrameReady()
     +offscreenFrameCount() +onUpdate() +onEvent()
+  }
+  class Session["harmonia::app::RenderSession"] {
+    +create(desc, config, client)
+    +loadScene(path) +iblProbe()
+    +renderSceneReferred()
+    +captureOffscreen() +saveExr(path)
+    +animationClock(fps) +frameSync()
+  }
+  class ISessionClient["ISessionClient"] {
+    +renderer()* +sceneBuilder()*
+    +onInitialize()* +onSceneLoaded()*
+    +onBeforeSceneStages() +onSceneFrameReady()
+    +offscreenFrameCount()*
   }
   class IRenderer["IRenderer"] {
     +record(cmd, target)*
@@ -380,6 +408,9 @@ classDiagram
   class HScene["hyperion::Scene<br/>index buffers, BLAS, TLAS"]
   App <|-- TApp
   App <|-- HApp
+  ISessionClient <|.. App
+  App *-- Session : creates and drives
+  Session o--> ISessionClient : client
   SceneBase <|-- TScene
   SceneBase <|-- HScene
   IRenderer <|.. TApp
@@ -391,14 +422,13 @@ classDiagram
 
 The division of work is fixed:
 
-| The host does | The renderer does |
-|---------------|-------------------|
-| Window, device, swapchain, HDR image, frame slots and timeline | Records one frame into the HDR image and leaves it in `VK_IMAGE_LAYOUT_GENERAL` |
-| Submits, waits, drains the renderer's continuations, rotates the slots | Decides how many submissions a frame needs (`IFrameCompletion`) |
-| Scene stages after the frame is ready: accumulation, denoiser | Renderer-owned stages before them (`onSceneFrameReady`): Theia's motion vectors and TAA |
-| Display stages: lens glare, tone map, overlay, present | Its own GPU scene (`SceneBase` subclass) and its resources on resize |
-| Offscreen capture: EXR and PNG, sequences, budget guards | Reports completion and error status; workgroup counts stay on the GPU |
-| The one animation clock | Applies it (`setAnimationTime`, deformation, TLAS update) |
+| The session does | The window host does | The renderer does |
+|------------------|----------------------|-------------------|
+| Context, command pool, descriptors, pipeline-binary cache, HDR and denoised image, frame slots and timeline | Window, swapchain, display tone mapper, overlay | Records one frame into the HDR image and leaves it in `VK_IMAGE_LAYOUT_GENERAL` |
+| Submits, waits, drains the renderer's continuations, rotates the slots | Acquires, records the display stages, submits and presents the scene output | Decides how many submissions a frame needs (`IFrameCompletion`) |
+| Scene load with its guards, working color space, tonemapper, IBL probe; scene stages after the frame is ready: accumulation, denoiser, lens glare | Display stages: the glare, tone map, overlay, present | Renderer-owned stages before them (`onSceneFrameReady`): Theia's motion vectors and TAA |
+| Capture: EXR and PNG, sequences, budget guards; the one animation clock | Resize (swapchain first), input, the command line (`run()`) | Applies the clock (`setAnimationTime`, deformation, TLAS update) and rebuilds its resources on resize |
+| Reports completion and error status; workgroup counts stay on the GPU | Startup and present telemetry (window age, present timing) | Its own GPU scene (`SceneBase` subclass) |
 
 The hook tables are in [README: Consuming Harmonia](README.md#consuming-harmonia); the interfaces
 themselves are listed under [Static view of the interfaces](#static-view-of-the-interfaces).
@@ -488,16 +518,35 @@ well. The three places the seam was open are closed or decided:
 
 **Render interface (hosts to engine).** Everything the engine can do must be reachable without a
 window: create a device, build a scene from a description, render frames for a camera and a time,
-read the result back. Today `App` is the only host; it owns the window and the frame
-orchestration (`loadScene`, `renderSceneReferred`, `renderOffscreen`, `mainLoop`), and the
-command-line capture runs through it with a hidden window. The contracts a host uses are the
-`App` hooks, `IRenderer`, `IFrameCompletion` and `ISceneBuilder`. A Hydra render delegate or an
-ANARI device would be another host driving the same contracts: the delegate maps its prims to
-`ISceneBuilder` and its frames to `IRenderer`, the device does the same for ANARI objects. That
-needs the orchestration without the window: a headless render session (device, scene, renderer,
-stages, frame executor, output) that `App`, the capture and a future host share. It is not built
-today. The rule until then: frame orchestration goes where a session could call it, never into
-the window code, and `App` stays a thin host.
+read the result back. The orchestration is `harmonia::app::RenderSession`
+(`src/harmonia/app/RenderSession.hpp`): created from a `Desc` whose `window` is nullable, it owns
+the context, the command pool, the descriptors, the pipeline-binary cache, the HDR and denoised
+images, the frame slots, the scene load with its guards, the scene stages, the completion drain,
+the capture (`captureOffscreen()`, `saveExr()`) and the one animation clock, and takes the renderer
+side through `ISessionClient` (`src/harmonia/app/ISessionClient.hpp`): the render-related hooks
+`renderer()`, `sceneBuilder()`, `onInitialize()`, `onSceneLoaded()`, `onSceneUnload()`,
+`offscreenFrameCount()`, `sceneFrameCompletion()`, `onBeforeSceneStages()` and
+`onSceneFrameReady()`. Two hosts drive it today. `App` is the window host: it creates a session
+with its window and is the session's client (its hooks implement `ISessionClient`, so Theia's and
+Hyperion's `Application` classes are unchanged), attaches its swapchain and presents the scene
+output through its own display tone mapper; the command-line capture runs through it with a
+hidden window. A headless host implements `ISessionClient` itself and creates the session with no
+window - no SDL call anywhere on the path - and drives `loadScene()`, then `captureOffscreen()`
+or `renderSceneReferred()` frame by frame. That second shape is proven by
+`tests/integration/test_render_session_headless.cpp`: the same client writes the same capture
+through the window host and through the window-less session. A Hydra render delegate or an ANARI
+device would be another such host: the delegate maps its prims to `ISceneBuilder` and its frames
+to `IRenderer` behind an `ISessionClient`, the device does the same for ANARI objects. The rule
+that keeps the seam: frame orchestration goes into the session, never into window code, and `App`
+stays a thin host. The seam is held by `tools/check_seams.py`: `render-interface-window` here (no SDL header
+outside the window host files and the context) and `render-interface-host` in each renderer
+(in each renderer the host header is included by the application class only); `RenderSessionHeadless.*` proves that a
+capture with no window is the window host's capture, pixel for pixel.
+
+| Port | Header | Members |
+|------|--------|---------|
+| `RenderSession` | `src/harmonia/app/RenderSession.hpp` | lifecycle `create(Desc, Config, ISessionClient&)`, `initializeRenderer()`, `attachSwapchain()`, `resize()`, `shutdown()`; scene `loadScene()`, `iblProbe()`; frames `renderSceneReferred()`, `frameSync()`, `sceneOutputImage()`, the reset tokens, `animationClock()`, `sequenceSampleClock()`, `timeSampleOfFrame()`; capture `captureOffscreen()`, `saveExr()`; state `stopRun()`, `running()`, `failed()`, `context()`, `deviceContext()`, `commandPool()`, `descriptors()`, `hdrImage()`, `workingColorSpace()`, `tonemapper()`, `glarePass()` |
+| `ISessionClient` | `src/harmonia/app/ISessionClient.hpp` | pure: `renderer`, `sceneBuilder`, `onInitialize`, `onSceneLoaded`, `offscreenFrameCount`. With a default: `onSceneUnload`, `sceneFrameCompletion`, `onBeforeSceneStages`, `onSceneFrameReady` - the window host `App` implements the interface with the hooks of its own name |
 
 ```mermaid
 ---
@@ -520,30 +569,32 @@ config:
 ---
 architecture-beta
   group hosts[hosts]
-  service app(server)[App with a window<br/>today] in hosts
-  service cli(server)[Command-line capture<br/>today] in hosts
+  service app(server)[App with a window<br/>today: Theia, Hyperion<br/>the client of the session it drives] in hosts
+  service cli(server)[Command-line capture<br/>today, through App with a hidden window] in hosts
+  service headless(server)[Headless host<br/>today: the integration test<br/>no window, no SDL] in hosts
   service hydra(cloud)[Hydra render delegate<br/>future] in hosts
   service anari(cloud)[ANARI device<br/>future] in hosts
   group ri[render interface]
-  service session(server)[Render session<br/>frame orchestration without a window<br/>to extract from App] in ri
-  service api(database)[The contracts<br/>IRenderer, IFrameCompletion<br/>ISceneBuilder, App hooks] in ri
+  service session(server)[Render session<br/>harmonia::app::RenderSession<br/>frame orchestration without a window] in ri
+  service api(database)[The contracts<br/>ISessionClient, IRenderer<br/>IFrameCompletion, ISceneBuilder] in ri
   group core[engine core]
   service scene(server)[Scene<br/>SceneBase, scene_rt] in core
   service renderer(server)[Renderer<br/>Theia or Hyperion] in core
-  service passes(server)[Passes and HDR image<br/>accumulation, denoiser, tone mapper] in core
+  service passes(server)[Passes and HDR image<br/>accumulation, denoiser, glare] in core
   group outputs[outputs]
   service window(server)[Window and swapchain] in outputs
   service files(disk)[EXR and PNG] in outputs
 
   app:R --> L:session
-  cli:R --> L:session
+  cli:R --> L:app
+  headless:R --> L:session
   hydra:R --> L:api
   anari:R --> L:api
-  session:R --> L:renderer
+  session:R --> L:api
   api:R --> L:renderer
   scene:R --> L:renderer
   renderer:R --> L:passes
-  passes:R --> L:window
+  app:R --> L:window
   passes:B --> R:files
 ```
 
@@ -577,7 +628,7 @@ flowchart TB
   IMPORT["ObjImporter, OmmImporter<br/>MeshData, OpacityMicromapData"]@{ row: 3, column: 2 }
   LOADER["SceneLoader through ISceneBuilder<br/>textures (PNG, JPEG, DDS, EXR) via OpenImageIO and the DDS parser<br/>materials, meshes, lights, IBL probe"]@{ row: 3, column: 3 }
   EVAL["SceneAnimator, Skinning, Morphing<br/>evaluated every animation tick"]@{ row: 4, column: 2 }
-  DEFORM["DeformPass, TLAS refit or rebuild<br/>one animation clock in App"]@{ row: 4, column: 3 }
+  DEFORM["DeformPass, TLAS refit or rebuild<br/>one animation clock in RenderSession"]@{ row: 4, column: 3 }
   SCENE["Scene : SceneBase<br/>GPU buffers and images, BLAS per mesh, one TLAS"]@{ row: 4, column: 4 }
   FRAME["the renderer records one frame<br/>into the HDR image (RGBA32F)"]@{ row: 5, column: 4 }
   STAGES["accumulation, denoiser, glare, tone mapper"]@{ row: 5, column: 5 }
@@ -619,15 +670,19 @@ placement, the `[haze]` section) are in [README: Scene loading](README.md#scene-
 #### Start-up
 
 `main.cpp` of a renderer configures the window title, the demo size, the assets directory and the
-default scene, then calls `run()`. The host brings the device up, loads the scene and hands the
-renderer its two chances to create resources: `onInitialize()` before the scene exists and
-`onSceneLoaded()` after it was streamed into the scene builder.
+default scene, then calls `run()`. The window host brings a `RenderSession` up - the session
+creates the device - adds its swapchain and display tone mapper, loads the scene through the
+session and hands the renderer its two chances to create resources: `onInitialize()` before the
+scene exists and `onSceneLoaded()` after it was streamed into the scene builder. A headless host
+does the same without the window: `RenderSession::create()` with no window, `initializeRenderer()`,
+`loadScene()`.
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant main as main.cpp (renderer)
   participant App as harmonia::app::App
+  participant Session as RenderSession
   participant Ctx as vulkan_init::Context
   participant R as IRenderer (Application)
   participant L as SceneLoader
@@ -635,45 +690,52 @@ sequenceDiagram
 
   main->>App: run(Config)
   App->>App: SDL_Init, create the window (hidden with --output)
-  App->>Ctx: create(window)
+  App->>Session: create(Desc with the window, Config, App as the client)
+  Session->>Ctx: create(window)
   Ctx->>Ctx: instance 1.4, validation layer, surface
   Ctx->>Ctx: select the device, probe the capabilities
   Ctx->>Ctx: create device and queues, VMA allocator
-  App->>App: pipeline binary cache, command pool
-  App->>App: swapchain, descriptors, HDR image, tone mapper, frame sync
+  Session->>Session: pipeline binary cache, command pool, descriptors
+  Session->>Session: HDR image, denoised image, frame slots and timeline
+  App->>App: swapchain, attachSwapchain(image count), display tone mapper
   App->>R: onInitialize()
-  App->>R: onSceneUnload()
-  App->>L: load(scene path)
+  App->>Session: loadScene(scene path)
+  Session->>R: onSceneUnload()
+  Session->>L: load(scene path)
   L->>L: Aether parsers: scene, materials, OBJ, OMM
   L->>S: addMaterial, addTexture, addMesh, addInstance, addLight
-  App->>R: onSceneLoaded(sceneConfig)
+  Session->>R: onSceneLoaded(sceneConfig)
   R->>S: build()
   S->>S: buildSceneBuffers, one BLAS per mesh
   S->>S: finishBuild: the TLAS (scene_rt)
   R->>R: renderer-side scene state and passes
-  App->>App: rebuild the stage pipeline
+  Session->>Session: rebuild the scene stages and the glare
+  App->>App: display tone mapper, display stages
   alt --output is set
-    App->>App: renderOffscreen()
+    App->>Session: captureOffscreen()
   else
     App->>App: mainLoop()
   end
 ```
 
 `onSceneUnload()` is called before every load, so the sequence is also the reload path. A scene
-load ends with `rebuildStagePipeline()`, which creates the scene stages for the new scene's
-configuration: accumulation and, when the denoiser is enabled, the denoiser.
+load ends with the session's `rebuildStagePipeline()`, which creates the scene stages for the new
+scene's configuration: accumulation, the denoiser when it is enabled and the lens glare; the
+window host then rebuilds its display stages over them.
 
 #### A frame in the window
 
-The interactive loop `mainLoop()` runs two submissions per frame on one timeline: the render
-submission (the renderer's frame, the renderer's post passes and the scene stages) and the
-display submission (acquire, display stages, present). Two frame slots let the host record frame
+The interactive loop `mainLoop()` of the window host runs two submissions per frame on one
+timeline: the render submission (the session's `renderSceneReferred()`: the renderer's frame, the
+renderer's post passes and the scene stages) and the display submission (the host's
+`presentFrame()`: acquire, display stages, present). Two frame slots let the host record frame
 N+1 while frame N is still on the GPU.
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant App as App (mainLoop)
+  participant App as App (mainLoop, presentFrame)
+  participant Session as RenderSession
   participant R as IRenderer
   participant FC as IFrameCompletion
   participant Q as GPU queues
@@ -681,21 +743,23 @@ sequenceDiagram
 
   App->>App: poll events (onEvent), handle a resize
   App->>App: refresh the memory budget, onUpdate(dt)
-  App->>App: wait for the previous use of this frame slot (2 slots)
-  App->>R: record(renderCmd, target): the HDR image
-  App->>R: onBeforeSceneStages(renderCmd): may split onto async compute
+  App->>Session: renderSceneReferred()
+  Session->>Session: wait for the previous use of this frame slot (2 slots)
+  Session->>R: record(renderCmd, target): the HDR image
+  Session->>R: onBeforeSceneStages(renderCmd): may split onto async compute
   opt a completion adapter exists
-    App->>Q: submit the producer batch, wait on a local timeline
+    Session->>Q: submit the producer batch, wait on a local timeline
     loop until the adapter reports ready
-      App->>FC: ready()
-      App->>FC: recordContinuation(cmd): one bounded batch
-      App->>Q: submit, wait
+      Session->>FC: ready()
+      Session->>FC: recordContinuation(cmd): one bounded batch
+      Session->>Q: submit, wait
     end
   end
-  App->>R: onSceneFrameReady(stagesCmd): renderer post passes
-  App->>P: record the scene stages (accumulation, denoiser)
-  App->>Q: submit, signal the frame timeline
-  App->>App: mark the slot complete, rotate
+  Session->>R: onSceneFrameReady(stagesCmd): renderer post passes
+  Session->>P: record the scene stages (accumulation, denoiser)
+  Session->>Q: submit, signal the frame timeline
+  Session->>Session: mark the slot complete, rotate
+  Session-->>App: the timeline value of the frame
   opt every --frames-per-flip rendered frames
     App->>P: presentFrame(): acquire a swapchain image
     App->>P: display stages (glare, tone map, overlay)
@@ -712,38 +776,42 @@ passes is the renderer's detailed design ([Theia][theia-arch], [Hyperion][hyperi
 
 #### Offscreen capture
 
-With `--output` the window stays hidden and `renderOffscreen()` replaces the loop. The host
-renders `offscreenFrameCount()` accumulation frames (the renderer decides what that means:
+With `--output` the window stays hidden and `RenderSession::captureOffscreen()` (called by
+`App::run()`) replaces the loop; a headless host calls the same method without a window. The
+session renders `offscreenFrameCount()` accumulation frames (the client decides what that means:
 Hyperion maps `--spp` onto frames, Theia uses `--offscreen-frames`), then writes the files and
-exits. A sequence capture repeats the batch per output frame.
+the host exits. A sequence capture repeats the batch per output frame.
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant main as main.cpp
-  participant App as App (renderOffscreen)
+  participant App as App (run)
+  participant Session as RenderSession (captureOffscreen)
   participant R as IRenderer
   participant Q as GPU queues
   participant F as files (ImageCapture)
 
   main->>App: run(Config) with --output
-  App->>App: validate the capture flags, frameCount = offscreenFrameCount()
-  App->>App: memory budget advisory, guard before the capture
-  App->>R: onInitialize(), scene load, onSceneLoaded()
+  App->>Session: initializeRenderer(), loadScene()
+  App->>Session: captureOffscreen()
+  Session->>Session: validate the capture flags, frameCount = offscreenFrameCount()
+  Session->>Session: memory budget advisory, guard before the capture
   loop frameIndex below frameCount
-    App->>R: record(cmd), completions drained, onSceneFrameReady(cmd)
-    App->>Q: submit the scene stages, signal the timeline
-    App->>Q: wait for the timeline (the frame is complete)
-    App->>App: memory guard, then the throttle sleep of the profile
+    Session->>R: record(cmd), completions drained, onSceneFrameReady(cmd)
+    Session->>Q: submit the scene stages, signal the timeline
+    Session->>Q: wait for the timeline (the frame is complete)
+    Session->>Session: memory guard, then the throttle sleep of the profile
   end
-  App->>App: tone map the HDR image to a capture image
-  App->>F: saveExr: the raw scene-referred estimator image
-  App->>F: optional denoised EXR, AOV EXR, PNG
+  Session->>Session: tone map the HDR image to a capture image
+  Session->>F: saveExr: the raw scene-referred estimator image
+  Session->>F: optional denoised EXR, AOV EXR, PNG
   opt --sequence-frames
-    App->>App: reset the accumulation, advance the animation clock
+    Session->>Session: reset the accumulation, advance the animation clock
   end
+  Session-->>App: exit code 0, or 1 after a failed frame or an exceeded budget
   App->>App: shutdown
-  App-->>main: exit 0, or 1 after a failed frame or an exceeded budget
+  App-->>main: the exit code
 ```
 
 The two-tier output contract holds in every path: the EXR is the raw estimator image and never
@@ -793,10 +861,12 @@ stateDiagram-v2
 ```
 
 The rebuild order of `handleResize()`: recreate the swapchain, wait for the device, reset the
-frame slots, recreate the HDR and denoised images and the tone mapper, rebuild the stage
-pipeline, then let the renderer recreate its resources (`onResize()`), and only then call
-`onResized()`. Pipelines are created lazily by the driver, so a black window at start-up and
-after a resize is normal while they are built.
+frame slots, attach the swapchain's images to the session's frame synchronization, recreate the
+HDR and denoised images (`RenderSession::resizeImages()`), the tone mapper, rebuild the stage
+pipeline and let the renderer recreate its resources (`onResize()`,
+`RenderSession::rebuildForExtent()`), rebuild the display stages over the new glare, and only
+then call `onResized()`. Pipelines are created lazily by the driver, so a black window at
+start-up and after a resize is normal while they are built.
 
 ## Detailed design
 
@@ -880,7 +950,7 @@ each module.
 | `passes` | `harmonia/renderer` | Camera, camera assembly, shared descriptors, RT pipeline helper | vocabulary, `utils`, `core`, `vulkan_init`, `scene` |
 | `passes` | `harmonia/pipeline` | Render-pass interface, accumulation, denoiser and SMS passes | vocabulary, `utils`, `core` |
 | `passes` | `harmonia/presentation` | Swapchain, tone mapper, image capture | vocabulary, `utils`, `core` |
-| `host` | `harmonia/app` | The application host: window, frame loop, capture, frame completion | vocabulary, `utils`, `core`, `vulkan_init`, `rt`, `scene`, `renderer`, `pipeline`, `presentation` |
+| `host` | `harmonia/app` | The window host `App` (window, swapchain, display stages, present path, the command line) and the headless `RenderSession` it drives (context, frame slots, scene load, scene stages, capture, the animation clock), with their contracts `ISessionClient`, `IRenderer` and `IFrameCompletion` | vocabulary, `utils`, `core`, `vulkan_init`, `rt`, `scene`, `renderer`, `pipeline`, `presentation` |
 
 `scene` does not depend on `rt`. Only `scene_rt` joins the two, so a rasterizer can consume a
 scene without any ray-tracing code (the rasterizer-base constraint). The three modules of the
@@ -928,23 +998,26 @@ flowchart TB
 
 ### Static view of the interfaces
 
-Four headers define the seam between the host and a renderer. Everything else in `harmonia::` is
-a service the renderer may use.
+Six headers define the seam between a host and the engine and between the host and a
+renderer. Everything else in `harmonia::` is a service a host or a renderer may use.
 
 | Interface | Header | Members |
 |-----------|--------|---------|
+| `RenderSession` | `src/harmonia/app/RenderSession.hpp` | the frame orchestration without a window ([the two major interfaces](#the-two-major-interfaces)); `Desc` (what the host knows: the window or none, the extent, validation, the GPU priorities, the cache directory, the output color space, a progress callback) and `Config` (the render-related settings, the base of `AppConfig`) |
+| `ISessionClient` | `src/harmonia/app/ISessionClient.hpp` | pure: `renderer`, `sceneBuilder`, `onInitialize`, `onSceneLoaded`, `offscreenFrameCount`. With a default: `onSceneUnload`, `sceneFrameCompletion`, `onBeforeSceneStages`, `onSceneFrameReady` |
 | `IRenderer` | `src/harmonia/app/IRenderer.hpp` | pure: `record`, `onResize`, `name`. Optional: `frameCompletion`, `outputStageMask`, `outputAccessMask`, `gNormalView`, `gDepthView`, `motionVectorView`, `aovBuckets`, `captureDiagnosticError`, `reportCaptureFailure`, `completeCaptureRendererStages`, `endCaptureFrameDiagnostics`, `waitCaptureFrameDiagnostics` |
-| `IFrameCompletion` | `src/harmonia/app/IFrameCompletion.hpp` | `ready`, `recordContinuation`; drained by the host's `drainFrameWork()` |
+| `IFrameCompletion` | `src/harmonia/app/IFrameCompletion.hpp` | `ready`, `recordContinuation`; drained by the session's `drainFrameWork()` |
 | `ISceneBuilder` | `src/harmonia/scene/ISceneBuilder.hpp` | pure: `addMaterial`, `addTexture`, `addMesh`, `addSphereMesh`, `addOpacityMicromap`, `addInstance`. With a default: `addLight`, `attachAnimation`, `markMeshDynamic`, `bindSkinMesh`, `bindMorphMesh` |
 | `SceneBase` | `src/harmonia/scene/SceneBase.hpp` | implements the bookkeeping of `ISceneBuilder`; `build()` orchestrates `buildSceneBuffers()`, one BLAS per mesh and `finishBuild()`; `setAnimationTime`, `refitDynamicBlases`, `addLight` |
 
 The twelve `App` hooks a renderer overrides are listed in
-[README: Consuming Harmonia](README.md#consuming-harmonia). Two facts decide most designs:
+[README: Consuming Harmonia](README.md#consuming-harmonia); the nine render-related ones are the
+`ISessionClient` the session the window host drives calls through. Two facts decide most designs:
 
 - **Guide buffers.** The optional views of `IRenderer` (`gNormalView`, `gDepthView`,
   `motionVectorView`) feed the shared denoiser. A renderer without them gets no denoiser input.
 - **Completion.** A renderer without `frameCompletion()` keeps the one-submission schedule. With
-  it, the host enters the loop of [Dynamic view of the logical frame completion](#dynamic-view-of-the-logical-frame-completion).
+  it, the session enters the loop of [Dynamic view of the logical frame completion](#dynamic-view-of-the-logical-frame-completion).
 
 ### Static view of the GPU resources
 
@@ -952,13 +1025,14 @@ Who creates a resource, who may destroy it, and when.
 
 | Resource | Created and owned by | Lifetime |
 |----------|----------------------|----------|
-| Instance, device, queues, VMA allocator | `vulkan_init::Context` (device state in `DeviceContext`) | the process |
-| Window and surface | `App` (SDL3) | the process; the surface is recreated with the swapchain |
+| Instance, device, queues, VMA allocator | `vulkan_init::Context`, owned by `RenderSession` (device state in `DeviceContext`) | the session |
+| Window | `App` (SDL3) | the process; a headless host has none |
+| Surface | the session's `vulkan_init::Context`, created on the window the host passes | the session |
 | Swapchain and its images | `presentation::Swapchain`, owned by `App` | recreated on resize |
-| HDR image (`RGBA32F`, scene-referred) and denoised image | `App` | recreated on resize |
-| Frame slots: two command buffers per slot, one timeline semaphore, one binary semaphore per swapchain image | `FrameSync` (`src/harmonia/app/FrameSync.hpp`) | the process; reset on resize |
-| Command pool | `App` (`core::CommandPool`); the renderers record into its buffers | the process |
-| Pipeline binary cache | `core::PipelineBinaryCache` in `App`, on by default | the process; entries outlive it on disk |
+| HDR image (`RGBA32F`, scene-referred) and denoised image | `RenderSession` | recreated on resize |
+| Frame slots: two command buffers per slot, one timeline semaphore, one binary semaphore per swapchain image | `FrameSync` (`src/harmonia/app/FrameSync.hpp`), owned by `RenderSession`; the window host attaches its swapchain's images (`attachSwapchain()`) | the session; reset on resize |
+| Command pool | `RenderSession` (`core::CommandPool`); the renderers record into its buffers | the session |
+| Pipeline binary cache | `core::PipelineBinaryCache` in `RenderSession`, on by default | the session; entries outlive it on disk |
 | Textures and the IBL probe | `harmonia::scene` (`Texture`, `IblProbe`) through `SceneLoader` | the loaded scene |
 | Geometry and BLAS per unique mesh, opacity micromaps | `scene_rt::TriangleMesh`, `rt::MicromapBuilder`; created through the scene builder | the loaded scene; N instances share one BLAS |
 | TLAS, emissive-triangle inventory and CDF | the renderer's `Scene` through `scene_rt::TlasBuilder`, `EmissiveBuilder` | the loaded scene; refit or rebuild per animation tick |
@@ -1002,7 +1076,7 @@ A scene is built in three phases, each owned by a different module:
 2. **Build.** The renderer's `onSceneLoaded()` calls `SceneBase::build()`: `buildSceneBuffers()`
    (the renderer-specific layout), one BLAS per unique mesh through the mesh's own build, then
    `finishBuild()`, where `scene_rt` builds the TLAS and the `Scene` stores it.
-3. **Per tick.** The one animation clock in `App` drives `setAnimationTime()`: the deformation
+3. **Per tick.** The one animation clock in `RenderSession` drives `setAnimationTime()`: the deformation
    pass writes the skinned or morphed vertices, `refitDynamicBlases()` refits the BLAS of
    dynamic meshes, and the TLAS is refit or rebuilt (`scene_rt::updateTlas`).
 
@@ -1013,11 +1087,12 @@ ray-tracing code; the acceleration structures are created device-side only.
 
 Some renderer work cannot finish in one GPU submission; specular manifold sampling, for example,
 runs trials whose count is not known in advance. For such work the renderer exposes
-`IFrameCompletion` from the `app` layer. After the host has submitted and waited for the initial
-producer work, it asks the adapter whether the frame is ready. While it is not, the host records
-and submits one bounded continuation at a time. Everything that depends on the frame (the
-renderer's post passes, accumulation, the denoiser, the sample and frame counters and the capture
-export) starts only when the adapter reports that the frame is ready; an error aborts the frame.
+`IFrameCompletion` from the `app` layer. After the session has submitted and waited for the
+initial producer work, it asks the adapter whether the frame is ready. While it is not, the
+session records and submits one bounded continuation at a time. Everything that depends on the
+frame (the renderer's post passes, accumulation, the denoiser, the sample and frame counters and
+the capture export) starts only when the adapter reports that the frame is ready; an error aborts
+the frame.
 
 ```mermaid
 ---
@@ -1053,7 +1128,7 @@ config:
 stateDiagram-v2
   direction TB
   [*] --> Recorded
-  Recorded --> Submitted: host submits the producer work
+  Recorded --> Submitted: the session submits the producer work
   Submitted --> Checking: wait on the timeline
   Checking --> Continuing: adapter not ready
   Continuing --> Submitted: recordContinuation(), one bounded batch
@@ -1065,7 +1140,7 @@ stateDiagram-v2
   state "frame aborted" as Aborted
 ```
 
-The host reads back only status and error codes. Ray and workgroup counts stay on the GPU. A
+The session reads back only status and error codes. Ray and workgroup counts stay on the GPU. A
 renderer without an adapter keeps the one-submission schedule. The completion contract adds no
 module: `app` already uses `core::CommandPool`. The shared renderer layout obtains the required
 push-constant size from `vulkan_init`, whose low-level owner is declared in the contract.
@@ -1093,7 +1168,7 @@ flowchart TB
   H2["memory guards and throttle"]@{ row: 1, column: 2 }
   H3["outcome"]@{ row: 1, column: 3 }
 
-  START["renderOffscreen()<br/>frameCount = offscreenFrameCount()"]@{ row: 2, column: 1 }
+  START["RenderSession::captureOffscreen()<br/>frameCount = offscreenFrameCount()"]@{ row: 2, column: 1 }
   ADV["budget advisory<br/>above 80 percent of a heap budget<br/>or under 1.5 GiB headroom"]@{ row: 2, column: 2 }
   GUARD1["guardExceeded(before capture)<br/>HARMONIA_FAIL_OVER_BUDGET<br/>HARMONIA_MAX_DEVICE_MEMORY_MIB"]@{ row: 3, column: 2 }
   REPORT["memory report<br/>HARMONIA_MEMORY_REPORT=1"]@{ row: 4, column: 2 }
@@ -1151,7 +1226,7 @@ The rules that shape the architecture; the full list with its consequences is in
   renderer's GPU scene layout does not. Nothing in Harmonia includes `theia/` or `hyperion/`.
 - **Two seams.** Formats feed the scene description interface; hosts drive the render interface
   ([the two major interfaces](#the-two-major-interfaces)). No renderer includes a format library,
-  and no frame orchestration lives in window code.
+  and the frame orchestration lives in `RenderSession`, never in window code.
 - **Parameter driven.** Behavior is selected through parameters: feature and ownership bits,
   configuration structures, `HARMONIA_*` environment variables, command-line flags. No
   hard-coded paths, no scene-specific behavior.
@@ -1159,8 +1234,9 @@ The rules that shape the architecture; the full list with its consequences is in
   stages: they do not converge and never touch a capture's EXR. Distance haze is scene transport
   in the estimator. A technique on the converging path must vanish as the sample count grows.
 - **GPU-driven.** Counts stay on the GPU; the host reads back completion and error status only.
-- **One animation clock.** `App::animationClock` supplies animation time to scene state,
-  deformation, TLAS updates and the scripted camera.
+- **One animation clock.** `RenderSession::animationClock` (reached by a renderer through
+  `App::animationClock`) supplies animation time to scene state, deformation, TLAS updates and
+  the scripted camera.
 - **Vulkan core and `KHR`/`EXT` only.** No vendor extension, no fallback for a required feature;
   an optional capability follows the probe-then-enable pattern and is enabled only when its
   absence gives the same image.

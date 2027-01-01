@@ -309,9 +309,6 @@ createDevice(const PhysicalDeviceInfo& info, DeviceContext& ctx, bool memoryPrio
 } // namespace
 
 std::expected<Context, VkResult> Context::create(const Config& config) {
-    if (config.window == nullptr) {
-        return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
-    }
     VkResult result = volkInitialize();
     if (result != VK_SUCCESS) {
         return std::unexpected(result);
@@ -320,13 +317,23 @@ std::expected<Context, VkResult> Context::create(const Config& config) {
     Context context;
     context.m_validationEnabled = validationEnabled(config.enableValidation);
 
-    Uint32 sdlExtensionCount = 0;
-    const char* const* sdlExtensions = SDL_Vulkan_GetInstanceExtensions(&sdlExtensionCount);
-    if (sdlExtensions == nullptr || sdlExtensionCount == 0U) {
-        return std::unexpected(VK_ERROR_EXTENSION_NOT_PRESENT);
+    // The instance extensions of the window host come from SDL (VK_KHR_surface and the
+    // platform's surface extension, named for a surface created on the window). A headless
+    // context has no window, so nothing of SDL is asked: VK_KHR_surface is named directly,
+    // because the device below is created with the same extension list for both hosts
+    // (VK_KHR_swapchain and the present extensions depend on it) and only the platform
+    // surface extension needs a window.
+    std::vector<const char*> extensions;
+    if (config.window != nullptr) {
+        Uint32 sdlExtensionCount = 0;
+        const char* const* sdlExtensions = SDL_Vulkan_GetInstanceExtensions(&sdlExtensionCount);
+        if (sdlExtensions == nullptr || sdlExtensionCount == 0U) {
+            return std::unexpected(VK_ERROR_EXTENSION_NOT_PRESENT);
+        }
+        extensions.assign(sdlExtensions, sdlExtensions + sdlExtensionCount);
+    } else {
+        extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
     }
-
-    std::vector<const char*> extensions(sdlExtensions, sdlExtensions + sdlExtensionCount);
 
     // MOD6: VK_KHR_present_id2/present_wait2 depend on VK_KHR_get_surface_capabilities2
     // (an instance extension SDL does not provide).
@@ -406,9 +413,12 @@ std::expected<Context, VkResult> Context::create(const Config& config) {
         context.m_debugUtils = std::move(*debugUtils);
     }
 
-    result = createSurface(context.m_instance, config.window, context.m_surface);
-    if (result != VK_SUCCESS) {
-        return std::unexpected(result);
+    // A headless context has no surface: the device is selected without a present check.
+    if (config.window != nullptr) {
+        result = createSurface(context.m_instance, config.window, context.m_surface);
+        if (result != VK_SUCCESS) {
+            return std::unexpected(result);
+        }
     }
 
     auto physical = PhysicalDevice::select(context.m_instance, context.m_surface);

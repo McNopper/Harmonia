@@ -51,10 +51,11 @@ struct DeviceContext {
     /// Required by NRD's format-agnostic storage-output shaders.
     bool shaderStorageImageWriteWithoutFormatSupported = false;
 
-    /// VK5: non-owning pointer to the App-owned pipeline-binary cache; null unless
-    /// HARMONIA_PIPELINE_BINARY_CACHE=<dir> was set at startup (opt-in adoption).
-    /// Pipeline-creation sites call core::PipelineBinaryCache::computePipeline /
-    /// graphicsPipeline, which dispatch through this pointer (null = plain path).
+    /// VK5: non-owning pointer to the session-owned pipeline-binary cache (RenderSession;
+    /// on by default at <exe-dir>/pipeline-cache, HARMONIA_PIPELINE_BINARY_CACHE overrides
+    /// the directory or disables it). Pipeline-creation sites call
+    /// core::PipelineBinaryCache::computePipeline / graphicsPipeline, which dispatch
+    /// through this pointer (null = plain path).
     const core::PipelineBinaryCache* pipelineBinaryCache = nullptr;
 
     /// Dedicated async compute queue (COMPUTE but not GRAPHICS).

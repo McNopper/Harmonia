@@ -1,32 +1,18 @@
 // AppPresent.cpp - the interactive display path of App: frame acquire,
 // present barriers/submit, resize handling, and the main loop. Methods
 // of harmonia::app::App split out of App.cpp (TU split, no behavior change).
-#include <algorithm>
-#include <bit>
-#include <charconv>
+// The frames themselves are the session's (RenderSession::renderSceneReferred);
+// this file presents them.
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
-#include <filesystem>
-#include <limits>
-#include <span>
-#include <sstream>
-#include <string>
 #include <string_view>
 #include <thread>
-#include <utility>
 
 #include "harmonia/app/App.hpp"
 #include "harmonia/app/AppDetail.hpp"
 #include "harmonia/core/Barrier.hpp"
 #include "harmonia/core/Logger.hpp"
 #include "harmonia/core/OneShot.hpp"
-#include "harmonia/core/ProcessPriority.hpp"
-#include "harmonia/pipeline/AccumulationPass.hpp"
-#include "harmonia/pipeline/PassContext.hpp"
-#include "harmonia/pipeline/SceneOutputCopyPass.hpp"
-#include "harmonia/presentation/ImageCapture.hpp"
-#include "harmonia/utils/ColorSpace.hpp"
 #include "harmonia/vulkan_init/DeviceFault.hpp"
 
 namespace harmonia::app {
@@ -47,24 +33,25 @@ void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
     if (!imageIndex) {
         return;
     }
+    const FrameSync& sync = m_session->frameSync();
 
-    recordDisplayBarriers(m_frameSync.displayCmd(slot), *imageIndex);
+    recordDisplayBarriers(sync.displayCmd(slot), *imageIndex);
 
     const pipeline::PassContext displayPassContext{
-        .cmd = m_frameSync.displayCmd(slot),
-        .frameIndex = m_frameIndex,
-        .frameSampleIndex = m_frameIndex,
+        .cmd = sync.displayCmd(slot),
+        .frameIndex = m_session->frameIndex(),
+        .frameSampleIndex = m_session->frameIndex(),
         .rngSeed = m_config.rngSeed,
         .deterministicReplay = m_config.deterministicReplay,
         .extent = m_swapchain.extent(),
-        .hdrBuffer = &m_hdrImage,
+        .hdrBuffer = &m_session->hdrImage(),
         .gNormalView = VK_NULL_HANDLE,
         .gDepthView = VK_NULL_HANDLE,
-        .denoised = m_sceneOutputUsesDenoised ? &m_denoisedImage : nullptr,
+        .denoised = m_session->denoisedOutput(),
         .swapchainView = m_swapchain.imageView(*imageIndex),
         .colorSpace = m_swapchain.outputColorSpace(),
-        .tonemapper = m_tonemapper,
-        .workingColorSpace = m_workingColorSpace,
+        .tonemapper = m_session->tonemapper(),
+        .workingColorSpace = m_session->workingColorSpace(),
     };
     for (const auto& pass : m_displayStages) {
         if (pass) {
@@ -83,7 +70,7 @@ void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
                                VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                                VK_ACCESS_2_TRANSFER_WRITE_BIT),
         };
-        core::pipelineBarrier(m_frameSync.displayCmd(slot), toGeneral);
+        core::pipelineBarrier(sync.displayCmd(slot), toGeneral);
         const VkClearColorValue clear{
             .float32 = {0.0F, 0.0F, 0.0F, 1.0F},
         };
@@ -95,7 +82,7 @@ void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
             .layerCount = 1,
         };
         vkCmdClearColorImage(
-            m_frameSync.displayCmd(slot), m_swapchain.image(*imageIndex), VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
+            sync.displayCmd(slot), m_swapchain.image(*imageIndex), VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
         swapchainInGeneral = true;
     }
 
@@ -113,7 +100,7 @@ void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
                                VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                                VK_ACCESS_2_TRANSFER_WRITE_BIT),
         };
-        core::pipelineBarrier(m_frameSync.displayCmd(slot), displayPreBarriers);
+        core::pipelineBarrier(sync.displayCmd(slot), displayPreBarriers);
         swapchainInGeneral = true;
 
         const RenderTarget displayTarget{
@@ -121,9 +108,9 @@ void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
             .view = m_swapchain.imageView(*imageIndex),
             .extent = m_swapchain.extent(),
             .colorSpace = m_swapchain.outputColorSpace(),
-            .workingColorSpace = m_workingColorSpace,
+            .workingColorSpace = m_session->workingColorSpace(),
         };
-        m_displayRenderer.record(m_frameSync.displayCmd(slot), displayTarget);
+        m_displayRenderer.record(sync.displayCmd(slot), displayTarget);
     }
 
     const std::array presentBarrier{
@@ -136,7 +123,7 @@ void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
                            VK_PIPELINE_STAGE_2_NONE,
                            0),
     };
-    core::pipelineBarrier(m_frameSync.displayCmd(slot), presentBarrier);
+    core::pipelineBarrier(sync.displayCmd(slot), presentBarrier);
 
     if (submitDisplay(slot, *imageIndex, renderValue) != VK_SUCCESS) {
         // The acquired image stays unpresented and the slot's display value is never
@@ -151,7 +138,8 @@ void App::presentFrame(std::uint32_t slot, std::uint64_t renderValue) {
 std::optional<std::uint32_t> App::acquireFrame(std::uint32_t slot) noexcept {
 
     std::uint32_t imageIndex = 0;
-    VkResult result = m_swapchain.acquireNextImage(m_frameSync.imageAvailable(slot), imageIndex);
+    const FrameSync& sync = m_session->frameSync();
+    VkResult result = m_swapchain.acquireNextImage(sync.imageAvailable(slot), imageIndex);
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         const VkExtent2D extent = windowPixelExtent(m_window);
         handleResize(extent.width, extent.height);
@@ -161,7 +149,7 @@ std::optional<std::uint32_t> App::acquireFrame(std::uint32_t slot) noexcept {
         core::Logger::error("presentation::Swapchain acquire failed: VkResult {}", static_cast<int>(result));
         // VK16: device-lost forensics — diagnosability only, never masks the error.
         if (result == VK_ERROR_DEVICE_LOST) {
-            vulkan_init::reportDeviceFault(m_context.deviceContext());
+            vulkan_init::reportDeviceFault(m_session->deviceContext());
         }
         // Only OUT_OF_DATE is recoverable (a resize). Any other error repeats on every
         // frame while the loop keeps rendering: stop the run with exit code 1.
@@ -169,14 +157,14 @@ std::optional<std::uint32_t> App::acquireFrame(std::uint32_t slot) noexcept {
         return std::nullopt;
     }
 
-    vkResetCommandBuffer(m_frameSync.displayCmd(slot), 0);
+    vkResetCommandBuffer(sync.displayCmd(slot), 0);
     const VkCommandBufferBeginInfo beginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .pNext = nullptr,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         .pInheritanceInfo = nullptr,
     };
-    if (vkBeginCommandBuffer(m_frameSync.displayCmd(slot), &beginInfo) != VK_SUCCESS) {
+    if (vkBeginCommandBuffer(sync.displayCmd(slot), &beginInfo) != VK_SUCCESS) {
         core::Logger::error("Failed to begin display command buffer");
         stopRun();
         return std::nullopt;
@@ -190,15 +178,15 @@ void App::recordDisplayBarriers(VkCommandBuffer cmd, std::uint32_t imageIndex) n
     const VkPipelineStageFlags2 imageAcquireStage =
         hasTonemapStage() ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     const std::array preToneMapBarriers{
-        core::imageBarrier(sceneOutputImage().handle(),
+        core::imageBarrier(m_session->sceneOutputImage().handle(),
                            VK_IMAGE_LAYOUT_GENERAL,
                            VK_IMAGE_LAYOUT_GENERAL,
-                           sceneOutputStageMask(),
-                           sceneOutputAccessMask(),
+                           m_session->sceneOutputStageMask(),
+                           m_session->sceneOutputAccessMask(),
                            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                            VK_ACCESS_2_SHADER_READ_BIT),
         core::imageBarrier(m_swapchain.image(imageIndex),
-                           m_frameSync.swapchainLayout(imageIndex),
+                           m_session->frameSync().swapchainLayout(imageIndex),
                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                            imageAcquireStage,
                            0,
@@ -209,13 +197,14 @@ void App::recordDisplayBarriers(VkCommandBuffer cmd, std::uint32_t imageIndex) n
 }
 
 VkResult App::submitDisplay(std::uint32_t slot, std::uint32_t imageIndex, std::uint64_t renderValue) noexcept {
+    const FrameSync& sync = m_session->frameSync();
 
-    if (vkEndCommandBuffer(m_frameSync.displayCmd(slot)) != VK_SUCCESS) {
+    if (vkEndCommandBuffer(sync.displayCmd(slot)) != VK_SUCCESS) {
         core::Logger::error("Failed to end display command buffer");
         return VK_ERROR_UNKNOWN;
     }
 
-    const std::uint64_t displayValue = m_frameSync.nextSignalValue();
+    const std::uint64_t displayValue = m_session->allocateTimelineValue();
     const VkPipelineStageFlags2 sceneReadyWaitStage =
         hasTonemapStage() ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     const VkPipelineStageFlags2 imageAcquireWaitStage =
@@ -224,7 +213,7 @@ VkResult App::submitDisplay(std::uint32_t slot, std::uint32_t imageIndex, std::u
         {
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .pNext = nullptr,
-            .semaphore = m_frameSync.timeline(),
+            .semaphore = sync.timeline(),
             .value = renderValue,
             .stageMask = sceneReadyWaitStage,
             .deviceIndex = 0,
@@ -232,7 +221,7 @@ VkResult App::submitDisplay(std::uint32_t slot, std::uint32_t imageIndex, std::u
         {
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .pNext = nullptr,
-            .semaphore = m_frameSync.imageAvailable(slot),
+            .semaphore = sync.imageAvailable(slot),
             .value = 0,
             .stageMask = imageAcquireWaitStage,
             .deviceIndex = 0,
@@ -242,7 +231,7 @@ VkResult App::submitDisplay(std::uint32_t slot, std::uint32_t imageIndex, std::u
         {
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .pNext = nullptr,
-            .semaphore = m_frameSync.renderComplete(imageIndex),
+            .semaphore = sync.renderComplete(imageIndex),
             .value = 0,
             .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             .deviceIndex = 0,
@@ -250,36 +239,32 @@ VkResult App::submitDisplay(std::uint32_t slot, std::uint32_t imageIndex, std::u
         {
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .pNext = nullptr,
-            .semaphore = m_frameSync.timeline(),
+            .semaphore = sync.timeline(),
             .value = displayValue,
             .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             .deviceIndex = 0,
         },
     }};
-    const VkResult result = core::submitOneShot(m_context.deviceContext().graphicsQueue,
-                                                m_frameSync.displayCmd(slot),
-                                                VK_NULL_HANDLE,
-                                                0,
-                                                waitInfos,
-                                                signalInfos);
+    const VkResult result = core::submitOneShot(
+        m_session->deviceContext().graphicsQueue, sync.displayCmd(slot), VK_NULL_HANDLE, 0, waitInfos, signalInfos);
     if (result != VK_SUCCESS) {
         core::Logger::error("Display submit failed: VkResult {}", static_cast<int>(result));
         // VK16: device-lost forensics — diagnosability only, never masks the error.
         if (result == VK_ERROR_DEVICE_LOST) {
-            vulkan_init::reportDeviceFault(m_context.deviceContext());
+            vulkan_init::reportDeviceFault(m_session->deviceContext());
         }
         return result;
     }
 
     // This slot must not be reused until display has also completed.
-    m_frameSync.markSlotComplete(slot, displayValue);
+    m_session->markSlotComplete(slot, displayValue);
     return VK_SUCCESS;
 }
 
 void App::presentAndHandleResize(std::uint32_t imageIndex) noexcept {
-    const VkResult result = m_swapchain.present(m_context.deviceContext().graphicsQueue,
+    const VkResult result = m_swapchain.present(m_session->deviceContext().graphicsQueue,
                                                 imageIndex,
-                                                m_frameSync.renderComplete(imageIndex),
+                                                m_session->frameSync().renderComplete(imageIndex),
                                                 m_presentTimingLog);
     if (!m_firstPresentLogged) {
         m_firstPresentLogged = true;
@@ -288,7 +273,7 @@ void App::presentAndHandleResize(std::uint32_t imageIndex) noexcept {
                            static_cast<int>(result));
     }
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-        m_frameSync.setSwapchainLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        m_session->setSwapchainImageLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         const VkExtent2D extent = windowPixelExtent(m_window);
         handleResize(extent.width, extent.height);
         return;
@@ -300,7 +285,7 @@ void App::presentAndHandleResize(std::uint32_t imageIndex) noexcept {
         // to release the still-acquired image and retire the old swapchain.
         core::Logger::warn("Present timing queue full; draining records and rebuilding the swapchain");
         static_cast<void>(m_swapchain.pollPresentTiming());
-        m_frameSync.setSwapchainLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        m_session->setSwapchainImageLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         const VkExtent2D extent = windowPixelExtent(m_window);
         handleResize(extent.width, extent.height);
         return;
@@ -309,16 +294,16 @@ void App::presentAndHandleResize(std::uint32_t imageIndex) noexcept {
         core::Logger::error("Present failed: VkResult {}", static_cast<int>(result));
         // VK16: device-lost forensics — diagnosability only, never masks the error.
         if (result == VK_ERROR_DEVICE_LOST) {
-            vulkan_init::reportDeviceFault(m_context.deviceContext());
+            vulkan_init::reportDeviceFault(m_session->deviceContext());
         }
         // Only OUT_OF_DATE and SUBOPTIMAL are recoverable (a resize). Any other error
         // repeats on every frame while the loop keeps rendering without presenting:
         // stop the run with exit code 1.
-        m_frameSync.setSwapchainLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        m_session->setSwapchainImageLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         stopRun();
         return;
     }
-    m_frameSync.setSwapchainLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    m_session->setSwapchainImageLayout(imageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
     // VK18: drain past-presentation timings into rolling cadence statistics.
     // Telemetry only — no pacing, ownership or dispatch decision reads these values.
@@ -356,16 +341,16 @@ int App::mainLoop() {
     core::Logger::info("Interactive render loop");
     std::uint64_t lastTick = SDL_GetTicksNS();
 
-    while (m_running) {
+    while (m_session->running()) {
         SDL_Event event{};
-        while (m_running && SDL_PollEvent(&event)) {
+        while (m_session->running() && SDL_PollEvent(&event)) {
             if (onEvent(event)) {
                 continue;
             }
             if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
                 core::Logger::info("Interactive quit requested: {}",
                                    event.type == SDL_EVENT_QUIT ? "SDL_EVENT_QUIT" : "Escape");
-                m_running = false;
+                m_session->requestStop();
             } else if (event.type == SDL_EVENT_WINDOW_RESIZED || event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
                        event.type == SDL_EVENT_WINDOW_RESTORED) {
                 // Restoring a minimized window can retain the same SDL pixel size,
@@ -378,17 +363,18 @@ int App::mainLoop() {
 
         // A fatal rebuild must not process another resize or call client code
         // against a swapchain that the failed recreation may have retired.
-        if (!m_running)
+        if (!m_session->running())
             break;
 
         const std::uint64_t now = SDL_GetTicksNS();
         const float dtSeconds = static_cast<float>(now - lastTick) * 1e-9F;
         lastTick = now;
-        deviceContext().refreshMemoryBudget(m_frameIndex);
+        deviceContext().refreshMemoryBudget(m_session->frameIndex());
         onUpdate(dtSeconds);
 
         const VkExtent2D currentWindowExtent = windowPixelExtent(m_window);
-        if (!m_running || m_windowSuspended || currentWindowExtent.width == 0U || currentWindowExtent.height == 0U) {
+        if (!m_session->running() || m_windowSuspended || currentWindowExtent.width == 0U ||
+            currentWindowExtent.height == 0U) {
             // A minimized window has no drawable. Keep the previous swapchain
             // intact for the restore/resize event instead of recreating 0×0 images.
             // Sleep rather than yield: a bare yield returns at once when no other
@@ -402,23 +388,23 @@ int App::mainLoop() {
         // The device-memory budget guard and the foreign-pressure warning of the
         // window (HARMONIA_BUDGET_GUARD_SCOPE=always, HARMONIA_FOREIGN_PRESSURE_WARN_MIB):
         // every 30 rendered frames, before the next one is recorded.
-        if (m_frameIndex % kBudgetCheckInterval == 0U) {
-            warnForeignPressure("in the interactive window");
-            if (!enforceBudgetGuard("in the interactive window")) {
+        if (m_session->frameIndex() % kBudgetCheckInterval == 0U) {
+            m_session->warnForeignPressure("in the interactive window");
+            if (!m_session->enforceBudgetGuard("in the interactive window")) {
                 break;
             }
         }
 
         // Save the frame slot before renderSceneReferred advances it.
-        const std::uint32_t slot = m_frameSync.currentSlot();
-        const auto renderValue = renderSceneReferred();
+        const std::uint32_t slot = m_session->frameSync().currentSlot();
+        const auto renderValue = m_session->renderSceneReferred();
         if (!renderValue) {
             core::Logger::error("Scene-referred frame failed: VkResult {} after {} rendered frames / {} flips",
                                 static_cast<int>(renderValue.error()),
                                 m_pacingRenderedFrames,
                                 m_pacingFlippedFrames);
             if (renderValue.error() == VK_ERROR_DEVICE_LOST) {
-                vulkan_init::reportDeviceFault(m_context.deviceContext());
+                vulkan_init::reportDeviceFault(m_session->deviceContext());
             }
             static_cast<void>(core::waitDeviceQuiescent(deviceContext().device));
             return 1;
@@ -429,7 +415,7 @@ int App::mainLoop() {
         // exactly the classic render-then-present cadence.
         ++m_framesSinceFlip;
         if (m_framesSinceFlip >= std::max(m_config.framesPerFlip, 1U)) {
-            m_framesSinceFlip = 0U;
+            m_framesSinceFlip = 0;
             presentFrame(slot, *renderValue);
             ++m_pacingFlippedFrames;
         }
@@ -443,7 +429,7 @@ int App::mainLoop() {
                                m_pacingFlippedFrames,
                                std::max(m_config.framesPerFlip, 1U));
         }
-        // Courtesy yield, same rationale as renderOffscreen(). `presentFrame` paces this
+        // Courtesy yield, same rationale as the capture loop. `presentFrame` paces this
         // loop under FIFO present, but with MAILBOX/immediate it does not block and the
         // window then pins the CPU exactly like an offscreen capture. Costs ~nothing.
         std::this_thread::yield();
@@ -452,14 +438,14 @@ int App::mainLoop() {
     core::Logger::info("Interactive render loop ended: rendered {} frames, flipped {} flips, stage failure={}",
                        m_pacingRenderedFrames,
                        m_pacingFlippedFrames,
-                       m_stagePipelineFailed);
-    if (core::waitDeviceQuiescent(m_context.deviceContext().device) != VK_SUCCESS)
+                       m_session->failed());
+    if (core::waitDeviceQuiescent(m_session->deviceContext().device) != VK_SUCCESS)
         return 1;
-    return m_stagePipelineFailed ? 1 : 0;
+    return m_session->failed() ? 1 : 0;
 }
 
 void App::handleResize(std::uint32_t w, std::uint32_t h) {
-    if (m_context.deviceContext().device == VK_NULL_HANDLE) {
+    if (m_session->deviceContext().device == VK_NULL_HANDLE) {
         return;
     }
     if (w == 0U || h == 0U) {
@@ -505,28 +491,31 @@ void App::handleResize(std::uint32_t w, std::uint32_t h) {
     }
     if (recreateResult != VK_SUCCESS) {
         core::Logger::error("presentation::Swapchain recreate failed: VkResult {}", static_cast<int>(recreateResult));
-        m_stagePipelineFailed = true;
-        m_running = false;
+        stopRun();
         return;
     }
     const bool resumed = m_windowSuspended;
     m_windowSuspended = false;
 
-    if (core::waitDeviceQuiescent(m_context.deviceContext().device) != VK_SUCCESS) {
-        m_stagePipelineFailed = true;
-        m_running = false;
+    if (core::waitDeviceQuiescent(m_session->deviceContext().device) != VK_SUCCESS) {
+        stopRun();
         return;
     }
 
     // Reset frame command buffers (to INITIAL) + completion values before destroying any
     // resources they reference. (Timeline signal values stay monotonic across a resize.)
-    m_frameSync.resetSlots();
+    m_session->resetFrameSlots();
 
     // Recreate per-image render-complete semaphores + reset layout tracking for the new
     // swapchain image count. The old semaphores are unconsumed here: queued presents
     // completed before their fences fired in recreate() (or the idle above drained
     // everything on the fallback path).
-    m_frameSync.onResize(m_swapchain.imageCount());
+    static_cast<void>(m_session->attachSwapchain(m_swapchain.imageCount()));
+    m_session->setOutputColorSpace(m_swapchain.outputColorSpace());
+
+    // The display stages add the session's glare, which the stage rebuild below replaces:
+    // they go first and come back at the end.
+    m_displayStages.clear();
 
     // Every step below replaces a resource the loop renders with. A step that fails
     // leaves the new extent half-built (a new swapchain against the old HDR image, a
@@ -536,12 +525,10 @@ void App::handleResize(std::uint32_t w, std::uint32_t h) {
         core::Logger::error("Interactive resize to {}×{} could not rebuild {} - stopping the run", w, h, what);
         stopRun();
     };
-    if (!createHdrImage()) {
-        failResize("the HDR image");
-        return;
-    }
-    if (!createDenoisedImage()) {
-        failResize("the denoised image");
+    using ResizeStep = RenderSession::ResizeStep;
+    const ResizeStep images = m_session->resizeImages(m_swapchain.extent());
+    if (images != ResizeStep::None) {
+        failResize(images == ResizeStep::HdrImage ? "the HDR image" : "the denoised image");
         return;
     }
 
@@ -552,20 +539,18 @@ void App::handleResize(std::uint32_t w, std::uint32_t h) {
         failResize("the tone mapper");
         return;
     }
-    ++m_extentEpoch;
-    if (!rebuildStagePipeline()) {
-        failResize("the stage pipeline");
+
+    const ResizeStep pipeline = m_session->rebuildForExtent(m_swapchain.extent());
+    if (pipeline != ResizeStep::None) {
+        failResize(pipeline == ResizeStep::StagePipeline ? "the stage pipeline" : "the renderer's resources");
         return;
     }
+    rebuildDisplayStages();
 
     if (m_config.displayOverlay) {
         m_displayRenderer.onResize(m_swapchain.extent());
     }
 
-    if (!renderer().onResize(m_swapchain.extent())) {
-        failResize("the renderer's resources");
-        return;
-    }
     onResized(m_swapchain.extent());
     if (resumed) {
         core::Logger::info("Interactive window resumed after {} rendered frames", m_pacingRenderedFrames);

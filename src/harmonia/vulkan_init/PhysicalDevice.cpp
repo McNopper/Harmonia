@@ -123,6 +123,12 @@ std::expected<PhysicalDeviceInfo, VkResult> PhysicalDevice::select(VkInstance in
             if ((queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0U) {
                 continue;
             }
+            // A headless context (a null surface) takes the first graphics family; a
+            // window host needs one that can present to its surface.
+            if (surface == VK_NULL_HANDLE) {
+                graphicsFamily = i;
+                break;
+            }
 
             VkBool32 presentSupported = VK_FALSE;
             result = vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupported);

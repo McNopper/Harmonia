@@ -21,6 +21,8 @@ class Context {
         std::string appName = "harmonia";
         std::uint32_t appVersion = VK_MAKE_VERSION(1, 0, 0);
         bool enableValidation = true;
+        /// The window the surface is created on. Null for a headless context: no surface
+        /// and no SDL call; the device is created with the same extension list either way.
         SDL_Window* window = nullptr;
         /// Opt-in VK_EXT_memory_priority + VK_EXT_pageable_device_local_memory (or
         /// HARMONIA_MEMORY_PRIORITY=1 through App). Off by default so device-local

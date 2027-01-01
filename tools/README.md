@@ -443,13 +443,14 @@ parts of the family agree on; the gate turns the major seams of this repository'
 ("Architecture seams") into include rules, so a seam is checked on every build instead of
 remembered. The rules live in the per-repository contract `tools/check_seams.toml` as
 `[[seam]]` tables (`name`, `scope`, `forbidden`, `allowed`, `permitted`); nothing is
-per-repository in the script. In this repository two rules hold, both on seam 1 (the scene
-description interface): the description's reader layer (`Aether/src/aether/format/`, its parsers
+per-repository in the script. In this repository three rules hold. Two are on seam 1 (the scene description interface): the description's reader layer (`Aether/src/aether/format/`, its parsers
 and CPU evaluation) is included by the files of the reader module the contract allow-lists
 (`src/harmonia/scene_reader/`, the implementation of `ISceneReader` and `ISceneEvaluation`) and
 never by a header, so a reader cannot reach a file through an include chain; every other file
 includes the plain-data layer (`Aether/src/aether/types/`) instead. Tests are out of scope: a test
-may include the reader to test it.
+may include the reader to test it. The third is on seam 2 (the render interface): no SDL header outside the
+window host files (`src/harmonia/app/App.hpp`, `src/harmonia/app/AppDetail.hpp`) and the context that creates
+a window's surface (`src/harmonia/vulkan_init/Context.*`) - `RenderSession` and `ISessionClient` are headless.
 
 ```text
 python tools/check_seams.py [--repo DIR] [--contract FILE]

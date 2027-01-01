@@ -62,7 +62,7 @@ renderers. The renderers never depend on each other.
 
 | Area | What it contains |
 |------|-----------------|
-| Application host | `harmonia::app::App`: window, swapchain, HDR render target, tone-map and present loop, scene loading, offscreen capture. A renderer plugs in through `harmonia::app::IRenderer` |
+| Application host | `harmonia::app::RenderSession`: the frame orchestration without a window - device, frame slots, scene loading, the scene stages, the offscreen capture and the one animation clock. `harmonia::app::App`: the window host (SDL window, swapchain, display tone mapper, present loop) that drives a session with itself as the client. A renderer plugs in through `harmonia::app::IRenderer` and the hooks of `harmonia::app::ISessionClient` |
 | Vulkan core | Context and device creation, capability probes, buffers, images, command pools, barriers, shader modules, logging |
 | Shared GPU types | `GpuVertex`, `GpuMaterial`, `GpuLight`, `GpuEmissiveTriangle`, `CameraData`, `PushConstants` and the `Tonemapper` / `LightType` enumerations |
 | Scene | Loader, material library, textures, procedural geometry, IBL probe, lights, per-frame vertex deformation |
@@ -95,7 +95,7 @@ renderers use identically lives here.
 | `src/harmonia/renderer/` | Camera, camera assembly, shared descriptors, ray-tracing pipeline helper |
 | `src/harmonia/pipeline/` | Render-pass interface, accumulation pass, denoiser pass, glare pass, SMS pass |
 | `src/harmonia/presentation/` | Swapchain, tone mapper, image capture |
-| `src/harmonia/app/` | Application host, CLI parser and configuration, offscreen capture, frame synchronization, frame completion |
+| `src/harmonia/app/` | The window host `App`, the headless `RenderSession` and its client interface `ISessionClient`, CLI parser and configuration, offscreen capture, frame synchronization, frame completion, the green-screen renderer |
 | `shaders/` | Shared Slang modules and the entry shaders Harmonia compiles |
 | `tools/` | Comparison, validation and analysis tools, the repository gates (architecture contract, documentation references, Mermaid diagrams, vcpkg advisories) and the Python reference of the texture coordinates (`texture_coordinates_oracle.py`); see [tools/README.md](tools/README.md) |
 | `tests/` | Unit, component and integration tests; the SMS fixtures are in `tests/assets/sms` |
@@ -133,34 +133,40 @@ flowchart TB
     T -->|"offscreen capture"| F
 ```
 
-1. **Start-up** (`App::run`). The host creates an SDL window (hidden when `--output`
-   is set), the Vulkan context with the validation layers on by default, the pipeline
-   binary cache, a command pool, the swapchain, the HDR image (`RGBA32F`, scene-referred
-   linear values in the working color space), the tone mapper and the frame
-   synchronization. It then calls the renderer's `onInitialize()`, loads the scene and
-   starts the offscreen capture or the interactive loop.
-2. **Scene load** (`App::loadScene`). Described under [Scene loading](#scene-loading).
-3. **Render** (`App::renderSceneReferred`). The renderer records its commands into the
+1. **Start-up** (`App::run`). The window host creates an SDL window (hidden when `--output`
+   is set) and a `RenderSession` (`src/harmonia/app/RenderSession.hpp`) with that window and
+   itself as the client. The session creates the Vulkan context with the validation layers
+   on by default, the pipeline binary cache, a command pool, the shared descriptors, the HDR
+   image (`RGBA32F`, scene-referred linear values in the working color space) and the frame
+   slots with their timeline; the host adds the swapchain, the per-image synchronization,
+   the display tone mapper and the display stages. The host then calls the renderer's
+   `onInitialize()`, loads the scene through the session and starts the offscreen capture or
+   the interactive loop. A host without a window creates the session with no window - no SDL
+   call anywhere on that path - and drives the same session directly
+   (`tests/integration/test_render_session_headless.cpp`).
+2. **Scene load** (`App::loadScene` resolves the path, `RenderSession::loadScene` loads it).
+   Described under [Scene loading](#scene-loading).
+3. **Render** (`RenderSession::renderSceneReferred`). The renderer records its commands into the
    HDR image and leaves it in `VK_IMAGE_LAYOUT_GENERAL`. When the renderer needs more
    than one GPU submission for a frame, it provides a frame-completion adapter: the
-   host submits the first part, waits for it and records the continuations until the
+   session submits the first part, waits for it and records the continuations until the
    adapter reports that the frame is ready. Only completion and error status are read
    back; workgroup counts stay on the GPU. A scene with a `[haze]` section has its
     distance haze applied here, by the renderer, to the radiance of every camera ray
     through the shared module `shaders/haze.slang`. Then the scene stages run: accumulation
    (a running average over the frames) and, in the interactive window, the denoiser.
-4. **Present** (`App::presentFrame`). With `--glare` above zero the glare pass computes
-    the lens glare of the frame. The tone mapper converts the denoised image, or the
+4. **Present** (`App::presentFrame`). With `--glare` above zero the glare pass of the session
+    computes the lens glare of the frame. The tone mapper converts the denoised image, or the
     HDR image when the denoiser is off, adds the glare to it and writes the swapchain
     color space; the image is presented. The shared order inside a frame is: renderer,
     scene stages, glare, tone map. A resize recreates the swapchain, the images, the
     passes and the renderer's resources.
-5. **Capture** (`App::renderOffscreen`). Described under
+5. **Capture** (`RenderSession::captureOffscreen`). Described under
    [Offscreen capture](#offscreen-capture).
 
 The same three sequences as diagrams (start-up, a frame in the window, the capture), the
 window lifecycle and the memory and GPU-time guards are in
-[ARCHITECTURE.md](ARCHITECTURE.md#a-frame-in-the-window): the host calls the renderer
+[ARCHITECTURE.md](ARCHITECTURE.md#a-frame-in-the-window): the session calls the renderer
 through `IRenderer`, `IFrameCompletion`, `ISceneBuilder` and `SceneBase`, which are listed under
 [Static view of the interfaces](ARCHITECTURE.md#static-view-of-the-interfaces).
 
@@ -264,10 +270,10 @@ For output frame k, all accumulation frames render the same animation state:
 | Time based (`--capture-every-ms <ms>`) | start + k × ms / 1000 seconds, with start from `--start-seconds` or N / frame rate |
 | With `--shutter <f>` | The accumulation frames of output frame k are shared among `--time-samples` equal parts of the open shutter, the frames of one part running consecutively, each at a jittered time inside its part |
 
-The animation frame rate is the scene's `[animation_clock] fps`. One clock in the host
-(`App::animationClock`) supplies this time and a key that changes whenever the time
-changes. Scene state, vertex deformation, TLAS updates and the scripted camera all read
-the same clock, so they cannot disagree.
+The animation frame rate is the scene's `[animation_clock] fps`. One clock in the session
+(`RenderSession::animationClock`, reached by a renderer through `App::animationClock`) supplies
+this time and a key that changes whenever the time changes. Scene state, vertex deformation,
+TLAS updates and the scripted camera all read the same clock, so they cannot disagree.
 
 The jittered position of a time sample depends on `--rng-seed`, on the output frame and
 on the sample's part of the shutter. Two captures with the same seed, in either
@@ -276,7 +282,7 @@ estimates of the same blur. A shuttered frame is therefore compared between the
 renderers with the same flags and the same seed.
 
 The accumulation frames of one time sample run consecutively: all frames of the first part of
-the shutter, then those of the second, and so on (`App::timeSampleOfFrame`). A part's width in
+the shutter, then those of the second, and so on (`RenderSession::timeSampleOfFrame`). A part's width in
 the exposure is proportional to its accumulation frames; the remainder goes to the first parts.
 An exact division keeps the former equal-width strata and their jittered instants. This weighting
 keeps the estimate unbiased when the counts do not divide; grouping changes only how often the
@@ -1213,7 +1219,7 @@ image. This processing affects only the denoised presentation image, never the r
 pixel radius**, so the structure it destroys scales with render resolution and does **not**
 vanish as samples increase — a denoised image is therefore **not** a converging image. By
 default the denoiser is forced off for offscreen capture (`--output`) and with `--no-postfx`,
-in **both** renderers (`App.cpp`), so those captures are the raw scene-referred estimator
+in **both** renderers (`RenderSession.cpp`), so those captures are the raw scene-referred estimator
 result that parity is measured against. Convergence to the reference comes from accumulation
 alone, not from the filter.
 
@@ -1335,8 +1341,9 @@ At instance level, `VK_KHR_get_surface_capabilities2` is always requested;
 
 Each optional extension is probed and enabled only when the device advertises it and,
 where the row says so, the feature bit is supported. The memory-priority pair is additionally
-opt-in (`Context::Config::memoryPriority = true`, or `HARMONIA_MEMORY_PRIORITY=1` through
-`App`). The flag is a member of `DeviceContext` (`src/harmonia/DeviceContext.hpp`).
+opt-in (`Context::Config::memoryPriority = true`, through `RenderSession::Desc::memoryPriority`,
+or `HARMONIA_MEMORY_PRIORITY=1`, which the window host reads into it). The flag is a member of
+`DeviceContext` (`src/harmonia/DeviceContext.hpp`).
 
 | Extension | Flag | Used for |
 |-----------|------|----------|
@@ -1525,7 +1532,7 @@ as registered.
 | Unit | `harmonia_unit_tests` | 292 | CPU only, no Vulkan: color spaces, transfer functions, the ACES transforms and the tone mappers, command-line parsing, camera assembly, scene lights, animation evaluation and the sequence clock, the evaluated camera pose of a scene, the reader port against Aether's own parsers, validators and evaluation (one receipt per method, the error texts included) and the routing of a scene's evaluations through an injected evaluation, math, RNG, environment and emissive sampling, procedural geometry, device-fault file names, pipeline-creation feedback labels, the DDS parser, block counts and mip chains, host image upload, denoising resources, the NRD adapter, texture metadata, the environment bounds, the quiesce backoff and the drain deadline, the host-commit and device-memory guards, the error latch, the machine profile resolver and the thread cap with its OpenImageIO read-back, the warm-entry retry of the pipeline cache and its atomic file write |
 | Component | `harmonia_component_tests` | 215 | Vulkan objects, shaders and passes on one shared device context: buffers, images, command pools, accumulation, the denoiser and its DN3 blends, SMS kernels and queue, deformation (morphs, LBS and DQS), the glare pass, the pipeline binary cache and the pipeline binary probe, the subgroup compaction benchmark, the ray reorder probe, the one-shot timeout, host image upload of decoded and DDS textures, TLAS refit, the frame-completion contract, skinning at run time, the photon map, the sampler cache and the texture metadata table, the ACES transform on the GPU, the texture coordinates against the Python oracle, the surface frame and the input maps, the BSDF measurement, thin-wall and parity-batch suites, and the real-shader GPU OpenPBR/AOV/bump-terminator conformance suites (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture` in `tests/component/test_openpbr_conformance.cpp`, `tests/component/test_bsdf_sampler_consistency.cpp`, `tests/component/test_aov_light_pass.cpp`, `tests/component/test_bump_terminator.cpp`, `tests/component/test_rect_light_mis.cpp`, `tests/component/test_thin_smooth_sample.cpp`) |
 | NRD | `harmonia_nrd_component_tests` | 19 | A focused binary with the NRD and denoiser cases of the component suite (`NrdVulkanAdapterFixture`, `NrdGuidePipelineFixture` and five `SceneOutputCopyPass_*` cases), so the stage can be built and tested on its own; its 19 cases are registered twice |
-| Integration | `harmonia_integration_tests` | 47 | Full context creation with a window: context, scene loading (asset paths, presets and stage toggles, the working color space and the full ACES view, matte, skins and morphs), IBL encoding, frame completion in a capture, capture failures, shutter captures, capture glare, the tone curves of a capture |
+| Integration | `harmonia_integration_tests` | 49 | Full context creation: context (with a window), scene loading (asset paths, presets and stage toggles, the working color space and the full ACES view, matte, skins and morphs), IBL encoding, frame completion in a capture, capture failures, shutter captures, capture glare, the tone curves of a capture, and the headless render session (a window-less `RenderSession` writes the capture of the window host byte for byte; frames driven directly with the timeline read back) |
 | Analysis (ctest label `analysis`) | scripts | 10 | `test_tidy`, `test_arch`, `test_docs_refs`, `test_seams`, `test_check_seams`, `test_mermaid`, `test_dead`, `test_compare_metrics`, `test_compare_sequences`, `test_texture_coordinates_oracle` |
 
 The component and integration suites skip their tests when no Vulkan device is
@@ -1537,9 +1544,9 @@ Test discovery (`gtest_discover_tests`) has `DISCOVERY_TIMEOUT 60` in `tests/CMa
 (CMake's 5 s default failed on a loaded machine), and every suite an explicit `TIMEOUT
 3600`, a scheduling bound far above its workloads.
 
-The last measured full run is of 2027-01-01, taken when 573 tests were registered with
-`-LE analysis`: **572 pass and 1 skips intentionally** (CTest prints
-`100% tests passed out of 573`, exit 0). The one skip is
+The last measured full run is of 2027-01-01, taken when 575 tests were registered with
+`-LE analysis`: **574 pass and 1 skips intentionally** (CTest prints
+`100% tests passed out of 575`, exit 0). The one skip is
 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` in
 `tests/component/test_scene_output_copy_pass_dn3m4.cpp`: it calls `GTEST_SKIP` by design unless
 `HARMONIA_DN3M4_DIR` names a prepared ladder directory, so default `ctest` stays green without
@@ -1733,6 +1740,20 @@ The renderer implements `harmonia::app::IRenderer`: `record()` writes a scene-re
 linear image into the HDR target, `onResize()` recreates its resources, and the optional
 `gNormalView()`, `gDepthView()` and `motionVectorView()` expose guide buffers to the
 shared denoiser. Harmonia's own `GreenScreenRenderer` is the smallest example.
+
+`App` is the window host of a `RenderSession` (`src/harmonia/app/RenderSession.hpp`), the
+frame orchestration without a window. The nine render-related hooks above - all but
+`onUpdate()`, `onEvent()` and `onResized()` - are the `ISessionClient` interface
+(`src/harmonia/app/ISessionClient.hpp`) through which the session the host drives calls the
+renderer; `AppConfig` extends the session's `Config` with the window's settings. A host
+without a window implements `ISessionClient` itself, creates a session with
+`RenderSession::create(Desc, Config, client)` and a `Desc::window` of `nullptr` - no SDL call
+anywhere on that path - and drives it: `initializeRenderer()`, `loadScene()`, then
+`captureOffscreen()` or `renderSceneReferred()` frame by frame with `saveExr()` for a
+read-back, and `shutdown()` at the end. The client's resources are released after the device
+rested and before the session ends. `tests/integration/test_render_session_headless.cpp`
+is the worked example: the same client writes the same capture through the window host and
+through the window-less session.
 
 Shader binaries are found through the `HARMONIA_SHADER_DIR` compile definition; the
 variable `HARMONIA_SHADER_SOURCE_DIR` holds the path of the shared Slang sources for the

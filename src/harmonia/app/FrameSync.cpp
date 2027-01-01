@@ -87,7 +87,7 @@ void FrameSync::destroy() noexcept {
     m_device = VK_NULL_HANDLE;
 }
 
-void FrameSync::onResize(std::uint32_t swapchainImageCount) noexcept {
+bool FrameSync::onResize(std::uint32_t swapchainImageCount) noexcept {
     m_swapchainLayouts.assign(swapchainImageCount, VK_IMAGE_LAYOUT_UNDEFINED);
     m_renderComplete.clear();
     m_renderComplete.reserve(swapchainImageCount);
@@ -95,10 +95,11 @@ void FrameSync::onResize(std::uint32_t swapchainImageCount) noexcept {
         VkSemaphore sem{};
         if (createBinarySemaphore(m_device, sem) != VK_SUCCESS) {
             core::Logger::error("renderComplete semaphore recreate failed");
-            return;
+            return false;
         }
         m_renderComplete.emplace_back(m_device, sem);
     }
+    return true;
 }
 
 VkResult FrameSync::waitSlotComplete(std::uint32_t slot, std::uint64_t timeoutNs) const noexcept {

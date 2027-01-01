@@ -2,8 +2,8 @@
 #define HARMONIA_APP_APPDETAIL_HPP
 
 // Detail shared between the harmonia::app::App translation units
-// (App.cpp, AppOffscreen.cpp, AppPresent.cpp). Not public API - do not
-// include from outside the app layer.
+// (App.cpp, AppPresent.cpp). Not public API - do not include from outside
+// the app layer.
 
 #include <volk/volk.h>
 

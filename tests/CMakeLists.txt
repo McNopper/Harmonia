@@ -234,6 +234,7 @@ add_executable(harmonia_integration_tests
     integration/test_capture_failures.cpp
     integration/test_capture_shutter.cpp
     integration/test_capture_glare.cpp
+    integration/test_render_session_headless.cpp
 )
 
 target_link_libraries(harmonia_integration_tests

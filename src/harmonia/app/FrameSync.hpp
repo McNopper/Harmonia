@@ -13,12 +13,12 @@
 
 namespace harmonia::app {
 
-/// Frame synchronisation for the App render loop (R8/CH9): owns the double-buffered frame
-/// slots (per-slot command buffers + acquire semaphore + timeline completion value), the
+/// Frame synchronisation for a render session's frame loop (R8/CH9): owns the double-buffered
+/// frame slots (per-slot command buffers + acquire semaphore + timeline completion value), the
 /// per-swapchain-image render-complete semaphores, the shared timeline semaphore, and the
-/// swapchain-image layout tracking. Exposes the timeline/slot/rotation primitives so App's
-/// frame-loop methods (record / acquire / submit / present) delegate the sync mechanics here
-/// and keep only the rendering orchestration.
+/// swapchain-image layout tracking. Exposes the timeline/slot/rotation primitives so the
+/// session's frame-loop methods (record / submit) and the window host's present path (acquire /
+/// submit / present) delegate the sync mechanics here and keep only the rendering orchestration.
 class FrameSync {
   public:
     static constexpr std::uint32_t kFrameSlots = 2;
@@ -31,13 +31,16 @@ class FrameSync {
     FrameSync& operator=(FrameSync&&) noexcept = default;
 
     /// Allocate per-slot command buffers + acquire semaphores, per-image render-complete
-    /// semaphores, and the timeline semaphore. Returns false on allocation failure.
+    /// semaphores, and the timeline semaphore (0 swapchain images for a headless session;
+    /// the window host adds its images with onResize()). Returns false on allocation failure.
     [[nodiscard]] bool create(const DeviceContext& ctx, core::CommandPool& cmdPool, std::uint32_t swapchainImageCount);
     /// Release all owned sync resources. (Command buffers are pool-owned and not freed here.)
     void destroy() noexcept;
     /// Re-create per-image render-complete semaphores for a new swapchain image count and
-    /// reset slot state. Call after vkDeviceWaitIdle() + swapchain recreate.
-    void onResize(std::uint32_t swapchainImageCount) noexcept;
+    /// reset the layout tracking. Call after vkDeviceWaitIdle() + swapchain recreate (the
+    /// window host's `RenderSession::attachSwapchain()`). False, with an error line, when a
+    /// semaphore could not be created.
+    [[nodiscard]] bool onResize(std::uint32_t swapchainImageCount) noexcept;
 
     // ── frame-slot / timeline primitives ─────────────────────────────────────
     [[nodiscard]] std::uint32_t currentSlot() const noexcept { return m_currentFrame; }

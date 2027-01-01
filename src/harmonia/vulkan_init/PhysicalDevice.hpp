@@ -43,6 +43,9 @@ constexpr std::uint32_t kRequiredPushConstantsSize = 256;
 
 class PhysicalDevice {
   public:
+    /// Select the device and its graphics queue family. With a surface, the family must
+    /// present to it; with `VK_NULL_HANDLE` (a headless context) the first graphics
+    /// family is taken and present support is not queried.
     [[nodiscard]] static std::expected<PhysicalDeviceInfo, VkResult> select(VkInstance instance, VkSurfaceKHR surface);
 
   private:

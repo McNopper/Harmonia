@@ -423,12 +423,14 @@ set(HARMONIA_passes_SOURCES
 )
 set(HARMONIA_app_SOURCES
     src/harmonia/app/App.cpp
-    src/harmonia/app/AppOffscreen.cpp
     src/harmonia/app/AppPresent.cpp
     src/harmonia/app/CliParser.cpp
     src/harmonia/app/FrameSync.cpp
-    src/harmonia/app/OffscreenCapture.cpp
     src/harmonia/app/GreenScreenRenderer.cpp
+    src/harmonia/app/OffscreenCapture.cpp
+    src/harmonia/app/RenderSession.cpp
+    src/harmonia/app/RenderSessionCapture.cpp
+    src/harmonia/app/RenderSessionScene.cpp
 )
 
 # Volk — compiled from the Vulkan SDK source.

@@ -23,7 +23,7 @@ enum class EntryAttempt : std::uint8_t {
     Fatal,           ///< a creation that timed out, was poisoned or lost the device: the run ends
 };
 
-/// App-managed explicit pipeline-binary cache (VK_KHR_pipeline_binary — VK5).
+/// Session-managed explicit pipeline-binary cache (VK_KHR_pipeline_binary — VK5).
 ///
 /// Replaces the opaque VkPipelineCache with driver-produced pipeline binaries the
 /// app persists itself: a pipeline is created once with the capture flag, its
@@ -70,9 +70,10 @@ enum class EntryAttempt : std::uint8_t {
 /// pipeline (Theia's GI kernel) is read from these lines, not from wall-clock
 /// anecdotes (PLAN §5.8).
 ///
-/// Opt-in: the App creates the cache when HARMONIA_PIPELINE_BINARY_CACHE=<dir>
-/// is set and the extension is present; DeviceContext::pipelineBinaryCache then
-/// exposes it to the creation sites. Without the env var nothing changes.
+/// On by default: RenderSession::create() opens the cache at <exe-dir>/pipeline-cache
+/// (HARMONIA_PIPELINE_BINARY_CACHE overrides the directory or disables it with `off`),
+/// and DeviceContext::pipelineBinaryCache exposes it to the creation sites when the
+/// extension is present and the cache could be opened.
 class PipelineBinaryCache {
   public:
     /// Opens (or seeds) the cache directory: reconciles the stored global key

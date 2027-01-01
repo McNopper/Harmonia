@@ -15,16 +15,16 @@
 
 namespace harmonia::app {
 
-/// Offscreen (headless --output) capture resources extracted from App (R8/CH9): a fixed
+/// Offscreen (headless --output) capture resources of a render session (R8/CH9): a fixed
 /// 8-bit sRGB capture image and a dedicated SDR presentation::ToneMapper pipeline used to produce a
 /// tone-mapped PNG whose tone curve matches the interactive window. The frame-loop
-/// orchestration and EXR save stay in App.
+/// orchestration and EXR save are the session's (RenderSession).
 class OffscreenCapture {
   public:
-    /// Run the same tone mapper the window uses into the capture image (lazily creating the
+    /// Run the same tone mapper operator the window uses into the capture image (lazily creating the
     /// capture presentation::ToneMapper + capture core::Image). Returns false if the capture pipeline/image
-    /// cannot be created (caller falls back to CPU tonemap). The caller gates this on the
-    /// display tone mapper being available.
+    /// cannot be created (caller falls back to CPU tonemap). The session gates this on the
+    /// tonemapper stage of its configuration, never on a window's display tone mapper.
     [[nodiscard]] bool tonemapToCaptureImage(const DeviceContext& ctx,
                                              const core::CommandPool& cmdPool,
                                              VkExtent2D extent,

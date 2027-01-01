@@ -13,7 +13,7 @@
 
 namespace harmonia::app {
 
-/// Per-frame target a renderer draws into, supplied by the host (App) each
+/// Per-frame target a renderer draws into, supplied by the render session each
 /// frame.
 ///
 /// Scene-referred renderers (Hyperion's path tracer, Theia's forward stack)
@@ -37,7 +37,9 @@ struct RenderTarget {
 /// Minimal renderer interface. Harmonia ships a trivial green-screen default;
 /// Hyperion (offline path tracer) and Theia (real-time forward renderer) plug
 /// in their own implementation, driven by Harmonia's Vulkan context/device,
-/// swapchain, tone mapping and presentation (see harmonia::app::App).
+/// swapchain, tone mapping and presentation (a renderer reaches the frame
+/// orchestration of harmonia::app::RenderSession as the client of a host such
+/// as harmonia::app::App).
 class IRenderer {
   public:
     IRenderer() = default;

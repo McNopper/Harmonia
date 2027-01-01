@@ -18,3 +18,18 @@ allowed = ["src/harmonia/scene_reader/*"]
 name = "description-header"
 scope = ["src/**/*.hpp"]
 forbidden = ["aether/format/"]
+
+# Seam 2 (the render interface), the engine side: the window system belongs to the window host.
+# RenderSession and ISessionClient are headless - no SDL header - so a second host (a render
+# delegate, a device library, a tool) drives the engine without a window. SDL is included by the
+# window host files and by the context, which creates the surface when it is given a window.
+[[seam]]
+name = "render-interface-window"
+scope = ["src/**"]
+forbidden = ["SDL3/"]
+allowed = [
+    "src/harmonia/app/App.hpp",
+    "src/harmonia/app/AppDetail.hpp",
+    "src/harmonia/vulkan_init/Context.hpp",
+    "src/harmonia/vulkan_init/Context.cpp",
+]
