@@ -5,6 +5,11 @@
 
 namespace harmonia::core {
 
+/// HARMONIA_HOST_BUDGET_MIB when it is not set: the measured Playground ceiling, rounded up.
+inline constexpr std::uint64_t kDefaultHostBudgetMiB = 12288ULL;
+/// HARMONIA_HOST_COMMIT_FLOOR_MIB when it is not set.
+inline constexpr std::uint64_t kDefaultHostCommitFloorMiB = 2048ULL;
+
 /// The host (system) memory commit of the machine, as the OS reports it.
 struct HostCommit {
     std::uint64_t availableBytes = 0; ///< commit the system can still satisfy
@@ -27,8 +32,8 @@ struct HostCommit {
 ///   - `refuseOverBudget` (HARMONIA_FAIL_OVER_HOST_BUDGET=1, default off): refuse a load
 ///     that has less than the budget available instead of warning.
 struct HostBudgetPolicy {
-    std::uint64_t budgetBytes = 12288ULL * 1024ULL * 1024ULL;
-    std::uint64_t floorBytes = 2048ULL * 1024ULL * 1024ULL;
+    std::uint64_t budgetBytes = kDefaultHostBudgetMiB * 1024ULL * 1024ULL;
+    std::uint64_t floorBytes = kDefaultHostCommitFloorMiB * 1024ULL * 1024ULL;
     bool refuseOverBudget = false;
 };
 

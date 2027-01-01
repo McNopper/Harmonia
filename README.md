@@ -340,6 +340,54 @@ processes hold. None of them changes an image.
 Both advisories carry the `memory pressure:` prefix: they describe the machine, not the render,
 and a gate can classify them by it.
 
+### Shared machine
+
+Another person, process or agent may work on the same machine while a renderer runs. The
+profile `HARMONIA_GPU_THROTTLE_PROFILE=shared` bundles what a process can do to leave such a
+machine usable. It changes no pixel: priorities, process classes, thread counts and the two
+guards above do not touch the image.
+
+| The profile sets | Effect | Variable that wins over it |
+|------------------|--------|----------------------------|
+| Low GPU priority | `VK_QUEUE_GLOBAL_PRIORITY_LOW`, per-queue priority `0.0` and the below-normal WDDM process class, for the whole process: the window and captures | `HARMONIA_GPU_LOW_PRIORITY` |
+| Below-normal CPU class in the window | The interactive window runs at `BELOW_NORMAL_PRIORITY_CLASS`, as a capture always did; nothing else changes in the loop. There is no variable of its own; `courteous` keeps the window at its normal priority | none |
+| Budget guard everywhere | The scope `always`: captures, the scene load and every 30 frames of the window (armed by `HARMONIA_FAIL_OVER_BUDGET` or `HARMONIA_MAX_DEVICE_MEMORY_MIB`, as before) | `HARMONIA_BUDGET_GUARD_SCOPE` |
+| Foreign-pressure warning on | The `memory pressure:` lines of the device-local heap when other processes leave less than 1536 MiB of its budget | `HARMONIA_FOREIGN_PRESSURE_WARN_MIB` |
+| 80 % duty cycle for captures | As under `courteous`: a capture sleeps after a completed frame, never during one | `HARMONIA_THROTTLE_DUTY_PCT` |
+| Thread cap | `HARMONIA_CPU_THREADS` at its default: half of the machine's logical CPUs, at most 8 | `HARMONIA_CPU_THREADS` |
+| Host-commit warning on | `memory pressure: host commit ...` before a scene load that has less commit than `HARMONIA_HOST_BUDGET_MIB` | `HARMONIA_HOST_BUDGET_MIB` |
+
+Every explicit variable wins over the profile. One INFO line at start-up names the profile and
+the source of every value:
+
+```text
+Machine profile 'shared' (HARMONIA_GPU_THROTTLE_PROFILE): gpu_low_priority=true (profile), cpu_background_class=true (profile), capture_duty_pct=80 (profile), budget_guard_scope=always (profile), foreign_pressure_warn_mib=1536 (default), cpu_threads=8 (default), host_budget_mib=12288 (default)
+```
+
+An explicit value is named where it won, for example `budget_guard_scope=capture
+(HARMONIA_BUDGET_GUARD_SCOPE)`. A variable that is set but not valid keeps the profile's value
+and is reported in one WARNING line per variable and run.
+
+**One GPU job at a time is unchanged.** The profile makes one job courteous; it does not make
+two jobs fit. Two Playground- or Bistro-scale captures never fit on one machine, with or
+without the profile.
+
+**How another agent's load shows up.** The usage the OS reports for a device-local heap is
+everything on it. The `memory pressure:` advisories split it into this process's own part (its
+VMA blocks) and the foreign part (the other processes), at startup, after the scene load and
+every 30 frames of the window:
+
+```text
+memory pressure: device-local heap 0 at startup - own 250 MiB, foreign 9500 MiB (other processes), 1120 MiB of the 10870 MiB OS budget remain; level 1 (pressure)
+```
+
+The levels are pressure (less than `HARMONIA_FOREIGN_PRESSURE_WARN_MIB` of the budget left),
+critical (less than a quarter of it) and exhausted (at the budget). The pre-capture advisory
+carries the same split. A machine short of host commit reports
+`memory pressure: host commit before the scene load`; a foreign CPU or GPU load shows as
+slower work: the window is paced by its present mode, a capture by its duty cycle, and a
+slow driver JIT as a longer pipeline creation, bounded by `HARMONIA_PIPELINE_CREATE_TIMEOUT_S`.
+
 ### Denoiser
 
 These flags tune the shared denoiser. It runs in the interactive window and, when
@@ -409,9 +457,9 @@ reported as an error and the default stays unchanged. `--no-postfx` turns the gl
 | `HARMONIA_TEXTURE_MIP_CHAIN` | Material-texture mip-chain policy: `1` / `on` forces full mip chains, `0` / `off` forces level-0-only. Default: full chains in interactive windows, level-0-only in `--output` captures (where material LOD is off and GI, forward raster, opacity and SMS all sample explicit LOD 0 — mip 0 is bit-identical and ~25 % texture memory is saved). Environment/IBL maps always keep their own chain. Set `1` when forcing material LOD on in a capture (`THEIA_MATERIAL_LOD=1`) |
 | `HARMONIA_FAIL_OVER_BUDGET=1` | Opt-in non-crash budget guard (default off = warn only): if device-local memory usage exceeds the OS `VK_EXT_memory_budget` budget, refuse with exit code 1 and a clear error before submitting frames (and between the frames of a capture, quiescing the device), never exporting a partial image. Where the guard runs is `HARMONIA_BUDGET_GUARD_SCOPE`; see [Memory guards](#memory-guards) |
 | `HARMONIA_MAX_DEVICE_MEMORY_MIB` | Opt-in device-local memory cap in whole MiB (default unset): when exceeded before or during an offscreen capture, abort cleanly with exit code 1 and no partial image, same non-crash path as `HARMONIA_FAIL_OVER_BUDGET`. A value that is not a whole number is reported once and leaves the cap unset |
-| `HARMONIA_BUDGET_GUARD_SCOPE` | Where the device-memory budget guard of `HARMONIA_FAIL_OVER_BUDGET` / `HARMONIA_MAX_DEVICE_MEMORY_MIB` runs: `off` (never), `capture` (default: before and between the frames of an offscreen capture, as before) or `always` (captures, the scene load before and after the renderer set up the scene, and every 30 frames of the interactive window). On a refusal the device is quiesced and the run ends with exit code 1. Any other value is reported once and keeps `capture` |
-| `HARMONIA_FOREIGN_PRESSURE_WARN_MIB` | Device-local budget that other processes must leave to this one, in whole MiB (default `1536`; `0` switches the warning off). A device-local heap with less of its OS budget remaining is reported once per pressure level at startup, after the scene load and every 30 frames of the window, as a `memory pressure:` WARNING with the split of the usage into this process's own part (its VMA blocks) and the foreign part (the other processes on the machine). See [Memory guards](#memory-guards) |
-| `HARMONIA_HOST_BUDGET_MIB` | Host (system) commit a large scene load is expected to need, in whole MiB (default `12288`, the measured Playground ceiling rounded up). Before a scene load, less available commit than this is reported in a `memory pressure:` WARNING and the load continues, or refused with exit code 1 when `HARMONIA_FAIL_OVER_HOST_BUDGET=1`. Windows reads `GlobalMemoryStatusEx`, Linux `/proc/meminfo` |
+| `HARMONIA_BUDGET_GUARD_SCOPE` | Where the device-memory budget guard of `HARMONIA_FAIL_OVER_BUDGET` / `HARMONIA_MAX_DEVICE_MEMORY_MIB` runs: `off` (never), `capture` (default: before and between the frames of an offscreen capture, as before) or `always` (captures, the scene load before and after the renderer set up the scene, and every 30 frames of the interactive window). Unset, the `shared` machine profile gives `always`, otherwise `capture`. On a refusal the device is quiesced and the run ends with exit code 1. Any other value is reported once and keeps the unset value |
+| `HARMONIA_FOREIGN_PRESSURE_WARN_MIB` | Device-local budget that other processes must leave to this one, in whole MiB (default `1536`; `0` switches the warning off; the `shared` machine profile keeps it on). A device-local heap with less of its OS budget remaining is reported once per pressure level at startup, after the scene load and every 30 frames of the window, as a `memory pressure:` WARNING with the split of the usage into this process's own part (its VMA blocks) and the foreign part (the other processes on the machine). See [Memory guards](#memory-guards) |
+| `HARMONIA_HOST_BUDGET_MIB` | Host (system) commit a large scene load is expected to need, in whole MiB (default `12288`, the measured Playground ceiling rounded up; the `shared` machine profile keeps the warning on). Before a scene load, less available commit than this is reported in a `memory pressure:` WARNING and the load continues, or refused with exit code 1 when `HARMONIA_FAIL_OVER_HOST_BUDGET=1`. Windows reads `GlobalMemoryStatusEx`, Linux `/proc/meminfo` |
 | `HARMONIA_HOST_COMMIT_FLOOR_MIB` | Host commit that must stay available, in whole MiB (default `2048`). Under the floor a scene load is refused with exit code 1 before it starts, and stops with exit code 1 before it decodes a texture or imports a mesh, so the load never reaches a failing `std::bad_alloc` |
 | `HARMONIA_FAIL_OVER_HOST_BUDGET=1` | Refuse a scene load that has less host commit available than `HARMONIA_HOST_BUDGET_MIB` (exit code 1) instead of warning. Default off (warn). A load that fails to allocate host memory anyway ends through the renderers' `std::bad_alloc` handler: one `host memory exhausted` ERROR line and exit code 3 (both renderers' READMEs list their exit codes) |
 | `HARMONIA_ONE_SHOT_TIMEOUT_S` | Bound of every one-shot submission (uploads, readbacks, test frames) in seconds (default `60`): a submission that has not completed by then reports `VK_TIMEOUT` and fails its caller instead of blocking the host. The submission stays in flight |
@@ -419,10 +467,11 @@ reported as an error and the default stays unchanged. `--no-postfx` turns the gl
 | `HARMONIA_QUIESCE_TIMEOUT_S` | Bound of the device-quiescence retry in seconds (default `60`): when `vkDeviceWaitIdle` keeps failing with an error other than a device loss, the retry pauses 1 ms, doubling to 100 ms, for at most this long and then returns the last error, which fails the caller like any other unsuccessful quiescence |
 | `HARMONIA_DRAIN_DEADLINE_S` | Bound of one frame's completion drain in seconds (default `60`): a producer that reports neither completion nor an error before the deadline fails its frame with `VK_TIMEOUT` (exit code 1) instead of submitting continuations forever. Both renderers' frame drains are bounded by it; Theia's manifold-sampling frame also by `HARMONIA_SMS_FRAME_DEADLINE_S` |
 | `HARMONIA_SMS_FRAME_DEADLINE_S` | Bound of one Theia manifold-sampling frame in seconds (default `60`): a queue that has not reached Ready by then fails the frame with its diagnostics dumped. Documented with the pass in [Theia's README](https://github.com/McNopper/Theia/blob/main/README.md#specular-manifold-sampling) |
-| `HARMONIA_GPU_THROTTLE_PROFILE` | GPU throttle profile: `server` / `full` / unset = full speed (default: medium global queue priority, per-queue priorities 1.0/0.5, no throttle sleeps); `courteous` / `desktop` = desktop-courteous preset: low global queue priority (core Vulkan 1.4 `VkDeviceQueueGlobalPriorityCreateInfo`, probed per queue family with fallback retry), low per-queue priority (`0.0`), below-normal WDDM process GPU scheduling class on Windows (`D3DKMTSetProcessSchedulingPriorityClass`, restored on exit; CPU `BELOW_NORMAL` stays active as always), and `80%` duty-cycle target for captures (individual knobs below override parts of it). Active global low priority is reported on `DeviceContext::lowQueueGlobalPriority`. Never changes images or frame indices |
-| `HARMONIA_GPU_LOW_PRIORITY` | Override the low-GPU-priority part of the profile: `1` requests `VK_QUEUE_GLOBAL_PRIORITY_LOW` plus per-queue `0.0` and WDDM `BELOW_NORMAL` GPU priority; `0` disables that part even when `HARMONIA_GPU_THROTTLE_PROFILE` is `courteous` |
-| `HARMONIA_THROTTLE_DUTY_PCT` | Offscreen capture GPU duty-cycle percent (`1`–`100`, clamped; non-numeric ignored). Default: `80` under `courteous`/`desktop` profile, `100` (off) otherwise. Below `100` each accumulation frame is observed to completion on its timeline semaphore (true GPU work time measured) and then sleeps `work_ms * (100-duty) / duty` capped by `HARMONIA_THROTTLE_MAX_SLEEP_MS`, giving other applications guaranteed idle windows |
+| `HARMONIA_GPU_THROTTLE_PROFILE` | GPU throttle profile: `server` / `full` / unset = full speed (default: medium global queue priority, per-queue priorities 1.0/0.5, no throttle sleeps); `courteous` / `desktop` = desktop-courteous preset: low global queue priority (core Vulkan 1.4 `VkDeviceQueueGlobalPriorityCreateInfo`, probed per queue family with fallback retry), low per-queue priority (`0.0`), below-normal WDDM process GPU scheduling class on Windows (`D3DKMTSetProcessSchedulingPriorityClass`, restored on exit; CPU `BELOW_NORMAL` stays active as always), and `80%` duty-cycle target for captures (individual knobs below override parts of it); `shared` = the shared-machine profile, the same values plus the below-normal CPU class in the interactive window and the budget guard everywhere, with every explicit variable winning over it: see [Shared machine](#shared-machine). Active global low priority is reported on `DeviceContext::lowQueueGlobalPriority`. Never changes images or frame indices |
+| `HARMONIA_GPU_LOW_PRIORITY` | Override the low-GPU-priority part of the profile: `1` requests `VK_QUEUE_GLOBAL_PRIORITY_LOW` plus per-queue `0.0` and WDDM `BELOW_NORMAL` GPU priority; `0` disables that part even when `HARMONIA_GPU_THROTTLE_PROFILE` is `courteous`, `desktop` or `shared` (one resolved value drives the queue priorities and the WDDM class). Anything else keeps the profile's value and is reported once |
+| `HARMONIA_THROTTLE_DUTY_PCT` | Offscreen capture GPU duty-cycle percent (`1`–`100`, clamped; non-numeric ignored). Default: `80` under the `courteous`/`desktop`/`shared` profile, `100` (off) otherwise. Below `100` each accumulation frame is observed to completion on its timeline semaphore (true GPU work time measured) and then sleeps `work_ms * (100-duty) / duty` capped by `HARMONIA_THROTTLE_MAX_SLEEP_MS`, giving other applications guaranteed idle windows |
 | `HARMONIA_THROTTLE_MAX_SLEEP_MS` | Per-frame maximum throttle sleep in ms (default `100`, clamped to `1`–`2000`) — bounds worst-case idle pause so one slow frame cannot cause a multi-second stall |
+| `HARMONIA_CPU_THREADS` | Worker threads one process of the family may use, a whole number between 1 and 1024. Default `max(1, min(logical CPUs / 2, 8))`: half of the machine and at most eight, so a build or another agent keeps the rest. Applied once at start-up to OpenImageIO's worker threads (`scene::configureImageIoThreads`, read back as `Host threads:` in the log) and the default of `tools/check_tidy.py`; the `shared` machine profile resolves the same cap. A value that is not valid keeps the default and is reported once. Changes no decoded pixel |
 | `HARMONIA_DN3M4_DIR` | Tests only: directory of the denoiser convergence test; see [tools/README.md](tools/README.md) |
 
 Every run logs bounded `startup:` milestones from SDL window creation through scene setup; the interactive path also logs the first present's return and its window age.
@@ -430,7 +479,10 @@ Every run logs bounded `startup:` milestones from SDL window creation through sc
 Every `HARMONIA_*_S` bound above is a finite number of seconds between 1 and 86400, and every
 `HARMONIA_*_MIB` amount a whole number of MiB; an empty, non-numeric, non-finite or out-of-range
 value keeps the documented default and is reported in one WARNING line per variable and run. Each
-variable is read once per process.
+variable is read once per process. The profile and the six variables it interacts with
+(`HARMONIA_GPU_LOW_PRIORITY`, `HARMONIA_THROTTLE_DUTY_PCT`, `HARMONIA_BUDGET_GUARD_SCOPE`,
+`HARMONIA_FOREIGN_PRESSURE_WARN_MIB`, `HARMONIA_CPU_THREADS`, `HARMONIA_HOST_BUDGET_MIB`) are
+resolved together, once, by `core::machineProfile()` (`src/harmonia/core/FrameThrottle.hpp`).
 
 At configure time CMake reads `VULKAN_SDK` (required) and the `win` preset reads
 `VCPKG_ROOT`.
@@ -1355,8 +1407,17 @@ of one small compute pipeline took 90.7 ms; creating it from its saved binary to
   pipelines are captured again on that first run.
 - When the driver returns no usable key for a pipeline type (observed with
   ray-tracing pipelines on driver 621.14), that pipeline is created normally. An entry
-  that cannot be read, or whose binary the driver rejects, is deleted and captured
-  again.
+  that does not parse is deleted and captured again. A driver failure on an entry that
+  parses (`vkCreatePipelineBinariesKHR`, or a creation from the binary that does not
+  succeed) proves nothing about the entry: the same entry is tried once more, and only a
+  second failure deletes it (`EntryRetry`), so one transient driver failure never costs
+  the cached blob and the minutes of driver JIT behind it. A creation that times out or
+  was poisoned keeps the entry and fails as before.
+- A cache file is written completely or not at all: the bytes go to
+  `<file>.<pid>.<serial>.tmp` in the cache directory and that file is renamed over the
+  target (`core::writeFileAtomically`), so two agents that share an executable directory
+  never read a torn entry. The temporary files of interrupted writers are removed with
+  their entries when the global key changes.
 
 ### Acceleration structures
 
@@ -1455,15 +1516,15 @@ ctest --test-dir build -LE analysis            # without the analysis tests
 ```
 
 The four binaries are registered in `tests/CMakeLists.txt`. The counts are the cases of
-the gtest discovery files in `build/tests/` of 2026-12-31; the script tests are counted
+the gtest discovery files in `build/tests/` of 2027-01-01; the script tests are counted
 as registered.
 
 | Suite | Executable | Cases | Content |
 |-------|------------|-------|---------|
-| Unit | `harmonia_unit_tests` | 214 | CPU only, no Vulkan: color spaces, transfer functions, the ACES transforms and the tone mappers, command-line parsing, camera assembly, scene lights, animation evaluation and the sequence clock, math, RNG, environment and emissive sampling, procedural geometry, device-fault file names, pipeline-creation feedback labels, the DDS parser, block counts and mip chains, host image upload, denoising resources, the NRD adapter, texture metadata |
-| Component | `harmonia_component_tests` | 211 | Vulkan objects, shaders and passes on one shared device context: buffers, images, command pools, accumulation, the denoiser and its DN3 blends, SMS kernels and queue, deformation (morphs, LBS and DQS), the glare pass, the pipeline binary cache and the pipeline binary probe, the subgroup compaction benchmark, the ray reorder probe, the one-shot timeout, host image upload of decoded and DDS textures, TLAS refit, the frame-completion contract, skinning at run time, the photon map, the sampler cache and the texture metadata table, the ACES transform on the GPU, the texture coordinates against the Python oracle, the surface frame and the input maps, the BSDF measurement, thin-wall and parity-batch suites, and the real-shader GPU OpenPBR/AOV/bump-terminator conformance suites (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture` in `tests/component/test_openpbr_conformance.cpp`, `tests/component/test_bsdf_sampler_consistency.cpp`, `tests/component/test_aov_light_pass.cpp`, `tests/component/test_bump_terminator.cpp`, `tests/component/test_rect_light_mis.cpp`, `tests/component/test_thin_smooth_sample.cpp`) |
+| Unit | `harmonia_unit_tests` | 272 | CPU only, no Vulkan: color spaces, transfer functions, the ACES transforms and the tone mappers, command-line parsing, camera assembly, scene lights, animation evaluation and the sequence clock, math, RNG, environment and emissive sampling, procedural geometry, device-fault file names, pipeline-creation feedback labels, the DDS parser, block counts and mip chains, host image upload, denoising resources, the NRD adapter, texture metadata, the environment bounds, the quiesce backoff and the drain deadline, the host-commit and device-memory guards, the error latch, the machine profile resolver and the thread cap with its OpenImageIO read-back, the warm-entry retry of the pipeline cache and its atomic file write |
+| Component | `harmonia_component_tests` | 215 | Vulkan objects, shaders and passes on one shared device context: buffers, images, command pools, accumulation, the denoiser and its DN3 blends, SMS kernels and queue, deformation (morphs, LBS and DQS), the glare pass, the pipeline binary cache and the pipeline binary probe, the subgroup compaction benchmark, the ray reorder probe, the one-shot timeout, host image upload of decoded and DDS textures, TLAS refit, the frame-completion contract, skinning at run time, the photon map, the sampler cache and the texture metadata table, the ACES transform on the GPU, the texture coordinates against the Python oracle, the surface frame and the input maps, the BSDF measurement, thin-wall and parity-batch suites, and the real-shader GPU OpenPBR/AOV/bump-terminator conformance suites (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture` in `tests/component/test_openpbr_conformance.cpp`, `tests/component/test_bsdf_sampler_consistency.cpp`, `tests/component/test_aov_light_pass.cpp`, `tests/component/test_bump_terminator.cpp`, `tests/component/test_rect_light_mis.cpp`, `tests/component/test_thin_smooth_sample.cpp`) |
 | NRD | `harmonia_nrd_component_tests` | 19 | A focused binary with the NRD and denoiser cases of the component suite (`NrdVulkanAdapterFixture`, `NrdGuidePipelineFixture` and five `SceneOutputCopyPass_*` cases), so the stage can be built and tested on its own; its 19 cases are registered twice |
-| Integration | `harmonia_integration_tests` | 44 | Full context creation with a window: context, scene loading (asset paths, presets and stage toggles, the working color space and the full ACES view, matte, skins and morphs), IBL encoding, frame completion in a capture, capture failures, shutter captures, capture glare, the tone curves of a capture |
+| Integration | `harmonia_integration_tests` | 47 | Full context creation with a window: context, scene loading (asset paths, presets and stage toggles, the working color space and the full ACES view, matte, skins and morphs), IBL encoding, frame completion in a capture, capture failures, shutter captures, capture glare, the tone curves of a capture |
 | Analysis (ctest label `analysis`) | scripts | 8 | `test_tidy`, `test_arch`, `test_docs_refs`, `test_mermaid`, `test_dead`, `test_compare_metrics`, `test_compare_sequences`, `test_texture_coordinates_oracle` |
 
 The component and integration suites skip their tests when no Vulkan device is
@@ -1471,11 +1532,13 @@ available; a skipped test is not a pass. Every test is registered with `RUN_SERI
 `ctest -j` does not run tests in parallel. That covers one `ctest` call only: run one
 repository's suite at a time, and never together with a render. Validation layers
 (`VK_LAYER_KHRONOS_validation`) are on by default in context creation and test fixtures.
+Test discovery (`gtest_discover_tests`) has `DISCOVERY_TIMEOUT 60` in `tests/CMakeLists.txt`
+(CMake's 5 s default failed on a loaded machine), and every suite an explicit `TIMEOUT
+3600`, a scheduling bound far above its workloads.
 
-The last measured full run is the v1.3.0-pre-alpha baseline of 2026-12-28, taken when
-473 tests were registered: **472 pass and 1 skips intentionally** (CTest prints
-`100% tests passed out of 473`, exit 0). The cases registered since then have no
-recorded full run. The one skip is #229 of that run,
+The last measured full run is of 2027-01-01, taken when 553 tests were registered with
+`-LE analysis`: **552 pass and 1 skips intentionally** (CTest prints
+`100% tests passed out of 553`, exit 0). The one skip is
 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` in
 `tests/component/test_scene_output_copy_pass_dn3m4.cpp`: it calls `GTEST_SKIP` by design unless
 `HARMONIA_DN3M4_DIR` names a prepared ladder directory, so default `ctest` stays green without
@@ -1525,6 +1588,20 @@ cmake --preset win
 cmake --build --preset win
 ctest --preset win
 ```
+
+The preset `win-shared` is `win` with a Ninja job pool: at most 8 compile jobs (`clang-cl`
+and `slangc`) and 2 link jobs, the family's CPU headroom cap
+([`HARMONIA_CPU_THREADS`](#environment-variables)), for a machine other people or agents
+build on. It configures the same `build` tree, so nothing is built twice:
+
+```text
+cmake --preset win-shared
+cmake --build --preset win-shared
+```
+
+The pools stay in the cache of the tree; `cmake --preset win -U CMAKE_JOB_POOLS
+-U CMAKE_JOB_POOL_COMPILE` returns the tree to Ninja's default parallelism. The same preset
+exists in the other four repositories of the family.
 
 ### Linux
 
@@ -1619,9 +1696,12 @@ GPU and run locally.
 
 ### Troubleshooting
 
-When `cmake --build` fails inside the GoogleTest test-discovery step with a 5 second
-timeout on a freshly linked test executable (a cold DLL load or a virus scan on its first
-start), run `cmake --build build` again.
+The test discovery of every suite runs each freshly linked test executable once and has
+`DISCOVERY_TIMEOUT 60` in `tests/CMakeLists.txt`: the 5 s default of CMake failed on a
+loaded machine (a cold DLL load or a virus scan on the first start of the executable).
+When a build still fails in the test-discovery step, run `cmake --build build` again.
+Every suite also carries an explicit `TIMEOUT 3600` in the same file, a scheduling bound far
+above its workloads (the slowest tests measure about 10 s), not a test oracle.
 
 ## Consuming Harmonia
 

@@ -13,6 +13,16 @@
 
 namespace harmonia::core {
 
+/// How one attempt to use a warm cache entry ended.
+enum class EntryAttempt : std::uint8_t {
+    Loaded,          ///< the driver built the binary handles from the entry
+    Missing,         ///< there is no entry: a plain miss
+    Corrupt,         ///< the entry does not parse; our own reader proves it invalid
+    DriverRejected,  ///< vkCreatePipelineBinariesKHR failed on an entry that parses: unproven
+    CompileRequired, ///< the driver refused the cached binary for the pipeline (proven invalid)
+    Fatal,           ///< a creation that timed out, was poisoned or lost the device: the run ends
+};
+
 /// App-managed explicit pipeline-binary cache (VK_KHR_pipeline_binary — VK5).
 ///
 /// Replaces the opaque VkPipelineCache with driver-produced pipeline binaries the
@@ -38,6 +48,13 @@ namespace harmonia::core {
 /// an uncached path would produce. Nothing here biases the image: a pipeline
 /// built from its own captured binary IS that pipeline (convergence-to-Hyperion
 /// litmus passes by construction).
+///
+/// A warm entry is deleted only when it is proven invalid (`EntryRetry`): when
+/// our own reader cannot parse it, or when the driver rejects it twice. One
+/// transient `vkCreatePipelineBinariesKHR` failure costs one retry of the same
+/// entry, never the cached blob and the minutes of driver JIT behind it.
+/// Entries are written through `core::writeFileAtomically`, so two agents
+/// sharing an executable directory never read a torn entry.
 ///
 /// Identity: entries are keyed on the DRIVER's pipeline key
 /// (vkGetPipelineKeyKHR over the caller's create-info) — the implementation
@@ -90,11 +107,14 @@ class PipelineBinaryCache {
     rayTracingPipeline(const DeviceContext& ctx, VkRayTracingPipelineCreateInfoKHR info, const char* debugName);
 
     /// Receipt counters for tests/diagnostics: cache hits, misses (captured),
-    /// and entries pruned by global-key changes.
+    /// entries pruned by global-key changes, warm-entry attempts retried after a driver
+    /// failure (`EntryRetry`) and entries deleted.
     struct Receipts {
         std::uint32_t hits = 0;
         std::uint32_t misses = 0;
         std::uint32_t pruned = 0;
+        std::uint32_t retries = 0;
+        std::uint32_t deletions = 0;
     };
 
     [[nodiscard]] const Receipts& receipts() const noexcept { return m_receipts; }
@@ -108,6 +128,13 @@ class PipelineBinaryCache {
         std::vector<std::uint8_t> data;
     };
 
+    /// Why one attempt to use a warm entry failed.
+    struct EntryFailure {
+        EntryAttempt kind = EntryAttempt::Missing;
+        VkResult result = VK_SUCCESS; ///< of a creation from the entry that did not succeed
+        std::string detail;           ///< the cache-side failure, for the log
+    };
+
     [[nodiscard]] std::expected<VkPipeline, VkResult>
     computePipelineImpl(const DeviceContext& ctx, VkComputePipelineCreateInfo info, const char* debugName) const;
     [[nodiscard]] std::expected<VkPipeline, VkResult>
@@ -117,12 +144,21 @@ class PipelineBinaryCache {
                                                                              const char* debugName) const;
 
     /// Rebuilds VkPipelineBinaryKHR handles from the on-disk entry for the given
-    /// pipeline key. Any parse/recreation failure removes the entry (self-heal)
-    /// and reports the error — the caller falls back to capture.
-    [[nodiscard]] std::expected<std::vector<VkPipelineBinaryKHR>, std::string>
+    /// pipeline key. A missing entry is a plain miss; a corrupt one is proven invalid by
+    /// our own parser; a vkCreatePipelineBinariesKHR failure is `DriverRejected`: the
+    /// caller tries the same entry once more before anything is deleted (`EntryRetry`).
+    [[nodiscard]] std::expected<std::vector<VkPipelineBinaryKHR>, EntryFailure>
     createBinaryHandlesFromEntry(const DeviceContext& ctx,
                                  const VkPipelineBinaryKeyKHR& pipelineKey,
                                  const char* debugName) const;
+
+    /// The cache path of every pipeline kind, once: the driver key, the warm entry under
+    /// the `EntryRetry` policy, and the capture with its store on a miss. @p create is the
+    /// bounded creation of the kind (`createComputePipeline` and siblings); @p info rides
+    /// along by reference because the hit and the miss append a node to its pNext chain.
+    template <typename CreateInfo, typename CreateFn>
+    [[nodiscard]] std::expected<VkPipeline, VkResult>
+    createCached(const DeviceContext& ctx, CreateInfo& info, const char* debugName, CreateFn&& create) const;
 
     /// Captures the driver binaries of a CAPTURE_DATA-created pipeline into the
     /// entry file. Best-effort: failures are logged and leave the pipeline valid.
@@ -134,6 +170,72 @@ class PipelineBinaryCache {
     std::filesystem::path m_directory;
     mutable Receipts m_receipts{};
 };
+
+/// What follows one attempt on a warm entry.
+enum class EntryDecision : std::uint8_t {
+    UseEntry,       ///< create the pipeline from the loaded binaries
+    Recapture,      ///< delete the entry (when there is one) and create with capture instead
+    RetrySameEntry, ///< read the same entry once more: nothing proves it invalid yet
+    Stop,           ///< fail the creation and keep the entry: the run is ending anyway
+};
+
+/// The retry policy of a warm entry. A missing entry is a plain miss and a corrupt one is
+/// deleted at once (our own parser proves it invalid, and a torn write cannot happen any
+/// more since entries are written atomically). A driver failure on an entry that parses
+/// proves nothing: the same entry is tried once more, and only a second failure deletes it
+/// (`DriverRejected` twice). The timeout and poison results of the bounded creation are
+/// `Fatal`: the entry stays and the error reaches the caller as before.
+class EntryRetry {
+  public:
+    [[nodiscard]] constexpr EntryDecision decide(EntryAttempt outcome) noexcept {
+        switch (outcome) {
+        case EntryAttempt::Loaded:
+            return EntryDecision::UseEntry;
+        case EntryAttempt::Missing:
+        case EntryAttempt::Corrupt:
+        case EntryAttempt::CompileRequired:
+            return EntryDecision::Recapture;
+        case EntryAttempt::Fatal:
+            return EntryDecision::Stop;
+        case EntryAttempt::DriverRejected:
+            if (m_retried) {
+                return EntryDecision::Recapture;
+            }
+            m_retried = true;
+            return EntryDecision::RetrySameEntry;
+        }
+        return EntryDecision::Recapture;
+    }
+
+    /// True once the same entry was tried a second time.
+    [[nodiscard]] constexpr bool retried() const noexcept { return m_retried; }
+
+  private:
+    bool m_retried = false;
+};
+
+/// Runs @p attempt under @p retry until it succeeds or the policy stops retrying: @p attempt
+/// uses the same warm entry (it loads it and creates the pipeline from it) and returns the
+/// loaded value or its failure, an `EntryAttempt` or a structure that carries one (@p kindOf
+/// reads it out). `RetrySameEntry` calls @p attempt again; every other decision returns its
+/// result unchanged. The failure is injected through @p attempt, so the policy is tested
+/// without a device.
+template <typename Attempt, typename KindOf>
+[[nodiscard]] decltype(auto) useEntryWithRetry(EntryRetry& retry, Attempt&& attempt, KindOf&& kindOf) {
+    for (;;) {
+        auto result = attempt();
+        if (result.has_value()) {
+            return result;
+        }
+        if (retry.decide(std::forward<KindOf>(kindOf)(result.error())) != EntryDecision::RetrySameEntry) {
+            return result;
+        }
+    }
+}
+
+template <typename Attempt> [[nodiscard]] decltype(auto) useEntryWithRetry(EntryRetry& retry, Attempt&& attempt) {
+    return useEntryWithRetry(retry, std::forward<Attempt>(attempt), [](const EntryAttempt& kind) { return kind; });
+}
 
 /// One pipeline-creation feedback's flags decoded for the diagnostics log
 /// (pipeline creation feedback is core since Vulkan 1.3). The label strings are

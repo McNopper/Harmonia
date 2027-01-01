@@ -131,10 +131,38 @@ int App::run(Config&& config) {
     }
 
     m_running = true;
+    const core::MachineProfile& profile = core::machineProfile();
+    if (!profile.backgroundCpuClass) {
+        return mainLoop();
+    }
+    // The shared machine profile: the interactive window runs like a capture on a machine
+    // other people and agents work on - at the below-normal CPU class, and at the
+    // below-normal WDDM GPU class when the low GPU priority is on - until the loop ends.
+    core::ScopedBackgroundPriority backgroundCpu;
+    core::ScopedGpuProcessPriority backgroundGpu(profile.lowGpuPriority);
+    core::Logger::info("Machine profile 'shared': the interactive window runs at the below-normal CPU class "
+                       "(lowered={}) and WDDM GPU class (lowered={})",
+                       backgroundCpu.dropped(),
+                       backgroundGpu.lowered());
     return mainLoop();
 }
 
 bool App::bootstrap() {
+    // R6, the CPU headroom cap: once, before any image is opened. HARMONIA_CPU_THREADS (the
+    // shared machine profile resolves the same value; an explicit number wins) caps
+    // OpenImageIO's worker threads, which otherwise fan out over every logical CPU. The cap
+    // changes no decoded pixel (scene/Texture.cpp).
+    const unsigned hostThreads = core::hostThreads();
+    scene::configureImageIoThreads(hostThreads);
+    const core::MachineProfile& profile = core::machineProfile();
+    if (profile.profile != core::GpuThrottleProfile::Off) {
+        core::Logger::info("{}", core::describeMachineProfile(profile));
+    }
+    core::Logger::info("Host threads: {} ({} logical CPUs; HARMONIA_CPU_THREADS, default min(logical CPUs / 2, {}))",
+                       hostThreads,
+                       std::thread::hardware_concurrency(),
+                       core::kHostThreadsCap);
+
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         core::Logger::error("SDL_Init failed: {}", SDL_GetError());
         return false;
@@ -155,15 +183,10 @@ bool App::bootstrap() {
     logStartupProgress("window_created");
 
     const bool memoryPriority = core::getEnvString("HARMONIA_MEMORY_PRIORITY") == std::optional<std::string>{"1"};
-    const bool courteousGpuProfile = core::isCourteousGpuProfile(core::getEnvString("HARMONIA_GPU_THROTTLE_PROFILE"));
-    bool lowGpuPriority = courteousGpuProfile;
-    if (const auto lowEnv = core::getEnvString("HARMONIA_GPU_LOW_PRIORITY"); lowEnv.has_value()) {
-        if (*lowEnv == "1") {
-            lowGpuPriority = true;
-        } else if (*lowEnv == "0") {
-            lowGpuPriority = false;
-        }
-    }
+    // The low GPU priority of the machine profile: HARMONIA_GPU_LOW_PRIORITY=0|1 wins over
+    // HARMONIA_GPU_THROTTLE_PROFILE (core::machineProfile resolves both). One value drives
+    // the queue priorities here and the WDDM class of a capture, so `0` turns both off.
+    const bool lowGpuPriority = profile.lowGpuPriority;
     auto context = vulkan_init::Context::create(vulkan_init::Context::Config{
         .appName = m_config.title,
         .appVersion = VK_MAKE_VERSION(1, 0, 0),

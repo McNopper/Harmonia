@@ -107,6 +107,15 @@ toWorkingColor(sm::float3 color, TextureColorSpace colorSpace, WorkingColorSpace
 
 } // namespace
 
+unsigned imageIoThreads() {
+    int value = 0;
+    return OIIO::getattribute("threads", value) && value > 0 ? static_cast<unsigned>(value) : 0U;
+}
+
+void configureImageIoThreads(unsigned threads) {
+    OIIO::attribute("threads", static_cast<int>(std::max(threads, 1U)));
+}
+
 std::size_t SamplerCache::size() const noexcept {
     std::size_t count = 0;
     for (const core::UniqueSampler& sampler : m_samplers) {

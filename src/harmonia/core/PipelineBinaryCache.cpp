@@ -5,17 +5,20 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
-#include <fstream>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <span>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "harmonia/core/AtomicFile.hpp"
 #include "harmonia/core/Logger.hpp"
 #include "harmonia/core/OneShot.hpp"
 
@@ -24,11 +27,14 @@ namespace {
 
 // Entry-file container: [u32 magic][u32 version][u32 blobCount] then per blob
 // [u32 keySize][key bytes][u64 dataSize][data bytes]. Named after the DRIVER's
-// pipeline key (hex) so lookups need no index file. A torn/partial write fails
-// parsing, gets deleted, and re-captures — the format self-heals by design.
+// pipeline key (hex) so lookups need no index file. An entry that does not parse
+// is deleted and re-captured (the format self-heals). Entries are written through
+// a temporary file and an atomic rename (core::writeFileAtomically, C13), so a
+// reader never sees a torn entry even when two agents share the directory.
 constexpr std::uint32_t kEntryMagic = 0x43425048U; // 'HPBC' little-endian
 constexpr std::uint32_t kEntryVersion = 1U;
 constexpr const char* kEntryExtension = ".pbinc";
+constexpr const char* kTemporaryExtension = ".tmp";
 constexpr const char* kGlobalKeyFileName = "globalkey";
 
 [[nodiscard]] VkPipelineBinaryKeyKHR makeKey() {
@@ -109,13 +115,25 @@ void appendU64(std::vector<std::uint8_t>& out, std::uint64_t value) {
                reinterpret_cast<const std::uint8_t*>(&value) + sizeof(value));
 }
 
-void writeFile(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (!file) {
-        Logger::error("PipelineBinaryCache: cannot write '{}' (the cache stays capture-only)", path.string());
-        return;
+/// One cache file, complete or not at all (C13): the bytes go to `<path>.<pid>.<serial>.tmp`
+/// and are renamed over @p path, so a concurrent reader of the same directory sees either
+/// the previous file or the new one, never a partial write. A failure is logged; the cache
+/// stays cold for that entry and captures it again on a later run.
+void writeCacheFile(const std::filesystem::path& path, std::span<const std::uint8_t> bytes) {
+    if (const auto written = writeFileAtomically(path, std::as_bytes(bytes)); !written) {
+        Logger::error("PipelineBinaryCache: cannot write '{}' ({}; the cache stays capture-only)",
+                      path.string(),
+                      written.error());
     }
-    file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+/// A cache entry, or the temporary file an interrupted writer left behind for one.
+[[nodiscard]] bool isEntryFile(const std::filesystem::path& path) noexcept {
+    const std::filesystem::path extension = path.extension();
+    if (extension == kEntryExtension) {
+        return true;
+    }
+    return extension == kTemporaryExtension && path.stem().string().find(kEntryExtension) != std::string::npos;
 }
 
 /// Appends `node` at the tail of the pNext chain whose first slot is `headSlot`;
@@ -407,23 +425,27 @@ std::expected<PipelineBinaryCache, std::string> PipelineBinaryCache::create(cons
     }
 
     // Reconcile with the stored key: a driver/feature/layer change invalidates
-    // every cached blob → prune (all pipelines re-capture on this first run).
+    // every cached blob → prune (all pipelines re-capture on this first run). The
+    // temporary files of interrupted writers go with their entries.
     std::uint32_t pruned = 0;
-    std::ifstream globalFile(directory / kGlobalKeyFileName, std::ios::binary);
     bool storedValid = false;
-    if (globalFile) {
-        std::uint32_t storedSize = 0;
-        globalFile.read(reinterpret_cast<char*>(&storedSize), sizeof(storedSize));
-        if (globalFile && storedSize > 0 && storedSize <= VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR) {
-            std::vector<std::uint8_t> stored(storedSize);
-            globalFile.read(reinterpret_cast<char*>(stored.data()), static_cast<std::streamsize>(stored.size()));
-            storedValid = static_cast<bool>(globalFile) && storedSize == globalKey.keySize &&
-                          std::memcmp(stored.data(), globalKey.key, globalKey.keySize) == 0;
+    if (const auto storedFile = readFile(directory / kGlobalKeyFileName); storedFile.has_value()) {
+        if (storedFile->size() >= sizeof(std::uint32_t)) {
+            std::uint32_t storedSize = 0;
+            std::memcpy(&storedSize, storedFile->data(), sizeof(storedSize));
+            if (storedSize > 0U && storedSize <= VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR &&
+                storedFile->size() - sizeof(std::uint32_t) >= storedSize) {
+                const auto* storedKey =
+                    reinterpret_cast<const std::uint8_t*>(storedFile->data() + sizeof(std::uint32_t));
+                storedValid =
+                    storedSize == globalKey.keySize && std::memcmp(storedKey, globalKey.key, globalKey.keySize) == 0;
+            }
         }
     }
     if (!storedValid) {
         for (const auto& item : std::filesystem::directory_iterator(directory, fsError)) {
-            if (item.is_regular_file() && item.path().extension() == kEntryExtension) {
+            if (item.is_regular_file(fsError) && item.path().filename() != kGlobalKeyFileName &&
+                isEntryFile(item.path())) {
                 std::filesystem::remove(item.path(), fsError);
                 ++pruned;
             }
@@ -434,7 +456,7 @@ std::expected<PipelineBinaryCache, std::string> PipelineBinaryCache::create(cons
     std::vector<std::uint8_t> globalBytes;
     appendU32(globalBytes, globalKey.keySize);
     globalBytes.insert(globalBytes.end(), globalKey.key, globalKey.key + globalKey.keySize);
-    writeFile(directory / kGlobalKeyFileName, globalBytes);
+    writeCacheFile(directory / kGlobalKeyFileName, globalBytes);
 
     PipelineBinaryCache cache{std::move(directory)};
     cache.m_receipts.pruned = pruned;
@@ -486,23 +508,31 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::rayTracingPipeline(cons
     return ctx.pipelineBinaryCache->rayTracingPipelineImpl(ctx, info, debugName);
 }
 
-std::expected<std::vector<VkPipelineBinaryKHR>, std::string>
+std::expected<std::vector<VkPipelineBinaryKHR>, PipelineBinaryCache::EntryFailure>
 PipelineBinaryCache::createBinaryHandlesFromEntry(const DeviceContext& ctx,
                                                   const VkPipelineBinaryKeyKHR& pipelineKey,
                                                   const char* debugName) const {
-    std::ifstream file(entryPath(m_directory, pipelineKey, debugName), std::ios::binary);
+    // The cooperative reader of core/AtomicFile.hpp: a writer of another process can replace
+    // the entry while it is read. No entry, or none that can be opened, is a plain miss.
+    const auto file = readFile(entryPath(m_directory, pipelineKey, debugName));
     if (!file) {
-        return std::unexpected("no cached entry");
+        return std::unexpected(
+            EntryFailure{.kind = EntryAttempt::Missing, .result = VK_SUCCESS, .detail = file.error()});
     }
-    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::vector<std::uint8_t> bytes(file->size());
+    std::memcpy(bytes.data(), file->data(), file->size());
     BlobReader reader(std::move(bytes));
 
+    // Our own reader decides the next three failures: the entry is proven invalid.
+    const auto corrupt = [](const char* detail) {
+        return std::unexpected(EntryFailure{.kind = EntryAttempt::Corrupt, .result = VK_SUCCESS, .detail = detail});
+    };
     std::uint32_t magic = 0;
     std::uint32_t version = 0;
     std::uint32_t blobCount = 0;
     if (!reader.readU32(magic) || magic != kEntryMagic || !reader.readU32(version) || version != kEntryVersion ||
         !reader.readU32(blobCount) || blobCount == 0) {
-        return std::unexpected("entry header invalid");
+        return corrupt("entry header invalid");
     }
 
     std::vector<EntryBlob> blobs;
@@ -514,14 +544,14 @@ PipelineBinaryCache::createBinaryHandlesFromEntry(const DeviceContext& ctx,
         if (!reader.readU32(keySize) || keySize == 0 || keySize > VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR ||
             !reader.readBytes(blob.data, keySize) || !reader.readU64(dataSize) || dataSize == 0 ||
             dataSize > (std::uint64_t{1} << 31U)) {
-            return std::unexpected("entry record invalid");
+            return corrupt("entry record invalid");
         }
         blob.key = makeKey();
         blob.key.keySize = keySize;
         std::memcpy(blob.key.key, blob.data.data(), keySize);
         blob.data.clear();
         if (!reader.readBytes(blob.data, static_cast<size_t>(dataSize))) {
-            return std::unexpected("entry data truncated");
+            return corrupt("entry data truncated");
         }
         blobs.push_back(std::move(blob));
     }
@@ -546,14 +576,20 @@ PipelineBinaryCache::createBinaryHandlesFromEntry(const DeviceContext& ctx,
                                            .pNext = nullptr,
                                            .pipelineBinaryCount = 0,
                                            .pPipelineBinaries = nullptr};
+    // The entry parses; from here on a failure is the driver's and proves nothing about
+    // the entry (a transient vkCreatePipelineBinariesKHR failure, A27).
+    const auto rejected = [](const char* detail) {
+        return std::unexpected(
+            EntryFailure{.kind = EntryAttempt::DriverRejected, .result = VK_SUCCESS, .detail = detail});
+    };
     if (vkCreatePipelineBinariesKHR(ctx.device, &createInfo, nullptr, &handles) != VK_SUCCESS) {
-        return std::unexpected("vkCreatePipelineBinariesKHR (count query from data)");
+        return rejected("vkCreatePipelineBinariesKHR (count query from data)");
     }
     std::vector<VkPipelineBinaryKHR> binaries(handles.pipelineBinaryCount);
     handles.pPipelineBinaries = binaries.data();
     if (handles.pipelineBinaryCount == 0 ||
         vkCreatePipelineBinariesKHR(ctx.device, &createInfo, nullptr, &handles) != VK_SUCCESS) {
-        return std::unexpected("vkCreatePipelineBinariesKHR (handles from data)");
+        return rejected("vkCreatePipelineBinariesKHR (handles from data)");
     }
     return binaries;
 }
@@ -626,7 +662,7 @@ void PipelineBinaryCache::storeFromPipeline(const DeviceContext& ctx,
         Logger::error("PipelineBinaryCache: '{}' capture incomplete (cache stays cold)", debugName);
         return;
     }
-    writeFile(entryPath(m_directory, pipelineKey, debugName), fileBytes);
+    writeCacheFile(entryPath(m_directory, pipelineKey, debugName), fileBytes);
     Logger::info("PipelineBinaryCache: '{}' captured {} blob(s), {} bytes (key {})",
                  debugName,
                  blobs.size(),
@@ -634,9 +670,14 @@ void PipelineBinaryCache::storeFromPipeline(const DeviceContext& ctx,
                  keyHex(pipelineKey));
 }
 
-std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipelineImpl(const DeviceContext& ctx,
-                                                                             VkComputePipelineCreateInfo info,
-                                                                             const char* debugName) const {
+// The hit and miss arms of the three pipeline kinds, once (see the header).
+template <typename CreateInfo, typename CreateFn>
+[[nodiscard]] std::expected<VkPipeline, VkResult> PipelineBinaryCache::createCached(const DeviceContext& ctx,
+                                                                                    CreateInfo& info,
+                                                                                    const char* debugName,
+                                                                                    CreateFn&& create) const {
+    using Failure = EntryFailure;
+
     // Driver pipeline key for this create-info (the implementation skips state
     // that cannot affect the binary — no application-side hashing to drift).
     const VkPipelineCreateInfoKHR keyQuery{.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR, .pNext = &info};
@@ -651,49 +692,105 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipelineImpl(con
     }
     if (keyResult != VK_SUCCESS || !usableKey(pipelineKey)) {
         VkPipeline pipeline{};
-        const VkResult result = createComputePipeline(ctx, info, debugName, pipeline);
+        const VkResult result = createPipelineBounded(ctx, info, debugName, pipeline, std::forward<CreateFn>(create));
         if (result != VK_SUCCESS) {
             return std::unexpected(result);
         }
         return pipeline;
     }
 
-    // HIT arm: binary handles from the cached entry, creation from them.
-    auto binaries = createBinaryHandlesFromEntry(ctx, pipelineKey, debugName);
-    if (binaries.has_value()) {
+    const std::filesystem::path entry = entryPath(m_directory, pipelineKey, debugName);
+
+    // HIT arm, under the retry policy (A27): one attempt loads the warm entry and creates
+    // the pipeline from its binaries. A missing entry is a plain miss, a corrupt one is
+    // deleted at once (our parser proves it), COMPILE_REQUIRED deletes it at once (the
+    // driver proves it), and any other driver failure on an entry that parses is retried
+    // once with the same entry: only a second failure deletes it. A timed-out, poisoned or
+    // device-lost creation keeps the entry and fails as before.
+    EntryRetry retry;
+    std::string lastDetail;
+    std::size_t blobCount = 0;
+    bool announced = false;
+    const auto attempt = [&]() -> std::expected<VkPipeline, Failure> {
+        if (retry.retried() && !announced) {
+            announced = true;
+            Logger::warn(
+                "PipelineBinaryCache: '{}' - the driver failed on its cached entry ({}); trying the same entry "
+                "once more before anything is deleted",
+                debugName,
+                lastDetail);
+        }
+        auto binaries = createBinaryHandlesFromEntry(ctx, pipelineKey, debugName);
+        if (!binaries) {
+            lastDetail = binaries.error().detail;
+            return std::unexpected(binaries.error());
+        }
+        blobCount = binaries->size();
         VkPipelineBinaryInfoKHR binaryInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_INFO_KHR,
                                            .pNext = nullptr,
                                            .binaryCount = static_cast<std::uint32_t>(binaries->size()),
                                            .pPipelineBinaries = binaries->data()};
         const void* prevTail = appendNode(info.pNext, &binaryInfo);
         VkPipeline pipeline{};
-        const VkResult result = createComputePipeline(ctx, info, debugName, pipeline);
+        const VkResult result = createPipelineBounded(ctx, info, debugName, pipeline, create);
         detachNode(info.pNext, &binaryInfo, prevTail);
         for (const VkPipelineBinaryKHR binary : *binaries) {
             vkDestroyPipelineBinaryKHR(ctx.device, binary, nullptr);
         }
         if (result == VK_SUCCESS) {
-            ++m_receipts.hits;
-            Logger::info("PipelineBinaryCache: '{}' created from {} cached blob(s)", debugName, binaries->size());
             return pipeline;
         }
-        if (result == VK_PIPELINE_COMPILE_REQUIRED) {
-            Logger::info("PipelineBinaryCache: '{}' cached binary requires a fresh compile — re-capturing", debugName);
-        } else {
-            Logger::error("PipelineBinaryCache: '{}' failed from cached binary (VkResult {}) — re-capturing",
-                          debugName,
-                          static_cast<int>(result));
-        }
+        lastDetail = std::string{"VkResult "} + std::to_string(static_cast<int>(result));
+        const EntryAttempt kind = result == VK_PIPELINE_COMPILE_REQUIRED ? EntryAttempt::CompileRequired
+                                  : result == VK_TIMEOUT || result == VK_ERROR_UNKNOWN || result == VK_ERROR_DEVICE_LOST
+                                      ? EntryAttempt::Fatal
+                                      : EntryAttempt::DriverRejected;
+        return std::unexpected(Failure{.kind = kind, .result = result, .detail = lastDetail});
+    };
+    const std::expected<VkPipeline, Failure> warm =
+        useEntryWithRetry(retry, attempt, [](const Failure& failure) { return failure.kind; });
+    if (warm.has_value()) {
+        ++m_receipts.hits;
+        Logger::info("PipelineBinaryCache: '{}' created from {} cached blob(s)", debugName, blobCount);
+        return *warm;
+    }
+    if (retry.retried()) {
+        ++m_receipts.retries;
+    }
+    const auto removeEntry = [&] {
         std::error_code removeError;
-        std::filesystem::remove(entryPath(m_directory, pipelineKey, debugName), removeError);
-    } else {
-        // Entry missing or corrupt — a corrupt entry is removed (self-heal).
-        std::error_code removeError;
-        std::filesystem::remove(entryPath(m_directory, pipelineKey, debugName), removeError);
-        if (binaries.error() != "no cached entry") {
-            Logger::error(
-                "PipelineBinaryCache: entry for '{}' unreadable ({}) — re-capturing", debugName, binaries.error());
+        if (std::filesystem::remove(entry, removeError)) {
+            ++m_receipts.deletions;
         }
+    };
+    switch (warm.error().kind) {
+    case EntryAttempt::Fatal:
+        Logger::error("PipelineBinaryCache: '{}' failed from its cached binary ({}): the entry is kept and the "
+                      "creation fails as reported",
+                      debugName,
+                      warm.error().detail);
+        return std::unexpected(warm.error().result);
+    case EntryAttempt::Missing:
+        break; // a plain miss
+    case EntryAttempt::Corrupt:
+        removeEntry();
+        Logger::error("PipelineBinaryCache: entry for '{}' unreadable ({}) - deleting it and re-capturing",
+                      debugName,
+                      warm.error().detail);
+        break;
+    case EntryAttempt::CompileRequired:
+        removeEntry();
+        Logger::info("PipelineBinaryCache: '{}' cached binary requires a fresh compile - re-capturing", debugName);
+        break;
+    case EntryAttempt::DriverRejected:
+        removeEntry();
+        Logger::error("PipelineBinaryCache: '{}' failed from its cached entry twice ({}) - the driver rejected it, "
+                      "deleting the entry and re-capturing",
+                      debugName,
+                      warm.error().detail);
+        break;
+    case EntryAttempt::Loaded:
+        break; // unreachable: a loaded entry returned above
     }
 
     // MISS arm (and the hit-arm fallback): capture + store. The flags2 chain
@@ -707,7 +804,7 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipelineImpl(con
     info.flags = 0;
     const void* prevTail = appendNode(info.pNext, &flags2);
     VkPipeline pipeline{};
-    const VkResult result = createComputePipeline(ctx, info, debugName, pipeline);
+    const VkResult result = createPipelineBounded(ctx, info, debugName, pipeline, std::forward<CreateFn>(create));
     info.flags = originalFlags;
     detachNode(info.pNext, &flags2, prevTail);
     if (result != VK_SUCCESS) {
@@ -716,146 +813,36 @@ std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipelineImpl(con
     ++m_receipts.misses;
     storeFromPipeline(ctx, pipeline, pipelineKey, debugName);
     return pipeline;
+}
+
+std::expected<VkPipeline, VkResult> PipelineBinaryCache::computePipelineImpl(const DeviceContext& ctx,
+                                                                             VkComputePipelineCreateInfo info,
+                                                                             const char* debugName) const {
+    return createCached(
+        ctx, info, debugName, [](VkDevice device, const VkComputePipelineCreateInfo& createInfo, VkPipeline& out) {
+            return vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &out);
+        });
 }
 
 std::expected<VkPipeline, VkResult> PipelineBinaryCache::graphicsPipelineImpl(const DeviceContext& ctx,
                                                                               VkGraphicsPipelineCreateInfo info,
                                                                               const char* debugName) const {
-    const VkPipelineCreateInfoKHR keyQuery{.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR, .pNext = &info};
-    VkPipelineBinaryKeyKHR pipelineKey = makeKey();
-    const VkResult keyResult = vkGetPipelineKeyKHR(ctx.device, &keyQuery, &pipelineKey);
-    if (keyResult != VK_SUCCESS) {
-        Logger::error("PipelineBinaryCache: key query failed for '{}' (creating uncached)", debugName);
-    } else if (!usableKey(pipelineKey)) {
-        // Expected bypass for pipeline types the driver gives no key for
-        // (ray tracing on driver 621.14 — VK5 spike receipt).
-        Logger::info("PipelineBinaryCache: '{}' bypassed (no usable driver key for this pipeline type)", debugName);
-    }
-    if (keyResult != VK_SUCCESS || !usableKey(pipelineKey)) {
-        VkPipeline pipeline{};
-        const VkResult result = createGraphicsPipeline(ctx, info, debugName, pipeline);
-        if (result != VK_SUCCESS) {
-            return std::unexpected(result);
-        }
-        return pipeline;
-    }
-
-    auto binaries = createBinaryHandlesFromEntry(ctx, pipelineKey, debugName);
-    if (binaries.has_value()) {
-        VkPipelineBinaryInfoKHR binaryInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_INFO_KHR,
-                                           .pNext = nullptr,
-                                           .binaryCount = static_cast<std::uint32_t>(binaries->size()),
-                                           .pPipelineBinaries = binaries->data()};
-        const void* prevTail = appendNode(info.pNext, &binaryInfo);
-        VkPipeline pipeline{};
-        const VkResult result = createGraphicsPipeline(ctx, info, debugName, pipeline);
-        detachNode(info.pNext, &binaryInfo, prevTail);
-        for (const VkPipelineBinaryKHR binary : *binaries) {
-            vkDestroyPipelineBinaryKHR(ctx.device, binary, nullptr);
-        }
-        if (result == VK_SUCCESS) {
-            ++m_receipts.hits;
-            Logger::info("PipelineBinaryCache: '{}' created from {} cached blob(s)", debugName, binaries->size());
-            return pipeline;
-        }
-        if (result == VK_PIPELINE_COMPILE_REQUIRED) {
-            Logger::info("PipelineBinaryCache: '{}' cached binary requires a fresh compile — re-capturing", debugName);
-        } else {
-            Logger::error("PipelineBinaryCache: '{}' failed from cached binary (VkResult {}) — re-capturing",
-                          debugName,
-                          static_cast<int>(result));
-        }
-        std::error_code removeError;
-        std::filesystem::remove(entryPath(m_directory, pipelineKey, debugName), removeError);
-    }
-
-    VkPipelineCreateFlags2CreateInfoKHR flags2{.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR,
-                                               .pNext = nullptr,
-                                               .flags = static_cast<VkPipelineCreateFlags2KHR>(info.flags) |
-                                                        VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR};
-    const VkPipelineCreateFlags originalFlags = info.flags;
-    info.flags = 0;
-    const void* prevTail = appendNode(info.pNext, &flags2);
-    VkPipeline pipeline{};
-    const VkResult result = createGraphicsPipeline(ctx, info, debugName, pipeline);
-    info.flags = originalFlags;
-    detachNode(info.pNext, &flags2, prevTail);
-    if (result != VK_SUCCESS) {
-        return std::unexpected(result);
-    }
-    ++m_receipts.misses;
-    storeFromPipeline(ctx, pipeline, pipelineKey, debugName);
-    return pipeline;
+    return createCached(
+        ctx, info, debugName, [](VkDevice device, const VkGraphicsPipelineCreateInfo& createInfo, VkPipeline& out) {
+            return vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &out);
+        });
 }
 
 std::expected<VkPipeline, VkResult> PipelineBinaryCache::rayTracingPipelineImpl(const DeviceContext& ctx,
                                                                                 VkRayTracingPipelineCreateInfoKHR info,
                                                                                 const char* debugName) const {
-    const VkPipelineCreateInfoKHR keyQuery{.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR, .pNext = &info};
-    VkPipelineBinaryKeyKHR pipelineKey = makeKey();
-    const VkResult keyResult = vkGetPipelineKeyKHR(ctx.device, &keyQuery, &pipelineKey);
-    if (keyResult != VK_SUCCESS) {
-        Logger::error("PipelineBinaryCache: key query failed for '{}' (creating uncached)", debugName);
-    } else if (!usableKey(pipelineKey)) {
-        // Expected bypass for pipeline types the driver gives no key for
-        // (ray tracing on driver 621.14 — VK5 spike receipt).
-        Logger::info("PipelineBinaryCache: '{}' bypassed (no usable driver key for this pipeline type)", debugName);
-    }
-    if (keyResult != VK_SUCCESS || !usableKey(pipelineKey)) {
-        VkPipeline pipeline{};
-        const VkResult result = createRayTracingPipeline(ctx, info, debugName, pipeline);
-        if (result != VK_SUCCESS) {
-            return std::unexpected(result);
-        }
-        return pipeline;
-    }
-
-    auto binaries = createBinaryHandlesFromEntry(ctx, pipelineKey, debugName);
-    if (binaries.has_value()) {
-        VkPipelineBinaryInfoKHR binaryInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_INFO_KHR,
-                                           .pNext = nullptr,
-                                           .binaryCount = static_cast<std::uint32_t>(binaries->size()),
-                                           .pPipelineBinaries = binaries->data()};
-        const void* prevTail = appendNode(info.pNext, &binaryInfo);
-        VkPipeline pipeline{};
-        const VkResult result = createRayTracingPipeline(ctx, info, debugName, pipeline);
-        detachNode(info.pNext, &binaryInfo, prevTail);
-        for (const VkPipelineBinaryKHR binary : *binaries) {
-            vkDestroyPipelineBinaryKHR(ctx.device, binary, nullptr);
-        }
-        if (result == VK_SUCCESS) {
-            ++m_receipts.hits;
-            Logger::info("PipelineBinaryCache: '{}' created from {} cached blob(s)", debugName, binaries->size());
-            return pipeline;
-        }
-        if (result == VK_PIPELINE_COMPILE_REQUIRED) {
-            Logger::info("PipelineBinaryCache: '{}' cached binary requires a fresh compile — re-capturing", debugName);
-        } else {
-            Logger::error("PipelineBinaryCache: '{}' failed from cached binary (VkResult {}) — re-capturing",
-                          debugName,
-                          static_cast<int>(result));
-        }
-        std::error_code removeError;
-        std::filesystem::remove(entryPath(m_directory, pipelineKey, debugName), removeError);
-    }
-
-    VkPipelineCreateFlags2CreateInfoKHR flags2{.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR,
-                                               .pNext = nullptr,
-                                               .flags = static_cast<VkPipelineCreateFlags2KHR>(info.flags) |
-                                                        VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR};
-    const VkPipelineCreateFlags originalFlags = info.flags;
-    info.flags = 0;
-    const void* prevTail = appendNode(info.pNext, &flags2);
-    VkPipeline pipeline{};
-    const VkResult result = createRayTracingPipeline(ctx, info, debugName, pipeline);
-    info.flags = originalFlags;
-    detachNode(info.pNext, &flags2, prevTail);
-    if (result != VK_SUCCESS) {
-        return std::unexpected(result);
-    }
-    ++m_receipts.misses;
-    storeFromPipeline(ctx, pipeline, pipelineKey, debugName);
-    return pipeline;
+    return createCached(ctx,
+                        info,
+                        debugName,
+                        [](VkDevice device, const VkRayTracingPipelineCreateInfoKHR& createInfo, VkPipeline& out) {
+                            return vkCreateRayTracingPipelinesKHR(
+                                device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &createInfo, nullptr, &out);
+                        });
 }
 
 } // namespace harmonia::core

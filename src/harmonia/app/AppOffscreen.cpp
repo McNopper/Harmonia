@@ -481,19 +481,17 @@ int App::renderOffscreen() {
     // Restored to the previous class on return, so an interactive session is unaffected.
     core::ScopedBackgroundPriority backgroundPriority;
 
-    // Courteous desktop GPU profile (server default off = full speed, zero sleeps):
-    // - HARMONIA_GPU_THROTTLE_PROFILE=courteous|desktop enables below-normal WDDM GPU process
-    //   priority, low queue priorities, and a mild 80% duty-cycle target by default.
-    // - HARMONIA_THROTTLE_DUTY_PCT=<1..100> sets duty cycle explicitly (100 = no sleeps).
+    // The machine profile resolves the three knobs once (core::machineProfile):
+    // - HARMONIA_GPU_THROTTLE_PROFILE=courteous|desktop|shared: below-normal WDDM GPU process
+    //   priority and a mild 80% duty-cycle target by default.
+    // - HARMONIA_GPU_LOW_PRIORITY=0|1 and HARMONIA_THROTTLE_DUTY_PCT=<1..100> win over the
+    //   profile (100 = no sleeps).
     // - HARMONIA_THROTTLE_MAX_SLEEP_MS caps idle sleep per frame (default 100 ms).
     // Sleeping happens ONLY after the frame's GPU completion is observed on the timeline,
     // so it never overlaps other GPU work and never changes RNG, frame index or pixels.
-    const bool courteousProfile = core::isCourteousGpuProfile(core::getEnvString("HARMONIA_GPU_THROTTLE_PROFILE"));
-    const bool lowPriorityRequested =
-        courteousProfile || core::getEnvString("HARMONIA_GPU_LOW_PRIORITY") == std::optional<std::string>{"1"};
-    core::ScopedGpuProcessPriority gpuProcessPriority(lowPriorityRequested);
-    const double dutyPercent = core::parseThrottleDutyPercent(core::getEnvString("HARMONIA_THROTTLE_DUTY_PCT"),
-                                                              courteousProfile ? 80.0 : 100.0);
+    const core::MachineProfile& profile = core::machineProfile();
+    core::ScopedGpuProcessPriority gpuProcessPriority(profile.lowGpuPriority);
+    const double dutyPercent = profile.dutyPercent;
     const double maxThrottleSleepMs =
         core::parseThrottleMs(core::getEnvString("HARMONIA_THROTTLE_MAX_SLEEP_MS"), 100.0, 1.0, 2000.0);
     const bool throttleActive = dutyPercent < 100.0;

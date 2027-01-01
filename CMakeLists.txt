@@ -358,6 +358,7 @@ set(HARMONIA_core_SOURCES
     src/harmonia/core/DdsImage.cpp
     src/harmonia/core/HostImageUpload.cpp
     src/harmonia/core/HostMemoryBudget.cpp
+    src/harmonia/core/HostThreads.cpp
     src/harmonia/core/Image.cpp
     src/harmonia/core/Logger.cpp
     src/harmonia/core/MemoryBudget.cpp

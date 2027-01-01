@@ -60,6 +60,9 @@ struct HeapSplit {
     return {.ownBytes = own, .foreignBytes = usageBytes - own};
 }
 
+/// HARMONIA_FOREIGN_PRESSURE_WARN_MIB when it is not set (0 switches the warning off).
+inline constexpr std::uint64_t kDefaultForeignPressureWarnMiB = 1536ULL;
+
 /// Where the device-memory budget guard runs (`HARMONIA_BUDGET_GUARD_SCOPE`).
 enum class BudgetGuardScope : std::uint8_t {
     Off,     ///< never
@@ -86,7 +89,21 @@ parseBudgetGuardScope(const std::optional<std::string>& raw) noexcept {
     return {.value = BudgetGuardScope::Capture, .valid = false};
 }
 
-/// The scope as HARMONIA_BUDGET_GUARD_SCOPE configures it, read once per process.
+/// The token of a scope: `off`, `capture`, `always`.
+[[nodiscard]] constexpr std::string_view budgetGuardScopeName(BudgetGuardScope scope) noexcept {
+    switch (scope) {
+    case BudgetGuardScope::Off:
+        return "off";
+    case BudgetGuardScope::Capture:
+        return "capture";
+    case BudgetGuardScope::Always:
+        return "always";
+    }
+    return "capture";
+}
+
+/// The scope as HARMONIA_BUDGET_GUARD_SCOPE configures it, else the scope of the machine
+/// profile (`shared`: always), else `capture`; read once per process by `machineProfile()`.
 [[nodiscard]] BudgetGuardScope budgetGuardScope() noexcept;
 
 /// The guard's thresholds: HARMONIA_FAIL_OVER_BUDGET=1 refuses over the OS budget,
@@ -142,7 +159,8 @@ foreignPressureLevel(std::uint64_t budgetBytes, std::uint64_t usageBytes, std::u
     return headroom < warnBytes ? 1U : 0U;
 }
 
-/// HARMONIA_FOREIGN_PRESSURE_WARN_MIB in bytes (default 1536 MiB, 0 = off), read once per process.
+/// HARMONIA_FOREIGN_PRESSURE_WARN_MIB in bytes (default kDefaultForeignPressureWarnMiB MiB,
+/// 0 = off), read once per process by `machineProfile()`.
 [[nodiscard]] std::uint64_t foreignPressureWarnBytes() noexcept;
 
 /// Reports each foreign-pressure level once per process.

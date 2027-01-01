@@ -625,16 +625,20 @@ TEST(AppArgs, UnavailableNrdFailsBeforeAppInitializationAndExport) {
 
 TEST(AppArgs, GpuThrottleParameters) {
     using harmonia::core::computeDutyCycleSleepMs;
-    using harmonia::core::isCourteousGpuProfile;
+    using harmonia::core::GpuThrottleProfile;
+    using harmonia::core::parseGpuThrottleProfile;
     using harmonia::core::parseThrottleDutyPercent;
     using harmonia::core::parseThrottleMs;
 
-    // Profile selection: server/unset stay full speed; courteous/desktop select desktop profile.
-    EXPECT_FALSE(isCourteousGpuProfile(std::nullopt));
-    EXPECT_FALSE(isCourteousGpuProfile(std::string("server")));
-    EXPECT_FALSE(isCourteousGpuProfile(std::string("full")));
-    EXPECT_TRUE(isCourteousGpuProfile(std::string("courteous")));
-    EXPECT_TRUE(isCourteousGpuProfile(std::string("desktop")));
+    // Profile selection: server/unset stay full speed; courteous/desktop select the desktop
+    // profile, shared the shared-machine one (the profile x variable matrix is in
+    // test_machine_profile.cpp).
+    EXPECT_EQ(parseGpuThrottleProfile(std::nullopt).value, GpuThrottleProfile::Off);
+    EXPECT_EQ(parseGpuThrottleProfile(std::string("server")).value, GpuThrottleProfile::Off);
+    EXPECT_EQ(parseGpuThrottleProfile(std::string("full")).value, GpuThrottleProfile::Off);
+    EXPECT_EQ(parseGpuThrottleProfile(std::string("courteous")).value, GpuThrottleProfile::Courteous);
+    EXPECT_EQ(parseGpuThrottleProfile(std::string("desktop")).value, GpuThrottleProfile::Courteous);
+    EXPECT_EQ(parseGpuThrottleProfile(std::string("shared")).value, GpuThrottleProfile::Shared);
 
     // Duty cycle math: 50% duty sleeps as long as measured work; 100% duty never sleeps.
     EXPECT_DOUBLE_EQ(computeDutyCycleSleepMs(100.0, 50.0, 1000.0), 100.0);

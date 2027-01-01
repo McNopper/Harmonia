@@ -58,6 +58,14 @@ function(compile_slang_shaders target output_dir)
     endforeach()
     list(REMOVE_DUPLICATES _support_shaders)
 
+    # A build with a compile job pool (the win-shared preset: CMAKE_JOB_POOL_COMPILE) runs
+    # slangc in that pool too, so "at most N compile jobs" bounds every compiler of the
+    # build and not only clang-cl. Without a pool nothing changes.
+    set(_job_pool)
+    if(CMAKE_JOB_POOL_COMPILE)
+        list(APPEND _job_pool JOB_POOL "${CMAKE_JOB_POOL_COMPILE}")
+    endif()
+
     set(_outputs)
 
     foreach(_shader IN LISTS ARGN)
@@ -118,6 +126,7 @@ function(compile_slang_shaders target output_dir)
             COMMENT "Compiling Slang shader ${_shader_name}"
             VERBATIM
             COMMAND_EXPAND_LISTS
+                ${_job_pool}
         )
 
         list(APPEND _outputs "${_output_shader}")

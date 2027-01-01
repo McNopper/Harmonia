@@ -3,6 +3,7 @@
 #include <string>
 
 #include "harmonia/core/Env.hpp"
+#include "harmonia/core/FrameThrottle.hpp"
 #include "harmonia/core/Logger.hpp"
 
 namespace harmonia::core {
@@ -12,7 +13,6 @@ namespace {
 /// The advisory thresholds of the capture: above 80 percent of the budget, or less
 /// than 1.5 GiB of it left.
 constexpr std::uint64_t kAdvisoryHeadroomBytes = 3ULL * 1024ULL * 1024ULL * 1024ULL / 2ULL;
-constexpr std::uint64_t kDefaultForeignPressureWarnMiB = 1536ULL;
 
 [[nodiscard]] std::string capSuffix(std::uint64_t capBytes) {
     return capBytes > 0U
@@ -46,21 +46,10 @@ DeviceHeapBudgets queryDeviceHeapBudgets(const DeviceContext& ctx) noexcept {
 }
 
 BudgetGuardScope budgetGuardScope() noexcept {
-    static const BudgetGuardScope cached = []() noexcept {
-        try {
-            const auto raw = getEnvString("HARMONIA_BUDGET_GUARD_SCOPE");
-            const env_bounds::Parsed<BudgetGuardScope> parsed = parseBudgetGuardScope(raw);
-            if (raw.has_value() && !raw->empty() && !parsed.valid) {
-                Logger::warn("HARMONIA_BUDGET_GUARD_SCOPE: '{}' is not one of off, capture, always - keeping the "
-                             "default of capture",
-                             *raw);
-            }
-            return parsed.value;
-        } catch (...) {
-            return BudgetGuardScope::Capture; // the environment could not be read: the default
-        }
-    }();
-    return cached;
+    // HARMONIA_BUDGET_GUARD_SCOPE wins; without it the machine profile decides (`shared`:
+    // always); without a profile the guard runs in captures only. The variable is read and an
+    // invalid value reported once, by machineProfile().
+    return machineProfile().budgetGuardScope;
 }
 
 const BudgetGuardPolicy& budgetGuardPolicy() noexcept {
@@ -121,15 +110,7 @@ std::uint64_t ownHeapBytes(const DeviceContext& ctx, std::uint32_t heap) noexcep
 }
 
 std::uint64_t foreignPressureWarnBytes() noexcept {
-    static const std::uint64_t cached = []() noexcept {
-        try {
-            return envMiB("HARMONIA_FOREIGN_PRESSURE_WARN_MIB", kDefaultForeignPressureWarnMiB) *
-                   env_bounds::kBytesPerMiB;
-        } catch (...) {
-            return kDefaultForeignPressureWarnMiB * env_bounds::kBytesPerMiB; // the environment could not be read
-        }
-    }();
-    return cached;
+    return machineProfile().foreignPressureWarnBytes;
 }
 
 std::optional<HeapPressure> queryForeignPressure(const DeviceContext& ctx) noexcept {

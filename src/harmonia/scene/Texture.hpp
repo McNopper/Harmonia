@@ -156,6 +156,19 @@ class SamplerCache {
     std::array<core::UniqueSampler, kCapacity> m_samplers{};
 };
 
+/// The thread count OpenImageIO's worker pool reports (`OIIO::getattribute("threads")`),
+/// or 0 when it reports none: what `configureImageIoThreads` last set, or the library's
+/// default ("every logical CPU") before anything set it.
+[[nodiscard]] unsigned imageIoThreads();
+
+/// Cap OpenImageIO's worker threads at @p threads (`OIIO::attribute("threads")`; at least
+/// one). Without it the library fans a large read or write out over every logical CPU. The
+/// family's cap is `core::hostThreads()` (`HARMONIA_CPU_THREADS`: half of the machine and
+/// at most eight by default); `App::bootstrap` applies it once, before any image is opened.
+/// The count changes no decoded pixel: the pool only distributes the scanline stripes of an
+/// image over threads, and a stripe decodes to the same bytes on any thread.
+void configureImageIoThreads(unsigned threads);
+
 class Texture {
   public:
     Texture() = default;

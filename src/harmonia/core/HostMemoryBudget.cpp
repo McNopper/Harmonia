@@ -7,6 +7,7 @@
 
 #include "harmonia/core/Env.hpp"
 #include "harmonia/core/EnvBounds.hpp"
+#include "harmonia/core/FrameThrottle.hpp"
 #include "harmonia/core/Logger.hpp"
 
 #if defined(_WIN32)
@@ -18,9 +19,6 @@
 namespace harmonia::core {
 
 namespace {
-
-constexpr std::uint64_t kDefaultBudgetMiB = 12288ULL;
-constexpr std::uint64_t kDefaultFloorMiB = 2048ULL;
 
 #if !defined(_WIN32)
 /// One `kB` line of /proc/meminfo, or nullopt when the file does not list @p key.
@@ -95,8 +93,11 @@ const HostBudgetPolicy& hostBudgetPolicy() noexcept {
     static const HostBudgetPolicy cached = []() noexcept {
         HostBudgetPolicy policy{};
         try {
-            policy.budgetBytes = envMiB("HARMONIA_HOST_BUDGET_MIB", kDefaultBudgetMiB) * env_bounds::kBytesPerMiB;
-            policy.floorBytes = envMiB("HARMONIA_HOST_COMMIT_FLOOR_MIB", kDefaultFloorMiB) * env_bounds::kBytesPerMiB;
+            // The budget is resolved by the machine profile (HARMONIA_HOST_BUDGET_MIB, else
+            // the default; the `shared` profile keeps the warning on).
+            policy.budgetBytes = machineProfile().hostBudgetBytes;
+            policy.floorBytes =
+                envMiB("HARMONIA_HOST_COMMIT_FLOOR_MIB", kDefaultHostCommitFloorMiB) * env_bounds::kBytesPerMiB;
             policy.refuseOverBudget = getEnvString("HARMONIA_FAIL_OVER_HOST_BUDGET") == std::optional<std::string>{"1"};
         } catch (...) {
             // The environment could not be read (an allocation failed): the defaults.

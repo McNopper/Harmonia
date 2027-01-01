@@ -54,9 +54,12 @@ namespace harmonia::core {
 /// effectively ONE-WAY. The destructor still attempts the restore (it succeeds when the
 /// process does hold CAP_SYS_NICE), and `restored()` reports whether it actually happened.
 ///
-/// Consequence for callers: use this only where the process is a one-shot batch job that
-/// exits immediately afterwards -- which is exactly `app::App::renderOffscreen()`. Do NOT wrap
-/// it around a long-lived interactive loop, or the process stays deprioritised forever.
+/// Consequence for callers: this is for a one-shot batch job that exits afterwards --
+/// `app::App::renderOffscreen()` -- or for a process that deliberately stays in the
+/// background for its whole lifetime: the `shared` machine profile (`core/FrameThrottle.hpp`)
+/// wraps the interactive loop of `app::App::run` in it on purpose, because the user asked
+/// for a window that never competes with the machine. Do NOT wrap it around any other
+/// long-lived loop: on POSIX the process stays deprioritised forever.
 ///
 /// Deliberately NOT the heavier "background" modes: `PROCESS_MODE_BACKGROUND_BEGIN` on
 /// Windows and `SCHED_BATCH`/`ioprio_set` on Linux also cut I/O and memory priority, which

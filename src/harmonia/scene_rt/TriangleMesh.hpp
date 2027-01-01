@@ -43,12 +43,12 @@ class TriangleMesh final : public harmonia::scene::Geometry {
     /// CPU MeshData, the BLAS, micromap and object bounds stay owned.
     void releaseStaticBuildInputs() noexcept;
     /// Release CPU vertex/index arrays of a static mesh once every build consumer
-    /// (meshlets, emissive inventory, BLAS/TLAS build) has run. Object bounds are cached
-    /// into m_data.bounds first so objectAabb() returns the identical AABB; BLAS,
-    /// micromap and renderer scene buffers are untouched. No-op on dynamic meshes
-    /// (deform/refit keeps host arrays) and idempotent. Owners must not call data()
-    /// for triangle arrays afterwards (Hyperion photon containment needs data() and
-    /// therefore never calls this).
+    /// (meshlets, emissive inventory, photon containment analysis, BLAS/TLAS build) has
+    /// run. Object bounds are cached into m_data.bounds first so objectAabb() returns the
+    /// identical AABB; BLAS, micromap and renderer scene buffers are untouched. No-op on
+    /// dynamic meshes (deform/refit keeps host arrays) and idempotent. Owners must not call
+    /// data() for triangle arrays afterwards: both renderers release in finishBuild, after
+    /// SceneBase::buildSceneBuffers ran every host-side consumer.
     void releaseStaticHostData() noexcept;
     [[nodiscard]] VkAccelerationStructureInstanceKHR
     makeInstance(std::uint32_t instanceCustomIndex,

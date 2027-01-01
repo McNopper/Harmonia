@@ -175,8 +175,11 @@ defaults is in [README: Command-line flags](README.md#command-line-flags).
 - Environment variables: `HARMONIA_PIPELINE_BINARY_CACHE`, `HARMONIA_FRAME_TIMING`,
   `HARMONIA_PRESENT_TIMING`, `HARMONIA_MEMORY_PRIORITY`, `HARMONIA_MEMORY_REPORT`,
   `HARMONIA_TEXTURE_MIP_CHAIN`, `HARMONIA_FAIL_OVER_BUDGET`, `HARMONIA_MAX_DEVICE_MEMORY_MIB`,
-  `HARMONIA_GPU_THROTTLE_PROFILE`, `HARMONIA_GPU_LOW_PRIORITY`, `HARMONIA_THROTTLE_DUTY_PCT`,
-  `HARMONIA_THROTTLE_MAX_SLEEP_MS` (plus test-only `HARMONIA_DN3M4_DIR`, below).
+  `HARMONIA_GPU_THROTTLE_PROFILE` (`courteous`, `desktop`, `shared`; the shared-machine
+  profile is in [README: Shared machine](README.md#shared-machine)),
+  `HARMONIA_GPU_LOW_PRIORITY`, `HARMONIA_THROTTLE_DUTY_PCT`,
+  `HARMONIA_THROTTLE_MAX_SLEEP_MS`, `HARMONIA_CPU_THREADS` (plus test-only
+  `HARMONIA_DN3M4_DIR`, below).
 
 ## Parity check
 
@@ -298,8 +301,12 @@ tree, unless `FETCHCONTENT_SOURCE_DIR_AETHER` points at one.
   (`GlarePass::createPipelines`). Shaders are loaded from `HARMONIA_SHADER_DIR`, never
   from the working directory.
 - **First configure** builds OpenImageIO from source (several minutes).
-- **GoogleTest discovery.** When `cmake --build` fails in the test-discovery step with
-  a 5 second timeout on a fresh test executable, run the build again.
+- **GoogleTest discovery.** Every `gtest_discover_tests` of `tests/CMakeLists.txt` has
+  `DISCOVERY_TIMEOUT 60`: discovery runs each freshly linked test executable once, and
+  CMake's 5 s default failed on a loaded machine (a cold DLL load or a virus scan on its
+  first start). If a build still fails in the test-discovery step, run the build again.
+  Every suite also carries an explicit `TIMEOUT 3600`, a scheduling bound far above its
+  workloads.
 - **Editable dependencies.** Aether and slang-math are fetched at pinned tags. To work
   against local copies, configure with `-DFETCHCONTENT_SOURCE_DIR_AETHER=<path>` and
   `-DFETCHCONTENT_SOURCE_DIR_SLANG_MATH=<path>`; the renderers need the same override

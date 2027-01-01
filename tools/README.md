@@ -236,7 +236,7 @@ Renders every manifest scene with both renderers and compares the batch. This ru
 complete parity comparison.
 
 ```text
-python tools/render_and_validate.py <hyperion_exe> <theia_exe> <output_root> [--manifest PATH] [--scene NAME] [--no-validate]
+python tools/render_and_validate.py <hyperion_exe> <theia_exe> <output_root> [--manifest PATH] [--scene NAME] [--no-validate] [--timeout SECONDS]
 ```
 
 For each scene it runs, with validation on:
@@ -246,11 +246,17 @@ hyperion.exe --scene <scene> --spp <hyperion_spp> --output <output_root>/<scene>
 theia.exe    --scene <scene> --no-postfx --offscreen-frames <theia_frames> --output <output_root>/<scene>/theia.exr --width <width> --height <height>
 ```
 
-`--no-validate` only renders. The values come from the manifest. A renderer that
-exits with an error stops the run. The comparison step passes file patterns that
-use a backslash as separator, so it works on Windows.
+`--no-validate` only renders. The values come from the manifest. The comparison step passes
+file patterns that use a backslash as separator, so it works on Windows.
 
-Exit code: 0 when the renders and the comparison succeed.
+Every process, the two renders of a scene and the comparison, runs under a timeout
+(`--timeout`, default 1800 s), so a renderer that hangs under machine load cannot hang the
+sweep. A renderer that exceeds it is terminated, and the run ends with exit code 1 and one
+message that names the scene; a renderer that exits non-zero ends the run the same way,
+naming a clean refusal (exit code 1) or a failure. Nothing partial is compared.
+
+Exit code: 0 when the renders and the comparison succeed, 1 on a timeout, a renderer exit
+or a failed comparison.
 
 ### check_vulkan_validation.py
 
@@ -441,6 +447,13 @@ Studio installation. The complete output is written to `build/clang_tidy.log`.
 ```text
 python tools/check_tidy.py [--db PATH] [--jobs N]
 ```
+
+Without `--jobs`, the number of parallel clang-tidy processes is
+`min(cpu_count - 2, HARMONIA_CPU_THREADS)`: the family's CPU headroom cap, half of the
+machine's logical CPUs and at most 8 (18 processes on a 20-thread machine before), or the
+whole-number value of `HARMONIA_CPU_THREADS` between 1 and 1024. The lane is the heaviest
+CPU load the family produces, so it leaves half of a shared machine to other work; an
+explicit `--jobs N` is taken as given.
 
 Exit codes: 0 clean, 1 failing findings, 77 when clang-tidy or the database is missing.
 Also registered as the ctest `test_tidy` (label `analysis`).

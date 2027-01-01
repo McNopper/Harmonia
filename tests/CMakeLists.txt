@@ -30,6 +30,10 @@ add_executable(harmonia_unit_tests
     unit/test_host_memory_budget.cpp
     unit/test_memory_budget.cpp
     unit/test_error_latch.cpp
+    unit/test_host_threads.cpp
+    unit/test_machine_profile.cpp
+    unit/test_pipeline_binary_cache_policy.cpp
+    unit/test_atomic_file.cpp
 )
 
 target_link_libraries(harmonia_unit_tests
@@ -41,7 +45,10 @@ target_compile_definitions(harmonia_unit_tests
     PRIVATE HARMONIA_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
 )
 
-gtest_discover_tests(harmonia_unit_tests PROPERTIES RUN_SERIAL TRUE)
+# Test discovery runs each fresh test executable once (a cold DLL load or a virus scan on
+# its first start); the 5 s default fails a build on a loaded machine. The 3600 s bound is
+# a scheduling bound far above every workload, not a test oracle.
+gtest_discover_tests(harmonia_unit_tests DISCOVERY_TIMEOUT 60 PROPERTIES RUN_SERIAL TRUE TIMEOUT 3600)
 
 # ---------------------------------------------------------------------------
 # Component tests — single Vulkan object lifecycle (Buffer, Image, CommandPool)
@@ -132,7 +139,9 @@ target_compile_definitions(harmonia_component_tests PRIVATE
     HARMONIA_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
 )
 
-gtest_discover_tests(harmonia_component_tests PROPERTIES RUN_SERIAL TRUE)
+# DISCOVERY_TIMEOUT and TIMEOUT as for harmonia_unit_tests: this GPU suite holds the slowest
+# tests of the repository, about 10 s each.
+gtest_discover_tests(harmonia_component_tests DISCOVERY_TIMEOUT 60 PROPERTIES RUN_SERIAL TRUE TIMEOUT 3600)
 
 # Focused NRD/A-SVGF component binary. Keeping this separate from the unrelated
 # BSDF measurement shader also makes the NRD stage independently buildable when
@@ -151,7 +160,7 @@ target_compile_definitions(harmonia_nrd_component_tests PRIVATE
     HARMONIA_SHADER_DIR="${HARMONIA_SHADER_OUTPUT_DIR}"
 )
 add_dependencies(harmonia_nrd_component_tests harmonia_shaders)
-gtest_discover_tests(harmonia_nrd_component_tests PROPERTIES RUN_SERIAL TRUE)
+gtest_discover_tests(harmonia_nrd_component_tests DISCOVERY_TIMEOUT 60 PROPERTIES RUN_SERIAL TRUE TIMEOUT 3600)
 
 set(COMPILE_SLANG_EXTRA_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/shaders")
 # The measure test imports the shipped BSDF: a change to one of these modules recompiles the
@@ -236,4 +245,4 @@ target_compile_definitions(harmonia_integration_tests
     PRIVATE AETHER_ASSETS_DIR="${aether_SOURCE_DIR}/assets"
 )
 
-gtest_discover_tests(harmonia_integration_tests PROPERTIES RUN_SERIAL TRUE)
+gtest_discover_tests(harmonia_integration_tests DISCOVERY_TIMEOUT 60 PROPERTIES RUN_SERIAL TRUE TIMEOUT 3600)
