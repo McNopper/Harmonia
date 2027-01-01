@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-#include "aether/format/SceneAnimator.hpp"
+#include "aether/types/AnimationPose.hpp"
 #include "aether/types/OpacityMicromap.hpp"
 #include "aether/types/SceneDesc.hpp"
 #include "harmonia/DeviceContext.hpp"
@@ -149,6 +149,11 @@ class SceneBase : public ISceneBuilder {
     /// deformation pass feeds to the BLAS refit. Empty without attached skins;
     /// deterministic (the same time always yields the same matrices).
     [[nodiscard]] std::vector<aether::SkinPose> evaluateSkins(float seconds) const;
+
+    /// ANI8: the camera pose of the most recent evaluation (the placement the evaluated
+    /// scene carries), nullopt without an attached source. Reads the storage
+    /// `evaluatedScene()` returns - no second evaluation.
+    [[nodiscard]] std::optional<aether::CameraPose> evaluatedCameraPose() const;
 
     /// ANI4: refit every dynamic (skinned) mesh's BLAS in place - call AFTER the
     /// deformation pass rewrote its vertex buffer and BEFORE the TLAS update

@@ -1,0 +1,24 @@
+# check_seams contract - Harmonia, the engine.
+#
+# Seam 1 (the scene description interface): the description's reader layer - the
+# format parsers and the CPU evaluation of Aether - is included by the reader
+# files only; every other file includes the plain-data layer (aether/types)
+# through the engine's headers. A header never includes a reader, so the reader
+# cannot reach a file through an include chain. Tests are out of scope: a test
+# may include the reader to test it. The allow-list shrinks to the reader
+# module (src/harmonia/scene_reader/*) with S2.
+
+[[seam]]
+name = "description-reader"
+scope = ["src/**"]
+forbidden = ["aether/format/"]
+allowed = [
+    "src/harmonia/scene/SceneLoader.cpp",
+    "src/harmonia/scene/MaterialLibrary.cpp",
+    "src/harmonia/scene/SceneBase.cpp",
+]
+
+[[seam]]
+name = "description-header"
+scope = ["src/**/*.hpp"]
+forbidden = ["aether/format/"]

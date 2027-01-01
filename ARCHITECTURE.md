@@ -453,10 +453,15 @@ architecture-beta
   loader:R --> L:scene
 ```
 
-The seam is not clean yet in three places; they are roadmap items (Harmonia `PLAN.md`, S1 to S4):
+The seam is held by a gate, `tools/check_seams.py`, in every repository: a renderer includes no
+header of the description library, Harmonia includes Aether's reader layer in the files of its
+reader only and never in a header, and Aether's plain-data layer includes nothing of its reader
+layer; the renderer contracts list `aether` as a forbidden dependency as well. Two of the three places below are closed; the open one is a
+roadmap item (Harmonia `PLAN.md`, S2):
 
-1. Both renderers include Aether in one file to call `aether::SceneAnimator::cameraPoseFromEvaluated`.
-   Camera evaluation belongs to the engine; a renderer includes no format library.
+1. **Closed.** Both renderers called `aether::SceneAnimator::cameraPoseFromEvaluated`. Camera
+   evaluation belongs to the engine now (`SceneBase::evaluatedCameraPose`), and the evaluated poses
+   (`CameraPose`, `SkinPose`) are plain data of `aether::types`; a renderer includes no format library.
 2. `SceneLoader` is bound to the Aether reader by name and by call. The format-neutral importer
    and the reader are to be separated behind a reader interface, so that a second reader is a new
    module and not an edit of the importer.
@@ -1142,17 +1147,21 @@ The rules that shape the architecture; the full list with its consequences is in
 
 ## Architecture gates in the five repositories
 
-The same three gates hold the architecture and the documentation in every repository. Their
+The same gates hold the architecture, the seams and the documentation in every repository. Their
 engines are vendored in each repository (`tools/check_arch.py`, `tools/check_docs_refs.py`,
-`tools/check_dead.py`), so no gate depends on a per-user installation.
+`tools/check_dead.py`, `tools/check_seams.py`, `tools/mermaid/check_mermaid.mjs`), so no gate depends
+on a per-user installation beyond Node for the diagram gate.
 
 | Gate | Command | Fails when | Registered as |
 |------|---------|------------|---------------|
 | Module contract | `python tools/check_arch.py` | an undeclared include, an upward edge, a cycle, an unclassified file, a header outside its namespace (Harmonia), a file of 1000 lines or more, or a diagram that drifted from the contract | ctest `test_arch` (label `analysis`), always; also a step of the CI lint job |
 | Documentation references | `python tools/check_docs_refs.py . --strict` | a relative link or a backticked repository path points to a file that is not tracked | ctest `test_docs_refs` (label `analysis`), always; also a step of the CI lint job |
 | Dead code | `python tools/check_dead.py --family ..` | a symbol without a consumer; cross-repo consumers are rescued with `--family` | ctest `test_dead` (label `analysis`) where the sibling checkouts exist next to the repository; a checkout without siblings (a CI runner) skips it |
+| Seams | `python tools/check_seams.py --repo .` | a file includes a library its contract (`tools/check_seams.toml`) forbids: a renderer the description library, an engine header or a file outside its reader the reader layer, the plain-data layer the reader layer, the math library any family repository | ctest `test_seams` (label `analysis`), always; also a step of the CI lint job |
+| Diagrams | `node check_mermaid.mjs ../..` from `tools/mermaid` | a Mermaid block of the tracked Markdown does not parse or render with the pinned Mermaid 13 | ctest `test_mermaid` (label `analysis`) where Node and the pinned install exist; a step of the CI lint job |
 
-The vendored `check_arch` engine is 1.5.2 in all five repositories. CI lints (clang-format
+The vendored gate engines (`check_arch` 1.5.2, `check_dead` 1.1.2, `check_seams` 1.0.0) are identical
+in all five repositories. CI lints (clang-format
 22.1.3, cppcheck, ruff, bandit, the architecture and documentation gates, actionlint, yamllint,
 the vcpkg advisory check) and builds on `windows-latest` and `ubuntu-26.04`; Aether's CI also runs
 its CPU tests there. The GPU test suites run locally, one job at a time.
@@ -1266,6 +1275,7 @@ External includes (`NRD`, `OpenImageIO`, `SDL3`, `aether`, `gtest`, `slang-math`
 
 ```text
 python tools/check_arch.py --repo . --doc ARCHITECTURE.md --report
+python tools/check_seams.py --repo .   # the seam gate: the include rules of tools/check_seams.toml
 ```
 
 Exit codes: 0 clean, 1 violations, 2 a contract or usage error, 77 skipped. The check is

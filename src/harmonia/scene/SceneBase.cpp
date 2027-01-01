@@ -400,6 +400,14 @@ std::vector<aether::SkinPose> SceneBase::evaluateSkins(float seconds) const {
     return aether::SceneAnimator::evaluateSkins(*m_animation, seconds, *m_evaluatedAnimation);
 }
 
+std::optional<aether::CameraPose> SceneBase::evaluatedCameraPose() const {
+    const aether::SceneDesc* evaluated = evaluatedScene();
+    if (evaluated == nullptr) {
+        return std::nullopt;
+    }
+    return aether::SceneAnimator::cameraPoseFromEvaluated(*evaluated);
+}
+
 void SceneBase::setAnimationTime(float seconds) {
     if (!m_animation) {
         return;

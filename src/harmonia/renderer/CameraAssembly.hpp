@@ -3,7 +3,7 @@
 
 #include <optional>
 
-#include "aether/format/SceneAnimator.hpp"
+#include "aether/types/AnimationPose.hpp"
 #include "harmonia/renderer/Camera.hpp"
 #include "harmonia/scene/SceneLoader.hpp"
 

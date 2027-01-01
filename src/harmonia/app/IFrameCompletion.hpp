@@ -8,6 +8,7 @@
 
 #include "harmonia/core/CommandPool.hpp"
 #include "harmonia/core/Deadline.hpp"
+#include "harmonia/core/EnvBounds.hpp"
 #include "harmonia/core/Logger.hpp"
 
 namespace harmonia::app {

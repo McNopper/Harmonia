@@ -358,10 +358,10 @@ quality. Odd dimensions are padded to even ones.
 ## Repository checks
 
 The scripts of this section are the repository checks: the module contract, the
-documentation gate, dead code, clang-tidy, coverage, the Mermaid gate and the
-dependency-advisory gate. The first six are vendored in every repository of the family;
-the advisory gate lives here, and the other repositories run it from the Harmonia
-checkout next to them.
+seam gate, the documentation gate, dead code, clang-tidy, coverage, the Mermaid gate
+and the dependency-advisory gate. The first seven are vendored in every repository of
+the family; the advisory gate lives here, and the other repositories run it from the
+Harmonia checkout next to them.
 
 ### check_arch.py
 
@@ -435,6 +435,35 @@ the ctest `test_dead` (label `analysis`) where the sibling checkouts exist next 
 repository; a checkout without siblings (a CI runner) skips the registration, because the
 family mode is what keeps a cross-repo header from being reported. `--version` prints the
 version of the check (`check_dead 1.1.2`).
+
+### check_seams.py
+
+The seam gate (the same file in every repository of the family). A seam is an interface two
+parts of the family agree on; the gate turns the major seams of this repository's `PLAN.md`
+("Architecture seams") into include rules, so a seam is checked on every build instead of
+remembered. The rules live in the per-repository contract `tools/check_seams.toml` as
+`[[seam]]` tables (`name`, `scope`, `forbidden`, `allowed`, `permitted`); nothing is
+per-repository in the script. In this repository two rules hold, both on seam 1 (the scene
+description interface): the description's reader layer (`Aether/src/aether/format/`, its parsers
+and CPU evaluation) is included by the reader files the contract allow-lists only, and never by a
+header, so a reader cannot reach a file through an include chain; every other file includes the
+plain-data layer (`Aether/src/aether/types/`) instead. Tests are out of scope: a test may include the
+reader to test it. The allow-list shrinks to the reader module with S2.
+
+```text
+python tools/check_seams.py [--repo DIR] [--contract FILE]
+python tools/test_check_seams.py
+```
+
+Output: one `info  seam <name>: <n> files in scope` line per rule, then one
+`seam  <name>: <file>:<line>: #include "<path>"` line per finding and
+`check_seams: <n> finding(s) - ...`; a clean run ends with `check_seams: clean (<n> files,
+<n> rule(s))`.
+
+Exit codes: 0 clean, 1 findings or a broken contract, 77 no contract or nothing scanned
+(skipped). The same check is registered as the ctest `test_seams` (label `analysis`) and its
+receipts on synthetic trees as `test_check_seams`; the CI lint job runs the gate.
+`tools/test_check_seams.py` needs no build and no GPU.
 
 ### check_tidy.py
 

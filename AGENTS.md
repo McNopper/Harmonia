@@ -265,8 +265,9 @@ repositories and its findings stay at zero: fix the code, do not grow the ignore
 A local Windows build does not prove a Linux build.
 
 **Checks on the source.** ctest label `analysis` runs `test_tidy` (`clang-diagnostic*`,
-`clang-analyzer*`, `bugprone*` fail), `test_arch` and `test_docs_refs` (vendored engines in
-`tools/`, always registered; the CI lint job runs both), `test_mermaid` (where Node and the
+`clang-analyzer*`, `bugprone*` fail), `test_arch`, `test_docs_refs`, `test_seams` and
+`test_check_seams` (vendored engines in `tools/`, always registered; the CI lint job runs the
+three gates), `test_mermaid` (where Node and the
 Mermaid install exist), `test_dead` (where the sibling checkouts
 exist next to the repository), plus `test_compare_metrics` and
 `test_compare_sequences`. Never hand-edit the `arch` block or generated diagrams of
