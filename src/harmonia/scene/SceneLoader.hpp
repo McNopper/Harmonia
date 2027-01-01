@@ -46,10 +46,11 @@ namespace harmonia::scene {
 ///                                            are derived from the rotation quaternion)
 ///   - tonemapper ("aces" | "agx" | "reinhard" | "hable")
 ///                                          → SceneConfig::tonemapper enum value
-///   - post_tonemap.renderer ("green_screen") → SceneConfig::postTonemapRenderer
-///   - render-stage toggles (in [render] or its referenced preset):
-///       enable_accumulation_stage / enable_denoiser_stage /
-///       enable_tonemapper_stage   → SceneConfig stage toggle optionals
+///   - SceneDesc::postTonemapRenderer (raw `renderer` of [post_tonemap], e.g. "green_screen")
+///                                          → SceneConfig::postTonemapRenderer
+///   - SceneDesc::renderStages (RenderStagesDesc::accumulation / denoiser / tonemapper)
+///                                          → SceneConfig::accumulationStageEnabled /
+///                                            denoiserStageEnabled / tonemapperStageEnabled
 ///   - working_color_space ("lin_rec2020_scene" | "lin_rec709_scene")
 ///                                          → SceneConfig::workingColorSpace
 ///   - meshes (OBJ / box / sphere) + instances with TRS (glTF T × R × S);
@@ -102,10 +103,12 @@ class SceneLoader {
     /// environment map) resolve against the scene file's directory first, then
     /// against @p assetsDir.
     /// Returns a SceneConfig with camera / render overrides on success,
-    /// or VK_ERROR_INITIALIZATION_FAILED if the file cannot be opened, a
-    /// referenced asset fails to load, or [render] working_color_space is not a
-    /// scene-referred linear token (H-05: unknown / display-referred spaces are
-    /// rejected, never silently defaulted).
+    /// or VK_ERROR_INITIALIZATION_FAILED if the reader rejects the scene file
+    /// (cannot be opened, invalid TOML, a missing or malformed `reference`
+    /// preset in the scene or assets directory), a referenced asset fails to
+    /// load, or [render] working_color_space is not a scene-referred linear
+    /// token (H-05: unknown / display-referred spaces are rejected, never
+    /// silently defaulted).
     /// `materialMipChain` controls whether declared material textures upload their full
     /// mip chain (true) or level 0 only (false — for material-LOD-off consumers such as
     /// estimator-pure captures). Environment/IBL maps keep their own chain.

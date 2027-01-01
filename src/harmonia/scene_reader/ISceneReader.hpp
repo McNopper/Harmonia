@@ -27,6 +27,7 @@ namespace harmonia::scene_reader {
 /// same model, never an edit of the importer.
 ///
 ///   readScene                  `aether::SceneParser::parse` (both forms)
+///   readScene (assetsDir)      `aether::SceneParser::parse` (three-argument form)
 ///   readObj                    `aether::ObjImporter::parse`
 ///   readOpacityMicromap        `aether::OmmImporter::parse`
 ///   readMaterialLibrary        `aether::MaterialLibrary::load`, its result `materials()`
@@ -46,6 +47,13 @@ class ISceneReader {
     /// As `readScene(sceneFile)`, reporting the parser's reason for a rejection in @p errorMessage
     /// verbatim (`aether::SceneParser::parse(sceneFile, errorMessage)`).
     [[nodiscard]] virtual std::optional<aether::SceneDesc> readScene(const std::filesystem::path& sceneFile,
+                                                                     std::string* errorMessage) const = 0;
+
+    /// As `readScene(sceneFile, errorMessage)`, resolving `reference` presets against the scene
+    /// file's directory first and then @p assetsDir (`aether::SceneParser::parse(sceneFile,
+    /// assetsDir, errorMessage)`); an empty @p assetsDir searches the scene directory only.
+    [[nodiscard]] virtual std::optional<aether::SceneDesc> readScene(const std::filesystem::path& sceneFile,
+                                                                     const std::filesystem::path& assetsDir,
                                                                      std::string* errorMessage) const = 0;
 
     /// Parse a Wavefront OBJ file into its named mesh groups (`aether::ObjImporter::parse`).

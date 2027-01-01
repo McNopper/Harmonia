@@ -139,7 +139,7 @@ local checkout instead.
 |------------|---------|-------------|-----------------|------------|
 | slang-math | nothing | nothing | `slang-math` (interface, alias `slang-math::slang-math`) | none |
 | Aether | slang-math at `v1.0.0-pre-alpha` | toml++ | `aether` (alias `aether::aether`) | `aether-validate` |
-| Harmonia | Aether at `v1.3.0-pre-alpha`, slang-math at `v1.0.0-pre-alpha` | OpenImageIO, toml++, NRD, Vulkan SDK (volk, SDL3, Slang) | `harmonia_vocab`, `harmonia_utils`, `harmonia_core`, `harmonia_low_level`, `harmonia_rt`, `harmonia_scene_reader`, `harmonia_scene`, `harmonia_scene_rt`, `harmonia_passes`, `harmonia_app` | none |
+| Harmonia | Aether at `v1.3.0-pre-alpha`, slang-math at `v1.0.0-pre-alpha` | OpenImageIO, NRD, Vulkan SDK (volk, SDL3, Slang) | `harmonia_vocab`, `harmonia_utils`, `harmonia_core`, `harmonia_low_level`, `harmonia_rt`, `harmonia_scene_reader`, `harmonia_scene`, `harmonia_scene_rt`, `harmonia_passes`, `harmonia_app` | none |
 | Hyperion | Aether and Harmonia at `v1.3.0-pre-alpha`, GoogleTest at `v1.15.2` | as Harmonia | `hyperion_vocab`, `hyperion_scene`, `hyperion_renderer`, `hyperion_demo` | `hyperion` |
 | Theia | as Hyperion | as Harmonia, plus meshoptimizer | `theia_scene`, `theia_camera`, `theia_renderer_core`, `theia_depth`, `theia_cull`, `theia_renderer`, `theia_gi`, `theia_postfx`, `theia_demo` | `theia` |
 
@@ -454,13 +454,16 @@ instant), and `AetherSceneReader` is the first implementation - a 1:1 forwarding
 `scene::MaterialLibrary` take an `ISceneReader` and `SceneBase` an `ISceneEvaluation`, each
 defaulting to the process-wide Aether reader (`aetherSceneReader()`), so no caller names a format
 library. Harmonia's import port stays `SceneLoader`: it walks a description and streams it through
-`ISceneBuilder` into the renderer's `Scene`. OpenUSD or glTF would be another reader: a new module
+`ISceneBuilder` into the renderer's `Scene`. The seam's rule is that files are read in one place
+- the reader module - and how a renderer interprets what was read is the renderer's decision:
+`SceneLoader` opens no format file itself, and the settings of `[render]` reach it as
+`SceneDesc::renderStages` and `SceneDesc::postTonemapRenderer`, to interpret as it sees fit. OpenUSD or glTF would be another reader: a new module
 implementing the two ports against the same model, never an edit of the importer; the engine side
 (`ISceneBuilder`, `SceneBase`, the material model) does not change.
 
 | Port | Header | Members (the Aether function each mirrors) |
 |------|--------|---------------------------------------------|
-| `ISceneReader` | `src/harmonia/scene_reader/ISceneReader.hpp` | pure: `readScene` (`SceneParser::parse`, both forms), `readObj` (`ObjImporter::parse`), `readOpacityMicromap` (`OmmImporter::parse`), `readMaterialLibrary` (`MaterialLibrary::load` with `materials()`), `validateSkinVertexCounts`, `validateMorphVertexCounts` (the two bind-time validators) |
+| `ISceneReader` | `src/harmonia/scene_reader/ISceneReader.hpp` | pure: `readScene` (`SceneParser::parse`, three forms, including the assets-directory preset search), `readObj` (`ObjImporter::parse`), `readOpacityMicromap` (`OmmImporter::parse`), `readMaterialLibrary` (`MaterialLibrary::load` with `materials()`), `validateSkinVertexCounts`, `validateMorphVertexCounts` (the two bind-time validators) |
 | `ISceneEvaluation` | `src/harmonia/scene_reader/ISceneEvaluation.hpp` | pure: `evaluate` (`SceneAnimator::evaluate`, both forms), `evaluateSkins`, `evaluateMorphWeights` (the reusable-output forms), `cameraPoseFromEvaluated`, `skinDualQuaternions` |
 | `AetherSceneReader` | `src/harmonia/scene_reader/AetherSceneReader.hpp` | implements both ports over Aether's reader layer; `aetherSceneReader()` returns the process-wide instance |
 

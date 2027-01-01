@@ -23,6 +23,12 @@ std::optional<aether::SceneDesc> AetherSceneReader::readScene(const std::filesys
     return aether::SceneParser::parse(sceneFile, errorMessage);
 }
 
+std::optional<aether::SceneDesc> AetherSceneReader::readScene(const std::filesystem::path& sceneFile,
+                                                              const std::filesystem::path& assetsDir,
+                                                              std::string* errorMessage) const {
+    return aether::SceneParser::parse(sceneFile, assetsDir, errorMessage);
+}
+
 std::optional<std::vector<aether::MeshGroup>> AetherSceneReader::readObj(const std::filesystem::path& path) const {
     return aether::ObjImporter::parse(path);
 }

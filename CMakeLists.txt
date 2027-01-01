@@ -494,8 +494,9 @@ target_link_libraries(harmonia_scene_reader PUBLIC harmonia::vocab aether::aethe
 
 add_library(harmonia_scene STATIC ${HARMONIA_scene_SOURCES})
 add_library(harmonia::scene ALIAS harmonia_scene)
+# scene interprets the description the reader produced; it reads no TOML itself (no toml++ link).
 target_link_libraries(harmonia_scene PUBLIC harmonia::scene_reader harmonia::rt aether
-    PRIVATE OpenImageIO::OpenImageIO tomlplusplus::tomlplusplus)
+    PRIVATE OpenImageIO::OpenImageIO)
 add_library(harmonia_scene_rt STATIC ${HARMONIA_scene_rt_SOURCES})
 add_library(harmonia::scene_rt ALIAS harmonia_scene_rt)
 target_link_libraries(harmonia_scene_rt PUBLIC harmonia::scene harmonia::rt)

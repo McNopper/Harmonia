@@ -24,6 +24,10 @@ class AetherSceneReader final : public ISceneReader, public ISceneEvaluation {
     [[nodiscard]] std::optional<aether::SceneDesc> readScene(const std::filesystem::path& sceneFile,
                                                              std::string* errorMessage) const override;
 
+    [[nodiscard]] std::optional<aether::SceneDesc> readScene(const std::filesystem::path& sceneFile,
+                                                             const std::filesystem::path& assetsDir,
+                                                             std::string* errorMessage) const override;
+
     [[nodiscard]] std::optional<std::vector<aether::MeshGroup>>
     readObj(const std::filesystem::path& path) const override;
 

@@ -8,7 +8,6 @@
 #include <slang-math/slang-math.hpp>
 #include <string>
 #include <string_view>
-#include <toml++/toml.hpp>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -26,64 +25,6 @@
 namespace harmonia::scene {
 
 namespace {
-
-void applyStageTogglesFromTable(const toml::table& table, SceneLoader::SceneConfig& cfg) {
-    if (const auto v = table["enable_accumulation_stage"].value<bool>()) {
-        cfg.accumulationStageEnabled = *v;
-    }
-    if (const auto v = table["enable_denoiser_stage"].value<bool>()) {
-        cfg.denoiserStageEnabled = *v;
-    }
-    if (const auto v = table["enable_tonemapper_stage"].value<bool>()) {
-        cfg.tonemapperStageEnabled = *v;
-    }
-
-    if (const toml::table* stages = table["stages"].as_table()) {
-        if (const auto v = (*stages)["accumulation"].value<bool>()) {
-            cfg.accumulationStageEnabled = *v;
-        }
-        if (const auto v = (*stages)["denoiser"].value<bool>()) {
-            cfg.denoiserStageEnabled = *v;
-        }
-        if (const auto v = (*stages)["tonemapper"].value<bool>()) {
-            cfg.tonemapperStageEnabled = *v;
-        }
-    }
-}
-
-void applyPostTonemapOverrideFromTable(const toml::table& table, SceneLoader::SceneConfig& cfg) {
-    if (const toml::table* postTonemap = table["post_tonemap"].as_table()) {
-        if (const auto renderer = (*postTonemap)["renderer"].value<std::string>()) {
-            cfg.postTonemapRenderer = *renderer;
-        }
-    }
-}
-
-void parseRenderStageToggles(const std::filesystem::path& sceneFile, SceneLoader::SceneConfig& cfg) {
-    try {
-        const toml::table root = toml::parse_file(sceneFile.string());
-        const toml::table* render = root["render"].as_table();
-        if (render == nullptr) {
-            return;
-        }
-
-        if (const auto ref = (*render)["reference"].value<std::string>()) {
-            try {
-                const std::filesystem::path refPath = sceneFile.parent_path() / *ref;
-                const toml::table renderPreset = toml::parse_file(refPath.string());
-                applyStageTogglesFromTable(renderPreset, cfg);
-                applyPostTonemapOverrideFromTable(renderPreset, cfg);
-            } catch (const toml::parse_error&) {
-                core::Logger::warn("SceneLoader: malformed render preset reference '{}'", *ref);
-            }
-        }
-
-        applyStageTogglesFromTable(*render, cfg);
-        applyPostTonemapOverrideFromTable(*render, cfg);
-    } catch (const toml::parse_error&) {
-        core::Logger::warn("SceneLoader: failed to parse '{}' for stage toggles", sceneFile.string());
-    }
-}
 
 // Convert Aether's renderer-agnostic object-space mesh into Harmonia's GpuVertex
 // layout. OBJ vertex tangents are zero (mirrors the previous importer; tangents
@@ -742,14 +683,20 @@ std::expected<SceneLoader::SceneConfig, VkResult> SceneLoader::load(const std::f
                                                                     bool materialMipChain,
                                                                     const scene_reader::ISceneReader& reader) {
     // Parsing is the reader's - SceneLoader only resolves and uploads.
-    std::optional<aether::SceneDesc> desc = reader.readScene(sceneFile);
+    std::string readError;
+    std::optional<aether::SceneDesc> desc = reader.readScene(sceneFile, assetsDir, &readError);
     if (!desc) {
-        core::Logger::error("SceneLoader: cannot open '{}'", sceneFile.string());
+        core::Logger::error("SceneLoader: failed to read '{}': {}", sceneFile.string(), readError);
         return std::unexpected(VK_ERROR_INITIALIZATION_FAILED);
     }
 
     SceneConfig cfg{};
-    parseRenderStageToggles(sceneFile, cfg);
+    // Stage toggles and post-tonemap renderer are interpreted from the description the
+    // reader produced (presets included); SceneLoader never re-reads the scene TOML.
+    cfg.accumulationStageEnabled = desc->renderStages.accumulation;
+    cfg.denoiserStageEnabled = desc->renderStages.denoiser;
+    cfg.tonemapperStageEnabled = desc->renderStages.tonemapper;
+    cfg.postTonemapRenderer = desc->postTonemapRenderer;
     SceneLoadContext c{assetsDir, sceneFile.parent_path(), ctx, pool, scene, cfg, reader};
     c.materialMipChain = materialMipChain;
 

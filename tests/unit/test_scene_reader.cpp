@@ -104,6 +104,7 @@ template <typename T> [[nodiscard]] bool same(const T& a, const T& b) {
 [[nodiscard]] bool same(const aether::LinkMeta& a, const aether::LinkMeta& b);
 [[nodiscard]] bool same(const aether::SceneMeta& a, const aether::SceneMeta& b);
 [[nodiscard]] bool same(const aether::LightDesc& a, const aether::LightDesc& b);
+[[nodiscard]] bool same(const aether::RenderStagesDesc& a, const aether::RenderStagesDesc& b);
 [[nodiscard]] bool same(const aether::SceneDesc& a, const aether::SceneDesc& b);
 [[nodiscard]] bool same(const aether::SkinPose& a, const aether::SkinPose& b);
 
@@ -460,6 +461,7 @@ bool same(const aether::SceneDesc& a, const aether::SceneDesc& b) {
                        &aether::SceneDesc::tonemapper,
                        &aether::SceneDesc::postTonemapRenderer,
                        &aether::SceneDesc::workingColorSpace,
+                       &aether::SceneDesc::renderStages,
                        &aether::SceneDesc::hazeDensity,
                        &aether::SceneDesc::hazeHeight,
                        &aether::SceneDesc::meta,
@@ -475,6 +477,14 @@ bool same(const aether::SceneDesc& a, const aether::SceneDesc& b) {
                        &aether::SceneDesc::skins,
                        &aether::SceneDesc::morphs,
                        &aether::SceneDesc::morphWeights);
+}
+
+bool same(const aether::RenderStagesDesc& a, const aether::RenderStagesDesc& b) {
+    return sameMembers(a,
+                       b,
+                       &aether::RenderStagesDesc::accumulation,
+                       &aether::RenderStagesDesc::denoiser,
+                       &aether::RenderStagesDesc::tonemapper);
 }
 
 bool same(const aether::SkinPose& a, const aether::SkinPose& b) {
@@ -523,7 +533,8 @@ TEST(SceneReaderPort, ReadSceneIsTheParser) {
                               "skinned_orbit.scene.toml",
                               "skinned_dqs.scene.toml",
                               "analytic_lights.scene.toml",
-                              "haze.scene.toml"}) {
+                              "haze.scene.toml",
+                              "feature_matrix.scene.toml"}) {
         SCOPED_TRACE(scene);
         const std::filesystem::path file = assetsDir() / scene;
         const auto port = reader.readScene(file);
@@ -540,6 +551,17 @@ TEST(SceneReaderPort, ReadSceneIsTheParser) {
         EXPECT_TRUE(same(*portReported, *directReported));
         EXPECT_EQ(portError, directError);
         EXPECT_EQ(portError, "untouched") << "a successful parse leaves the error text alone";
+
+        // The assets-directory form on an in-assets scene finds the same description.
+        portError = "untouched";
+        directError = "untouched";
+        const auto portAssets = reader.readScene(file, assetsDir(), &portError);
+        const auto directAssets = aether::SceneParser::parse(file, assetsDir(), &directError);
+        ASSERT_TRUE(portAssets.has_value() && directAssets.has_value());
+        EXPECT_TRUE(same(*portAssets, *directAssets));
+        EXPECT_TRUE(same(*portAssets, *port));
+        EXPECT_EQ(portError, directError);
+        EXPECT_EQ(portError, "untouched");
     }
 }
 
@@ -584,6 +606,105 @@ TEST(SceneReaderPort, ReadSceneErrorsAreTheParserErrors) {
     EXPECT_FALSE(aether::SceneParser::parse(syntax, &directError).has_value());
     ASSERT_EQ(portError, directError);
     EXPECT_TRUE(portError.starts_with("TOML syntax error: ")) << portError;
+}
+
+TEST(SceneReaderPort, ReadSceneWithAssetsDirIsTheParser) {
+    const harmonia::scene_reader::ISceneReader& reader = harmonia::scene_reader::aetherSceneReader();
+    ScratchDir scratch;
+    const std::filesystem::path sceneDir = scratch.path() / "scene";
+    const std::filesystem::path assets = scratch.path() / "assets";
+    std::filesystem::create_directories(sceneDir / "presets");
+    std::filesystem::create_directories(assets / "presets");
+
+    auto writeFile = [](const std::filesystem::path& p, std::string_view text) {
+        std::filesystem::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << text;
+    };
+
+    // 1. Preset lives only in the assets directory; scene carries inline toggles on top.
+    writeFile(assets / "presets" / "stages.render.toml",
+              "samples_per_pixel = 64\n"
+              "max_depth = 8\n"
+              "enable_denoiser_stage = false\n"
+              "stages.tonemapper = true\n");
+    const std::filesystem::path stageScene = sceneDir / "stages.scene.toml";
+    writeFile(stageScene,
+              "[render]\n"
+              "reference = \"presets/stages.render.toml\"\n"
+              "enable_tonemapper_stage = false\n"
+              "[post_tonemap]\n"
+              "renderer = \"green_screen\"\n");
+
+    std::string portError = "untouched";
+    std::string directError = "untouched";
+    const auto portAssets = reader.readScene(stageScene, assets, &portError);
+    const auto directAssets = aether::SceneParser::parse(stageScene, assets, &directError);
+    ASSERT_TRUE(portAssets.has_value() && directAssets.has_value());
+    EXPECT_TRUE(same(*portAssets, *directAssets));
+    EXPECT_EQ(portError, directError);
+    ASSERT_TRUE(portAssets->spp.has_value() && *portAssets->spp == 64U);
+    ASSERT_TRUE(portAssets->maxDepth.has_value() && *portAssets->maxDepth == 8U);
+    EXPECT_EQ(portAssets->renderStages.accumulation, std::nullopt);
+    EXPECT_EQ(portAssets->renderStages.denoiser, std::optional<bool>{false});
+    EXPECT_EQ(portAssets->renderStages.tonemapper, std::optional<bool>{false}); // inline flat beats preset stages
+    EXPECT_EQ(portAssets->postTonemapRenderer, std::optional<std::string>{"green_screen"});
+
+    // Non-vacuity control: `same` catches a difference in renderStages alone.
+    aether::SceneDesc mutated = *portAssets;
+    mutated.renderStages.accumulation = true;
+    EXPECT_FALSE(same(*portAssets, mutated));
+
+    // Empty assetsDir in the three-argument form is exactly the two-argument overload.
+    std::string twoArgPortErr = "untouched";
+    std::string twoArgDirectErr = "untouched";
+    portError = "untouched";
+    directError = "untouched";
+    EXPECT_FALSE(reader.readScene(stageScene, std::filesystem::path{}, &portError).has_value());
+    EXPECT_FALSE(aether::SceneParser::parse(stageScene, std::filesystem::path{}, &directError).has_value());
+    ASSERT_EQ(portError, directError);
+    EXPECT_NE(portError.find("presets/stages.render.toml"), std::string::npos) << portError;
+    EXPECT_FALSE(reader.readScene(stageScene, &twoArgPortErr).has_value());
+    EXPECT_FALSE(aether::SceneParser::parse(stageScene, &twoArgDirectErr).has_value());
+    EXPECT_EQ(portError, twoArgPortErr);
+    EXPECT_EQ(twoArgPortErr, twoArgDirectErr);
+
+    // 2. Missing reference: port returns nullopt with the parser's exact error text.
+    const std::filesystem::path missingScene = sceneDir / "missing.scene.toml";
+    writeFile(missingScene, "[render]\nreference = \"presets/absent.render.toml\"\n");
+    portError = "untouched";
+    directError = "untouched";
+    EXPECT_FALSE(reader.readScene(missingScene, assets, &portError).has_value());
+    EXPECT_FALSE(aether::SceneParser::parse(missingScene, assets, &directError).has_value());
+    ASSERT_EQ(portError, directError);
+    EXPECT_NE(portError.find("[render] reference 'presets/absent.render.toml'"), std::string::npos) << portError;
+    EXPECT_NE(portError.find(sceneDir.string()), std::string::npos) << portError;
+    EXPECT_NE(portError.find(assets.string()), std::string::npos) << portError;
+
+    // 3. Malformed reference: port returns nullopt with the parser's exact error text.
+    writeFile(assets / "presets" / "broken.render.toml", "samples_per_pixel = [\n");
+    const std::filesystem::path badRefScene = sceneDir / "broken.scene.toml";
+    writeFile(badRefScene, "[render]\nreference = \"presets/broken.render.toml\"\n");
+    portError = "untouched";
+    directError = "untouched";
+    EXPECT_FALSE(reader.readScene(badRefScene, assets, &portError).has_value());
+    EXPECT_FALSE(aether::SceneParser::parse(badRefScene, assets, &directError).has_value());
+    ASSERT_EQ(portError, directError);
+    EXPECT_NE(portError.find("is not valid TOML: "), std::string::npos) << portError;
+    EXPECT_NE(portError.find("[render] reference 'presets/broken.render.toml'"), std::string::npos) << portError;
+
+    // 4. Reference found in the scene directory without naming assetsDir.
+    writeFile(sceneDir / "presets" / "local.render.toml", "samples_per_pixel = 12\nmax_depth = 3\n");
+    const std::filesystem::path localScene = sceneDir / "local.scene.toml";
+    writeFile(localScene, "[render]\nreference = \"presets/local.render.toml\"\n");
+    portError = "untouched";
+    directError = "untouched";
+    const auto portLocal = reader.readScene(localScene, &portError);
+    const auto directLocal = aether::SceneParser::parse(localScene, &directError);
+    ASSERT_TRUE(portLocal.has_value() && directLocal.has_value());
+    EXPECT_TRUE(same(*portLocal, *directLocal));
+    EXPECT_EQ(portError, directError);
+    ASSERT_TRUE(portLocal->spp.has_value() && *portLocal->spp == 12U);
+    ASSERT_TRUE(portLocal->maxDepth.has_value() && *portLocal->maxDepth == 3U);
 }
 
 TEST(SceneReaderPort, ReadObjIsTheImporter) {

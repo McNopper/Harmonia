@@ -301,7 +301,7 @@ on, with a four-digit frame index.
 |------|---------|--------|
 | `--frames-per-flip <n>` | 1 | Accumulation frames rendered per swapchain flip. With 1 every rendered frame is presented. A higher value lets the displayed image converge faster on a still camera, at the cost of flip rate and input latency. Values below 1 become 1. Every 300 rendered frames a `pacing:` log line reports rendered frames and flips |
 | `--no-postfx` | off | Turn off every post-processing stage: the shared denoiser and the lens glare here and TAA in Theia. The window then shows the raw estimator result, the same image a capture produces |
-| `--display-overlay` | off | Draw the `[post_tonemap]` display renderer into the window after the tone-mapped image. The only one provided clears the window to flat green, so the flag tests the presentation path without a renderer. A scene can request it with `post_tonemap.renderer = "green_screen"` |
+| `--display-overlay` | off | Draw the `[post_tonemap]` display renderer into the window after the tone-mapped image. The only one provided clears the window to flat green, so the flag tests the presentation path without a renderer. A scene can request it with `renderer = "green_screen"` in its `[post_tonemap]` section (carried by `SceneDesc::postTonemapRenderer`). It draws only into the window's swapchain image, never into `--output` files |
 | `--indirect-ambient <f>` | 0.0 | Accepted by the shared parser and stored in Theia's `ForwardRenderer` (clamped to 0 or more) into push-constant `presentationParams.x`, which no Theia shader reads; it does not change the image. Hyperion ignores it |
 | `--ibl-diffuse-resolution <n>` | 256 | Stored in the configuration; no code reads it, the flag has no effect |
 
@@ -526,9 +526,16 @@ relative to that library's directory, that path is used; otherwise the same scen
 assets-directory fallback applies. This keeps libraries in `materials/` with `../textures/` valid,
 and two libraries that use the same relative name for different files do not share a cache entry.
 The texture cache also distinguishes source color spaces. A declared library or texture that cannot
-be opened aborts the scene load; no partial scene or image is published. A render preset named by
-`[render] reference` is read relative to the scene file's directory; when it is missing or malformed,
-a warning is logged and the inline keys are used.
+be opened aborts the scene load; no partial scene or image is published. A `reference` preset in any
+of the five settings sections (`[render]`, `[camera]`, `[tonemap]`, `[post_tonemap]`, `[haze]`) is read
+by the reader (`ISceneReader::readScene` with the scene file and `assetsDir`), searched in the scene
+file's directory first and then in the assets directory. A reference found in neither directory, or
+one that is not valid TOML, fails the parse with an error naming the reference, the section and the
+searched directories: `SceneLoader` logs that reader message and refuses the scene load before any
+content is loaded, with no warning-only inline fallback. Stage toggles (`enable_*_stage` and
+`stages.*` of `[render]`, also from its preset) and `[post_tonemap]` `renderer` are interpreted from
+`SceneDesc::renderStages` and `SceneDesc::postTonemapRenderer`; `SceneLoader` never re-reads scene
+TOML and the `harmonia_scene` library does not link toml++.
 
 `[render] environment_rotation` is a normalized xyzw map-local-to-world quaternion. Environment
 radiance and PDF lookups use its inverse; CDF samples rotate forward to world space with unchanged
@@ -1529,10 +1536,10 @@ as registered.
 
 | Suite | Executable | Cases | Content |
 |-------|------------|-------|---------|
-| Unit | `harmonia_unit_tests` | 292 | CPU only, no Vulkan: color spaces, transfer functions, the ACES transforms and the tone mappers, command-line parsing, camera assembly, scene lights, animation evaluation and the sequence clock, the evaluated camera pose of a scene, the reader port against Aether's own parsers, validators and evaluation (one receipt per method, the error texts included) and the routing of a scene's evaluations through an injected evaluation, math, RNG, environment and emissive sampling, procedural geometry, device-fault file names, pipeline-creation feedback labels, the DDS parser, block counts and mip chains, host image upload, denoising resources, the NRD adapter, texture metadata, the environment bounds, the quiesce backoff and the drain deadline, the host-commit and device-memory guards, the error latch, the machine profile resolver and the thread cap with its OpenImageIO read-back, the warm-entry retry of the pipeline cache and its atomic file write |
+| Unit | `harmonia_unit_tests` | 293 | CPU only, no Vulkan: color spaces, transfer functions, the ACES transforms and the tone mappers, command-line parsing, camera assembly, scene lights, animation evaluation and the sequence clock, the evaluated camera pose of a scene, the reader port against Aether's own parsers, validators and evaluation (one receipt per method, the error texts included) and the routing of a scene's evaluations through an injected evaluation, math, RNG, environment and emissive sampling, procedural geometry, device-fault file names, pipeline-creation feedback labels, the DDS parser, block counts and mip chains, host image upload, denoising resources, the NRD adapter, texture metadata, the environment bounds, the quiesce backoff and the drain deadline, the host-commit and device-memory guards, the error latch, the machine profile resolver and the thread cap with its OpenImageIO read-back, the warm-entry retry of the pipeline cache and its atomic file write |
 | Component | `harmonia_component_tests` | 215 | Vulkan objects, shaders and passes on one shared device context: buffers, images, command pools, accumulation, the denoiser and its DN3 blends, SMS kernels and queue, deformation (morphs, LBS and DQS), the glare pass, the pipeline binary cache and the pipeline binary probe, the subgroup compaction benchmark, the ray reorder probe, the one-shot timeout, host image upload of decoded and DDS textures, TLAS refit, the frame-completion contract, skinning at run time, the photon map, the sampler cache and the texture metadata table, the ACES transform on the GPU, the texture coordinates against the Python oracle, the surface frame and the input maps, the BSDF measurement, thin-wall and parity-batch suites, and the real-shader GPU OpenPBR/AOV/bump-terminator conformance suites (`OpenPbrConf_*`, `BsdfSamplerConsistency_*`, `AovLightPass_*`, `BumpTerminatorFixture.*`, `RectLightMisFixture`, `ThinSmoothSampleFixture` in `tests/component/test_openpbr_conformance.cpp`, `tests/component/test_bsdf_sampler_consistency.cpp`, `tests/component/test_aov_light_pass.cpp`, `tests/component/test_bump_terminator.cpp`, `tests/component/test_rect_light_mis.cpp`, `tests/component/test_thin_smooth_sample.cpp`) |
 | NRD | `harmonia_nrd_component_tests` | 19 | A focused binary with the NRD and denoiser cases of the component suite (`NrdVulkanAdapterFixture`, `NrdGuidePipelineFixture` and five `SceneOutputCopyPass_*` cases), so the stage can be built and tested on its own; its 19 cases are registered twice |
-| Integration | `harmonia_integration_tests` | 49 | Full context creation: context (with a window), scene loading (asset paths, presets and stage toggles, the working color space and the full ACES view, matte, skins and morphs), IBL encoding, frame completion in a capture, capture failures, shutter captures, capture glare, the tone curves of a capture, and the headless render session (a window-less `RenderSession` writes the capture of the window host byte for byte; frames driven directly with the timeline read back) |
+| Integration | `harmonia_integration_tests` | 53 | Full context creation: context (with a window), scene loading (asset paths, presets and stage toggles, reader-resolved references and refusals, `post_tonemap` from the description, the working color space and the full ACES view, matte, skins and morphs), IBL encoding, frame completion in a capture, capture failures, shutter captures, capture glare, the tone curves of a capture, and the headless render session (a window-less `RenderSession` writes the capture of the window host byte for byte; frames driven directly with the timeline read back) |
 | Analysis (ctest label `analysis`) | scripts | 10 | `test_tidy`, `test_arch`, `test_docs_refs`, `test_seams`, `test_check_seams`, `test_mermaid`, `test_dead`, `test_compare_metrics`, `test_compare_sequences`, `test_texture_coordinates_oracle` |
 
 The component and integration suites skip their tests when no Vulkan device is
@@ -1544,9 +1551,9 @@ Test discovery (`gtest_discover_tests`) has `DISCOVERY_TIMEOUT 60` in `tests/CMa
 (CMake's 5 s default failed on a loaded machine), and every suite an explicit `TIMEOUT
 3600`, a scheduling bound far above its workloads.
 
-The last measured full run is of 2027-01-01, taken when 575 tests were registered with
-`-LE analysis`: **574 pass and 1 skips intentionally** (CTest prints
-`100% tests passed out of 575`, exit 0). The one skip is
+The last measured full run is of 2027-01-01, taken when 580 tests were registered with
+`-LE analysis`: **579 pass and 1 skips intentionally** (CTest prints
+`100% tests passed out of 580`, exit 0). The one skip is
 `SceneOutputCopyPass_DN3M4ProductionSceneConvergence` in
 `tests/component/test_scene_output_copy_pass_dn3m4.cpp`: it calls `GTEST_SKIP` by design unless
 `HARMONIA_DN3M4_DIR` names a prepared ladder directory, so default `ctest` stays green without

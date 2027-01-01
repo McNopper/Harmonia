@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <limits>
 #include <slang-math/slang-math.hpp>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -13,8 +14,11 @@
 
 #include "aether/format/ObjImporter.hpp"
 #include "aether/types/OpacityMicromap.hpp"
+#include "harmonia/app/App.hpp"
+#include "harmonia/core/Barrier.hpp"
 #include "harmonia/scene/MaterialLibrary.hpp"
 #include "harmonia/scene/SceneLoader.hpp"
+#include "harmonia/scene_reader/AetherSceneReader.hpp"
 
 namespace {
 
@@ -290,6 +294,297 @@ TEST(SceneLoader, ParsesStageTogglesFromRenderPresetAndInlineOverride) {
     EXPECT_FALSE(*cfg->tonemapperStageEnabled);
 
     std::filesystem::remove_all(dir);
+}
+
+// A31: stage toggles and post_tonemap come from aether::SceneDesc via the reader port,
+// never from SceneLoader re-reading the scene TOML; `reference` resolves in sceneDir then assetsDir.
+
+TEST(SceneLoader, FeatureMatrixRequestsGreenScreenThroughTheLoader) {
+    const harmonia::scene_reader::ISceneReader& reader = harmonia::scene_reader::aetherSceneReader();
+    const std::filesystem::path featureMatrix = assetsDir() / "feature_matrix.scene.toml";
+
+    // The reader's description already carries `[post_tonemap] renderer = "green_screen"`.
+    std::string readerError;
+    const auto desc = reader.readScene(featureMatrix, assetsDir(), &readerError);
+    ASSERT_TRUE(desc.has_value()) << readerError;
+    ASSERT_TRUE(desc->postTonemapRenderer.has_value());
+    EXPECT_EQ(*desc->postTonemapRenderer, "green_screen");
+
+    // SceneLoader::load produces SceneConfig::postTonemapRenderer from that description.
+    // The shipped feature_matrix.scene.toml is a Blender format fixture with no camera placement
+    // (SceneLoader's camera-presence contract refuses a camera-less scene), so a temp copy with
+    // an added camera placement exercises the full loader path on the unchanged asset text.
+    std::ifstream in(featureMatrix, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    ASSERT_FALSE(text.empty());
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / "harmonia_scene_loader_feature_matrix_green";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path scenePath = dir / "feature_matrix.scene.toml";
+    {
+        std::ofstream out(scenePath, std::ios::binary);
+        out << text << "\n[camera]\ntranslate = [4.0, 3.0, 6.0]\nrotate_x = -22.0\nrotate_y = 30.0\nev100 = 12.0\n";
+    }
+
+    RecordingSceneBuilder scene;
+    const harmonia::DeviceContext dummyCtx{};
+    const harmonia::core::CommandPool dummyPool{};
+    const auto cfg = harmonia::scene::SceneLoader::load(scenePath, assetsDir(), scene, dummyCtx, dummyPool);
+
+    ASSERT_TRUE(cfg.has_value());
+    ASSERT_TRUE(cfg->postTonemapRenderer.has_value());
+    EXPECT_EQ(*cfg->postTonemapRenderer, "green_screen");
+    EXPECT_EQ(cfg->spp, 128U);    // inline samples_per_pixel of feature_matrix overrides its preset
+    EXPECT_EQ(cfg->maxDepth, 5U); // inline max_depth of feature_matrix
+    EXPECT_EQ(cfg->accumulationStageEnabled, std::nullopt);
+    EXPECT_EQ(cfg->denoiserStageEnabled, std::nullopt);
+    EXPECT_EQ(cfg->tonemapperStageEnabled, std::nullopt);
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(SceneLoader, SceneOutsideAssetsRootGetsRenderPresetFromAssetsDir) {
+    // A24: a scene outside the assets root referencing `presets/preview.render.toml` gets the
+    // preset's samples_per_pixel (64) and max_depth (8) through the reader's assetsDir search.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "harmonia_scene_loader_a24_preset";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path scenePath = dir / "exported.scene.toml";
+    {
+        std::ofstream out(scenePath, std::ios::binary);
+        out << "[render]\nreference = \"presets/preview.render.toml\"\n"
+               "[camera]\ntranslate = [0.0, 1.0, 4.0]\nrotate_x = -10.0\n";
+    }
+
+    RecordingSceneBuilder scene;
+    const harmonia::DeviceContext dummyCtx{};
+    const harmonia::core::CommandPool dummyPool{};
+
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    auto cfg = harmonia::scene::SceneLoader::load(scenePath, assetsDir(), scene, dummyCtx, dummyPool);
+    const std::string log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+
+    ASSERT_TRUE(cfg.has_value()) << log;
+    EXPECT_EQ(cfg->spp, 64U) << log;
+    EXPECT_EQ(cfg->maxDepth, 8U) << log;
+    EXPECT_EQ(log.find("malformed render preset reference"), std::string::npos) << log;
+    EXPECT_EQ(log.find("VUID-"), std::string::npos) << log;
+
+    // Inline keys still override the preset now resolved through assetsDir.
+    {
+        std::ofstream out(scenePath, std::ios::binary);
+        out << "[render]\n"
+               "reference = \"presets/preview.render.toml\"\n"
+               "samples_per_pixel = 16\n"
+               "enable_accumulation_stage = false\n"
+               "[camera]\ntranslate = [0.0, 1.0, 4.0]\nrotate_x = -10.0\n";
+    }
+    RecordingSceneBuilder scene2;
+    const auto overridden = harmonia::scene::SceneLoader::load(scenePath, assetsDir(), scene2, dummyCtx, dummyPool);
+    ASSERT_TRUE(overridden.has_value());
+    EXPECT_EQ(overridden->spp, 16U);
+    EXPECT_EQ(overridden->maxDepth, 8U);
+    EXPECT_EQ(overridden->accumulationStageEnabled, std::optional<bool>{false});
+
+    fs::remove_all(dir);
+}
+
+TEST(SceneLoader, MissingOrMalformedReferenceIsRefusedBeforeAnyContentWithReaderMessage) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "harmonia_scene_loader_a31_refusal";
+    const fs::path sceneDir = root / "scene";
+    const fs::path assets = root / "assets";
+    fs::remove_all(root);
+    fs::create_directories(sceneDir);
+    fs::create_directories(assets);
+
+    const fs::path scenePath = sceneDir / "s.scene.toml";
+    {
+        std::ofstream lib(sceneDir / "m.materials.toml", std::ios::binary);
+        lib << "model = \"openpbr\"\ncolorspace = \"lin_rec709_scene\"\n[Red]\nbase_color = [1.0, 0.0, 0.0]\n";
+    }
+    const fs::path presetRel = fs::path("presets") / "only_in_assets.render.toml";
+    {
+        std::ofstream out(scenePath, std::ios::binary);
+        out << "material_libraries = [\"m.materials.toml\"]\n"
+               "[render]\n"
+            << "reference = \"" << presetRel.generic_string() << "\"\n"
+            << "[camera]\ntranslate = [0.0, 1.0, 4.0]\nrotate_x = -10.0\n"
+               "[[mesh]]\nname = \"box\"\ntype = \"box\"\nhalf_extents = [1.0, 1.0, 1.0]\n"
+               "[[instance]]\nmesh = \"box\"\n";
+    }
+
+    const harmonia::scene_reader::ISceneReader& reader = harmonia::scene_reader::aetherSceneReader();
+    const harmonia::DeviceContext dummyCtx{};
+    const harmonia::core::CommandPool dummyPool{};
+
+    // 1. Missing in both directories: refused with the reader's message, before any content.
+    std::string readerError;
+    ASSERT_FALSE(reader.readScene(scenePath, assets, &readerError).has_value());
+    ASSERT_FALSE(readerError.empty());
+
+    RecordingSceneBuilder rejectedScene;
+    testing::internal::CaptureStderr();
+    testing::internal::CaptureStdout();
+    auto rejected = harmonia::scene::SceneLoader::load(scenePath, assets, rejectedScene, dummyCtx, dummyPool);
+    const std::string log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+    ASSERT_FALSE(rejected.has_value()) << log;
+    EXPECT_EQ(rejected.error(), VK_ERROR_INITIALIZATION_FAILED);
+    EXPECT_NE(log.find(readerError), std::string::npos) << log;
+    EXPECT_EQ(log.find("malformed render preset reference"), std::string::npos) << log;
+    EXPECT_EQ(rejectedScene.materialCount, 0U);
+    EXPECT_EQ(rejectedScene.textureCount, 0U);
+    EXPECT_EQ(rejectedScene.meshCount, 0U);
+    EXPECT_EQ(rejectedScene.instanceCount, 0U);
+
+    // Positive control on the SAME scene and reference: placing the preset in the assets directory
+    // makes it load (proving the refusal above was caused by the missing reference, not the scene).
+    fs::create_directories((assets / presetRel).parent_path());
+    {
+        std::ofstream p(assets / presetRel, std::ios::binary);
+        p << "samples_per_pixel = 32\nmax_depth = 6\n";
+    }
+    RecordingSceneBuilder acceptedScene;
+    const auto accepted = harmonia::scene::SceneLoader::load(scenePath, assets, acceptedScene, dummyCtx, dummyPool);
+    ASSERT_TRUE(accepted.has_value());
+    EXPECT_EQ(accepted->spp, 32U);
+    EXPECT_EQ(accepted->maxDepth, 6U);
+    EXPECT_GT(acceptedScene.materialCount, 0U);
+    EXPECT_GT(acceptedScene.instanceCount, 0U);
+
+    // 2. Malformed preset in assets directory: refused (no fallback to inline keys), nothing loaded.
+    {
+        std::ofstream p(assets / presetRel, std::ios::binary);
+        p << "samples_per_pixel = [broken\n";
+    }
+    ASSERT_FALSE(reader.readScene(scenePath, assets, &readerError).has_value());
+    ASSERT_NE(readerError.find("is not valid TOML: "), std::string::npos) << readerError;
+    RecordingSceneBuilder badPresetScene;
+    testing::internal::CaptureStderr();
+    testing::internal::CaptureStdout();
+    rejected = harmonia::scene::SceneLoader::load(scenePath, assets, badPresetScene, dummyCtx, dummyPool);
+    const std::string badLog = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+    ASSERT_FALSE(rejected.has_value()) << badLog;
+    EXPECT_NE(badLog.find(readerError), std::string::npos) << badLog;
+    EXPECT_EQ(badPresetScene.materialCount, 0U);
+    EXPECT_EQ(badPresetScene.meshCount, 0U);
+    EXPECT_EQ(badPresetScene.instanceCount, 0U);
+
+    fs::remove_all(root);
+}
+
+namespace {
+
+/// Minimal clear renderer for the capture-level refusal receipt (must render cleanly on the positive control).
+class ClearProbeRenderer final : public harmonia::app::IRenderer {
+  public:
+    void record(VkCommandBuffer cmd, const harmonia::app::RenderTarget& target) noexcept override {
+        const auto barrier =
+            harmonia::core::imageBarrier(target.image,
+                                         frames == 0 ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL,
+                                         VK_IMAGE_LAYOUT_GENERAL,
+                                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                         VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                         VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                                         VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        harmonia::core::pipelineBarrier(cmd, std::span{&barrier, 1});
+        const VkClearColorValue color{.float32 = {0.25F, 0.25F, 0.25F, 1.0F}};
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, target.image, VK_IMAGE_LAYOUT_GENERAL, &color, 1, &range);
+        ++frames;
+    }
+    bool onResize(VkExtent2D) noexcept override {
+        frames = 0;
+        return true;
+    }
+    const char* name() const noexcept override { return "ClearProbeRenderer"; }
+    VkPipelineStageFlags2 outputStageMask() const noexcept override { return VK_PIPELINE_STAGE_2_TRANSFER_BIT; }
+    VkAccessFlags2 outputAccessMask() const noexcept override { return VK_ACCESS_2_TRANSFER_WRITE_BIT; }
+
+  private:
+    std::uint32_t frames = 0;
+};
+
+class RefusalCaptureApp final : public harmonia::app::App {
+  protected:
+    bool onInitialize() override { return true; }
+    bool onSceneLoaded(const harmonia::scene::SceneLoader::SceneConfig&) override { return true; }
+    harmonia::app::IRenderer& renderer() noexcept override { return m_renderer; }
+    harmonia::scene::ISceneBuilder& sceneBuilder() noexcept override { return m_scene; }
+
+  private:
+    ClearProbeRenderer m_renderer;
+    RecordingSceneBuilder m_scene;
+};
+
+} // namespace
+
+TEST(SceneLoader, MissingReferenceRefusesCaptureWithReaderMessageAndWritesNoFiles) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "harmonia_scene_loader_a31_capture_refusal";
+    const fs::path assets = root / "assets";
+    fs::remove_all(root);
+    fs::create_directories(assets);
+
+    const fs::path scenePath = root / "s.scene.toml";
+    {
+        std::ofstream out(scenePath, std::ios::binary);
+        out << "[render]\nreference = \"presets/capture_only.render.toml\"\n"
+               "[camera]\ntranslate = [0.0, 1.0, 4.0]\nrotate_x = -10.0\n";
+    }
+
+    harmonia::app::App::Config cfg;
+    cfg.width = cfg.height = 16;
+    cfg.sceneFile = scenePath;
+    cfg.assetsDir = assets;
+    cfg.outputFile = root / "out.exr";
+    cfg.offscreenFrames = 1;
+    cfg.validation = true;
+    cfg.noPostfx = true;
+    cfg.stages = {.accumulation = true, .denoiser = false, .tonemapper = false};
+
+    std::string readerError;
+    ASSERT_FALSE(harmonia::scene_reader::aetherSceneReader().readScene(scenePath, assets, &readerError).has_value());
+
+    std::string log;
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    int exitCode = 0;
+    {
+        RefusalCaptureApp app;
+        exitCode = app.run(harmonia::app::App::Config(cfg));
+    }
+    log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+
+    EXPECT_NE(exitCode, 0) << log;
+    EXPECT_FALSE(fs::exists(root / "out.exr")) << log;
+    EXPECT_FALSE(fs::exists(root / "out.png")) << log;
+    EXPECT_NE(log.find(readerError), std::string::npos) << log;
+    EXPECT_EQ(log.find("malformed render preset reference"), std::string::npos) << log;
+
+    // Positive control: the preset becomes reachable via assetsDir, and the capture writes its images.
+    fs::create_directories(assets / "presets");
+    {
+        std::ofstream p(assets / "presets" / "capture_only.render.toml", std::ios::binary);
+        p << "samples_per_pixel = 1\nmax_depth = 2\n";
+    }
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    {
+        RefusalCaptureApp app;
+        exitCode = app.run(harmonia::app::App::Config(cfg));
+    }
+    log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+    ASSERT_EQ(exitCode, 0) << log;
+    EXPECT_TRUE(fs::exists(root / "out.exr")) << log;
+    EXPECT_TRUE(fs::exists(root / "out.png")) << log;
+    EXPECT_EQ(log.find("VUID-"), std::string::npos) << log;
+    EXPECT_EQ(log.find("malformed render preset reference"), std::string::npos) << log;
+
+    fs::remove_all(root);
 }
 
 // ── Per-sub-mesh material resolution ─────────────────────────────────────────
